@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/holydoooge/rust-vault/releases/latest">Download for Windows</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="#create-your-first-vault">Create your first vault</a> ·
   <a href="#local-network-access">Local network access</a> ·
@@ -22,6 +23,8 @@
 RustVault stores your files in a local folder you choose. Open photos, play music and videos, or edit notes directly in the vault without exporting a copy first. To browse from your phone, start the HTTPS server in the desktop app and open the address it shows in your mobile browser.
 
 The Windows app uses Rust and Tauri 2. The desktop and web interfaces share a React and TypeScript codebase and support English, Simplified Chinese, and Japanese.
+
+**Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). Choose the setup EXE to install RustVault, or extract the Windows ZIP and run `rust-vault-app.exe`. Both require Microsoft Edge WebView2. The release also includes checksums, source code, and notices for the linked FFmpeg and x264 libraries.
 
 ## Features
 
@@ -131,3 +134,10 @@ npm.cmd --prefix ui test
 ## Reporting issues
 
 Include your OS and browser versions, steps to reproduce the problem, and the expected and actual results. For file-specific issues, use a small sample you can share publicly. Redact usernames, local paths, filenames, and network addresses from screenshots and logs. Never upload a real vault, master password, recovery key, recovery card, or private key.
+
+## Contributors
+
+[**holydoooge**](https://github.com/holydoooge) maintains RustVault and guides its design. Two AI assistants contributed to development.
+
+- **GPT** (OpenAI Codex) helped review code, fix bugs, run tests, and prepare releases.
+- **Gemini** (Google) helped implement features and fix bugs.

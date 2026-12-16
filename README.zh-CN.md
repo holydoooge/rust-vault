@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/holydoooge/rust-vault/releases/latest">下载 Windows 版</a> ·
   <a href="#从源码构建">从源码构建</a> ·
   <a href="#首次使用">首次使用</a> ·
   <a href="#局域网访问">局域网访问</a> ·
@@ -22,6 +23,8 @@
 RustVault 把文件保存在你选择的本地目录。导入后，可以直接在应用里看图、听歌、播放视频或修改笔记，无需先把文件导出到磁盘。如果想在手机上继续浏览，可以在桌面端按需开启 HTTPS 服务，用同一局域网下的浏览器访问。
 
 界面支持简体中文、英语和日语。桌面端使用 Rust 和 Tauri 2，浏览器端与桌面端共用 React 和 TypeScript 界面。
+
+**Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)，选择安装程序，或将 Windows ZIP 完整解压后运行 `rust-vault-app.exe`。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码及 FFmpeg 和 x264 等依赖的许可说明。
 
 ## 功能一览
 
@@ -131,3 +134,10 @@ npm.cmd --prefix ui test
 ## 反馈问题
 
 请附上系统和浏览器版本、复现步骤、预期结果与实际结果。涉及文件的故障，尽量使用可公开的最小样例复现。发帖前请遮盖截图和日志中的用户名、本机路径、文件名及网络地址。请勿上传真实保险箱、主密码、恢复密钥、恢复卡或证书私钥。
+
+## 贡献者
+
+[**holydoooge**](https://github.com/holydoooge) 负责项目维护与产品设计。两位 AI 助手参与了开发。
+
+- **GPT**（OpenAI Codex）协助代码审查、缺陷修复、测试与版本发布。
+- **Gemini**（Google）协助功能开发与缺陷修复。

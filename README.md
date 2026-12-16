@@ -54,12 +54,12 @@ These screenshots show the English Windows app with a separate demo vault. The l
 
 ### Organizing a large vault
 
-The following controls are available in builds from this branch.
+These controls are available starting with [RustVault 0.1.1](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.1).
 
 - **Browse** by name in ascending order. The footer shows the total and page number. Enter a page number to jump, choose 50, 100 (default), or 200 items per page, or switch to continuous scrolling. On narrow screens, use the arrow beside the second column to change its field.
 - **Import and move** using the folder tree. Drop files in an **All Files** folder to import there. From a category or search result, choose the destination first. Dropping keeps the source files on disk.
 - **Select → Batch rename** previews prefixes, suffixes, literal replacements, or numbered names in display order. Files keep their extensions. On numbered pages, selection applies to the current page. Use continuous scrolling to select across loaded pages.
-- **File tools → Name conflicts** previews a fix for older vaults. Files and folders share a case-insensitive name space within each folder. The oldest keeps its name. Imports, moves, and restores add numbers such as `photo (1).jpg`, while creation and manual renaming report conflicts.
+- **File tools → Name conflicts** previews a fix for older vaults. Files and folders share a case-insensitive namespace within each folder. The oldest keeps its name. Imports, moves, and restores add numbers such as `photo (1).jpg`, while creation and manual renaming report conflicts.
 - **File tools → Duplicates** compares same-size files by hashing decrypted chunks in memory. It skips the Recycle Bin. Review the paths and select unwanted copies. RustVault checks them byte for byte against a retained copy before moving them to the Recycle Bin. Space is reclaimed only after permanent deletion.
 - **File tools → Browsing preferences** controls file and folder thumbnails separately. Desktop and browser preferences are independent.
 

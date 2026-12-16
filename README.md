@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/holydoooge/rust-vault/releases/latest">Download for Windows</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="#create-your-first-vault">Create your first vault</a> ·
   <a href="#local-network-access">Local network access</a> ·
@@ -25,6 +26,21 @@ RustVault stores your files in a local folder you choose. Open photos, play musi
 The Windows app uses Rust and Tauri 2. The desktop and web interfaces share a React and TypeScript codebase and support English, Simplified Chinese, and Japanese.
 
 **Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). Choose the setup EXE to install RustVault, or extract the Windows ZIP and run `rust-vault-app.exe`. Both require Microsoft Edge WebView2. The release also includes checksums, source code, and notices for the linked FFmpeg and x264 libraries.
+
+## Screenshots
+
+[![RustVault file library with pinned folders and a grid of landscape photos, videos, and a TypeScript file](docs/screenshots/library.jpg)](docs/screenshots/library.jpg?raw=1)
+
+| Video player | Photo viewer | Code preview |
+| :---: | :---: | :---: |
+| [![Playing a video of the southern lights with speed, timeline, and fullscreen controls](docs/screenshots/video.jpg)](docs/screenshots/video.jpg?raw=1) | [![An alpine lake in the photo viewer with zoom, rotation, and navigation controls](docs/screenshots/photo.jpg)](docs/screenshots/photo.jpg?raw=1) | [![A TypeScript file in dark mode with syntax highlighting, line numbers, and a Copy Code button](docs/screenshots/code.jpg)](docs/screenshots/code.jpg?raw=1) |
+
+<details>
+<summary>About the sample files</summary>
+
+These screenshots show the English Windows app with a separate demo vault. The landscape photos are from [Unsplash](https://unsplash.com/license). The videos feature [the southern lights](https://svs.gsfc.nasa.gov/31281/) from NASA’s Scientific Visualization Studio and [Earth Illuminated](https://commons.wikimedia.org/wiki/File:Earth_Illuminated-_ISS_Time-lapse_Photography.webm) from NASA Johnson Space Center.
+
+</details>
 
 ## Features
 

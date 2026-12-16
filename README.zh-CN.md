@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/holydoooge/rust-vault/releases/latest">下载 Windows 版</a> ·
+  <a href="#界面截图">界面截图</a> ·
   <a href="#从源码构建">从源码构建</a> ·
   <a href="#首次使用">首次使用</a> ·
   <a href="#局域网访问">局域网访问</a> ·
@@ -25,6 +26,21 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 界面支持简体中文、英语和日语。桌面端使用 Rust 和 Tauri 2，浏览器端与桌面端共用 React 和 TypeScript 界面。
 
 **Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)，选择安装程序，或将 Windows ZIP 完整解压后运行 `rust-vault-app.exe`。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码及 FFmpeg 和 x264 等依赖的许可说明。
+
+## 界面截图
+
+[![RustVault 文件库首页，展示固定文件夹、风景照片、视频和 TypeScript 文件](docs/screenshots/library.jpg)](docs/screenshots/library.jpg?raw=1)
+
+| 视频播放 | 图片浏览 | 代码预览 |
+| :---: | :---: | :---: |
+| [![播放器中的南极光延时摄影，可见倍速、时间轴和全屏按钮](docs/screenshots/video.jpg)](docs/screenshots/video.jpg?raw=1) | [![图片浏览器中的高山湖泊，顶部提供缩放、旋转和翻页工具](docs/screenshots/photo.jpg)](docs/screenshots/photo.jpg?raw=1) | [![深色模式下的 TypeScript 预览，带语法高亮、行号和复制代码按钮](docs/screenshots/code.jpg)](docs/screenshots/code.jpg?raw=1) |
+
+<details>
+<summary>演示素材来源</summary>
+
+截图来自 Windows 桌面端的英文界面，使用独立演示保险箱。风景照片来自 [Unsplash](https://unsplash.com/license)，视频分别为 NASA 科学可视化工作室的[南极光延时摄影](https://svs.gsfc.nasa.gov/31281/)和 NASA 约翰逊航天中心的 [Earth Illuminated](https://commons.wikimedia.org/wiki/File:Earth_Illuminated-_ISS_Time-lapse_Photography.webm)。
+
+</details>
 
 ## 功能一览
 

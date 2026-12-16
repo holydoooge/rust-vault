@@ -1,0 +1,129 @@
+<p align="center">
+  <img src="src-tauri/icons/128x128.png" width="80" height="80" alt="">
+</p>
+
+<h1 align="center">RustVault</h1>
+
+<p align="center">
+  Windows 本地加密文件保险箱，支持在电脑和局域网设备上浏览照片、播放影音、编辑文本。
+</p>
+
+<p align="center">
+  <a href="#从源码构建">从源码构建</a> ·
+  <a href="#首次使用">首次使用</a> ·
+  <a href="#局域网访问">局域网访问</a> ·
+  <a href="#开发与测试">开发与测试</a>
+</p>
+
+RustVault 把文件保存在你选择的本地目录。导入后，可以直接在应用里看图、听歌、播放视频或修改笔记，无需先把文件导出到磁盘。如果想在手机上继续浏览，可以在桌面端按需开启 HTTPS 服务，用同一局域网下的浏览器访问。
+
+界面支持简体中文、英语和日语。桌面端使用 Rust 和 Tauri 2，浏览器端与桌面端共用 React 和 TypeScript 界面。
+
+## 功能一览
+
+| 场景 | 可以做什么 |
+| --- | --- |
+| 整理文件 | 拖入文件或整个文件夹，保留目录结构。支持固定目录、搜索、批量移动、导出和回收站还原。 |
+| 浏览照片 | 按当前目录和排序连续翻页，缩放、旋转图片，查看尺寸和 EXIF 信息。 |
+| 播放影音 | 视频支持原画播放和 FFmpeg 实时转码，音乐播放器可显示专辑封面和同步歌词。 |
+| 编辑文本 | 预览 Markdown、分屏编辑、格式化 JSON，保存时保留受支持的原始编码。 |
+| 管理保险箱 | 设置空闲自动锁定，检查文件完整性，生成离线恢复密钥。 |
+
+## 从源码构建
+
+以下命令在 **Windows x64 的 PowerShell** 中运行。完整构建会把前端资源嵌入程序，因此需要先生成 `ui/dist`。只想运行核心库测试，可以直接跳到[开发与测试](#开发与测试)。
+
+### 1. 准备环境
+
+- Git、Rust 稳定版（MSVC 工具链）、Visual Studio C++ 构建工具和 Windows SDK
+- Node.js 和 npm，建议使用 Node.js 24.15 或更高的 24.x 版本，或 26.x
+- vcpkg、LLVM（含 `libclang.dll`）和 Microsoft Edge WebView2 运行时
+
+```powershell
+git clone https://github.com/holydoooge/rust-vault.git
+Set-Location rust-vault
+vcpkg install "ffmpeg[avcodec,avformat,swresample,swscale,x264]:x64-windows-static-md"
+```
+
+按照[工具链配置示例](.cargo/config.toml.example)设置 `VCPKG_ROOT` 和 `LIBCLANG_PATH`。也可以复制示例并把两个路径改成实际安装位置。本机配置已加入 `.gitignore`。
+
+```powershell
+if (-not (Test-Path .cargo/config.toml)) {
+    Copy-Item .cargo/config.toml.example .cargo/config.toml
+}
+```
+
+### 2. 构建并运行
+
+```powershell
+npm.cmd --prefix ui ci
+npm.cmd --prefix ui run build
+.\scripts\check-toolchain.cmd
+cargo build --locked --release -p rust-vault-app
+.\target\release\rust-vault-app.exe
+```
+
+如果预检提示缺少 FFmpeg 头文件，请核对 vcpkg 安装目录和 `x64-windows-static-md` 目标。如果提示找不到 `libclang.dll`，请将 `LIBCLANG_PATH` 指向包含该文件的目录。
+
+## 首次使用
+
+1. 选择一个空目录创建保险箱，设置主密码。建议把保险箱放在源码目录之外。
+2. 在 **设置 → 安全与恢复** 中生成应急恢复密钥，将 `.rvkey` 文件或打印恢复卡离线保存，与保险箱分开存放。
+3. 先导入几份样例文件，保留原件。锁定后重新解锁，试着预览、导出并比对内容，再决定是否启用导入后删除原件的选项。
+
+> [!IMPORTANT]
+> 恢复密钥可用于重置主密码，无法替代文件备份。请在完全退出应用后，把整个保险箱目录备份到另一处。若主密码和有效恢复密钥同时丢失，项目没有在线找回渠道。
+
+### 数据保存在什么地方
+
+RustVault 使用 Argon2id 从主密码派生密钥，使用 XChaCha20-Poly1305 加密数据。文件按块存储，播放器可以按需读取指定片段。保险箱目录中的主要文件如下。
+
+| 路径 | 用途 |
+| --- | --- |
+| `vault.meta.json` | 保险箱头信息，解锁时需要 |
+| `index.enc` | 加密的文件和目录索引，包含回收站记录 |
+| `blobs/` | 加密的文件内容和缩略图 |
+| `.meta_backups/` | 保险箱头和索引的滚动备份 |
+| `vault.config.json`、`tls/` | 本地设置及局域网 HTTPS 证书和私钥 |
+
+导出的文件是明文。导入时保留的原件、复制到剪贴板的内容，以及其他设备上另存的文件也需要单独管理。
+
+## 局域网访问
+
+1. 在电脑上解锁保险箱，打开 **设置 → 内网 WebUI**。如果只想看照片或播放视频，可以先开启 **内网只读预览模式**。
+2. 点击 **启动 HTTPS 服务**，用同一局域网下的设备打开界面提供的地址。默认端口为 `8443`。
+3. 服务使用自签名证书。首次连接时，先核对浏览器显示的 SHA-256 证书指纹与桌面端一致，再输入主密码。无法核对时请暂缓登录。
+4. 用完后可在桌面端查看在线设备、结束指定会话或停止服务。建议仅在可信局域网内使用，避免将端口暴露到公网。
+
+## 开发与测试
+
+### 核心库
+
+以下命令只需 Rust 和对应的平台构建工具，无需 Node.js、FFmpeg 或前端构建产物。
+
+```powershell
+.\scripts\check-toolchain.cmd --headless
+cargo test --locked -p vault-core --no-default-features --lib
+```
+
+### 前端
+
+在安装前端依赖后运行类型检查和单元测试。
+
+```powershell
+npm.cmd --prefix ui run typecheck:tests
+npm.cmd --prefix ui test
+```
+
+### 代码导航
+
+| 目录 | 职责 |
+| --- | --- |
+| [crates/vault-core](crates/vault-core) | 加密存储、文件索引、媒体处理、局域网服务和集成测试 |
+| [src-tauri](src-tauri) | 桌面窗口、托盘、系统集成和 Tauri 命令 |
+| [ui/src](ui/src) | 桌面端与 WebUI 共用的界面、播放器和 API 适配层 |
+| [scripts](scripts) | Windows 构建环境预检 |
+
+## 反馈问题
+
+请附上系统和浏览器版本、复现步骤、预期结果与实际结果。涉及文件的故障，尽量使用可公开的最小样例复现。发帖前请遮盖截图和日志中的用户名、本机路径、文件名及网络地址。请勿上传真实保险箱、主密码、恢复密钥、恢复卡或证书私钥。

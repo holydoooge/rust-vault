@@ -1,0 +1,250 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { vaultApi } from "../api";
+
+describe("LAN WebUI In-Memory Bearer & File Ticket Fallback", () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    vaultApi.clearLanSessionMemory();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vaultApi.clearLanSessionMemory();
+    vi.restoreAllMocks();
+  });
+
+  it("attaches in-memory Bearer token and uses ?ticket fallback when cookies are blocked, with zero web storage persistence", async () => {
+    const seenHeaders: Array<{ url: string; auth: string | null }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const hdrs = new Headers(init?.headers);
+      seenHeaders.push({ url, auth: hdrs.get("authorization") });
+
+      if (url === "/api/auth/login") {
+        return new Response(
+          JSON.stringify({ ok: true, session_token: "mock-session" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "/api/auth/status") {
+        const authed = hdrs.get("authorization") === "Bearer mock-session";
+        return new Response(
+          JSON.stringify({
+            unlocked: true,
+            authenticated: authed,
+            cookie_authenticated: false,
+            allow_lan_unlock: false,
+            read_only: false,
+            idle_remaining_secs: authed ? 900 : null,
+            state: "unlocked",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "/api/files/file-42/ticket") {
+        expect(hdrs.get("authorization")).toBe("Bearer mock-session");
+        return new Response(
+          JSON.stringify({ ticket: "tk_file_42" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "/api/auth/logout") {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
+    });
+
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await vaultApi.loginLan("secret");
+    // Must NEVER write session token to localStorage or sessionStorage!
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+
+    const status = await vaultApi.getLanAuthStatus();
+    expect(status.authenticated).toBe(true);
+    expect(status.cookie_authenticated).toBe(false);
+
+    // Since cookie_authenticated === false, media URLs automatically append ?ticket=...
+    const streamUrl = await vaultApi.getStreamUrl("file-42");
+    const thumbUrl = await vaultApi.getThumbUrl("file-42");
+    expect(streamUrl).toBe("/api/files/file-42/stream?ticket=tk_file_42");
+    expect(thumbUrl).toBe("/api/files/file-42/thumb?ticket=tk_file_42");
+
+    // Ticket was cached in RAM so only 1 POST /ticket was issued for both stream & thumb
+    const ticketCalls = seenHeaders.filter((h) => h.url === "/api/files/file-42/ticket");
+    expect(ticketCalls).toHaveLength(1);
+
+    // Logout clears in-memory token so subsequent status calls send NO Authorization header
+    await vaultApi.logoutLan();
+    const afterLogout = await vaultApi.getLanAuthStatus();
+    expect(afterLogout.authenticated).toBe(false);
+    expect(seenHeaders[seenHeaders.length - 1].auth).toBeNull();
+  });
+
+  it("keeps clean cookie URLs without ?ticket when cookie_authenticated is true", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/login") {
+        return new Response(
+          JSON.stringify({ ok: true, session_token: "tok_cookie_ok" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "/api/auth/status") {
+        return new Response(
+          JSON.stringify({
+            unlocked: true,
+            authenticated: true,
+            cookie_authenticated: true,
+            allow_lan_unlock: false,
+            read_only: false,
+            idle_remaining_secs: 900,
+            state: "unlocked",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }) as unknown as typeof fetch;
+
+    await vaultApi.loginLan("secret");
+    await vaultApi.getLanAuthStatus();
+
+    expect(await vaultApi.getStreamUrl("file-9")).toBe("/api/files/file-9/stream");
+    expect(await vaultApi.getThumbUrl("file-9")).toBe("/api/files/file-9/thumb");
+  });
+
+  it("maps HTTP moveFile and batchMoveFiles payloads and partial moved counts accurately", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      calls.push({ url, method: init?.method ?? "GET", body });
+
+      if (url === "/api/batch/move") {
+        return new Response(JSON.stringify({ ok: true, moved: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/files/file-1") {
+        return new Response(
+          JSON.stringify({
+            id: "file-1",
+            folder_id: null,
+            blob_id: "b1",
+            thumb_blob_id: null,
+            name: "a.txt",
+            mime_type: "text/plain",
+            kind: "text",
+            size: 10,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+            tags: [],
+            deleted_at: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const moved = await vaultApi.batchMoveFiles(["file-1", "file-2"], "dir-target");
+    expect(moved).toBe(1);
+    expect(calls[0]).toEqual({
+      url: "/api/batch/move",
+      method: "POST",
+      body: { file_ids: ["file-1", "file-2"], folder_id: "dir-target" },
+    });
+
+    const movedRoot = await vaultApi.moveFile("file-1", null);
+    expect(movedRoot.folder_id).toBeNull();
+    expect(calls[1]).toEqual({
+      url: "/api/files/file-1",
+      method: "PATCH",
+      body: { folder_id: null },
+    });
+  });
+
+  it("listPaged serializes query parameters and normalizes lightweight DTOs omitting blob_id/deleted_at", async () => {
+    const requestedUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.startsWith("/api/list/paged")) {
+        return new Response(
+          JSON.stringify({
+            revision: 42,
+            files: [
+              {
+                id: "f-lite-1",
+                name: "clip2.mp4",
+                mime_type: "video/mp4",
+                kind: "video",
+                size: 4096,
+                created_at: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-02T00:00:00Z",
+              },
+            ],
+            total_files: 500,
+            has_more: true,
+            next_cursor: "cur-next-1",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const res = await vaultApi.listPaged({
+      folder_id: "dir-1",
+      kind: "video",
+      search: "  clip  ",
+      sort_field: "name",
+      sort_dir: "asc",
+      limit: 200,
+      cursor: "cur-1",
+      include_meta: false,
+    });
+
+    expect(requestedUrls).toHaveLength(1);
+    const parsed = new URL(requestedUrls[0], "http://localhost");
+    expect(parsed.pathname).toBe("/api/list/paged");
+    expect(parsed.searchParams.get("folder_id")).toBe("dir-1");
+    expect(parsed.searchParams.get("kind")).toBe("video");
+    expect(parsed.searchParams.get("q")).toBe("clip");
+    expect(parsed.searchParams.get("sort_field")).toBe("name");
+    expect(parsed.searchParams.get("sort_dir")).toBe("asc");
+    expect(parsed.searchParams.get("limit")).toBe("200");
+    expect(parsed.searchParams.get("cursor")).toBe("cur-1");
+    expect(parsed.searchParams.get("include_meta")).toBe("false");
+
+    expect(res.revision).toBe(42);
+    expect(res.total_files).toBe(500);
+    expect(res.has_more).toBe(true);
+    expect(res.next_cursor).toBe("cur-next-1");
+    expect(res.files).toEqual([
+      {
+        id: "f-lite-1",
+        folder_id: null,
+        blob_id: "",
+        thumb_blob_id: null,
+        name: "clip2.mp4",
+        mime_type: "video/mp4",
+        kind: "video",
+        size: 4096,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+        tags: [],
+        deleted_at: null,
+      },
+    ]);
+  });
+});

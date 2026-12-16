@@ -1,0 +1,27 @@
+# Local Cargo Toolchain Configuration Example
+#
+# Copy or adapt to `.cargo/config.toml`, OR set `VCPKG_ROOT` and `LIBCLANG_PATH`
+# in your system/shell environment (Cargo's `[env]` entries without `force = true`
+# automatically respect existing shell environment variables).
+#
+# Required ONLY when compiling with the default `ffmpeg-transcode` feature.
+# Headless core tests (`cargo test -p vault-core --no-default-features`) require
+# neither vcpkg/FFmpeg, LLVM/libclang, nor a prebuilt `ui/dist`.
+#
+# Build order for full Desktop / LAN builds:
+#   1. Run `.\scripts\check-toolchain.cmd` to verify local dependencies.
+#   2. Build frontend assets first (required by `embedded-ui`):
+#        Set-Location ui; npm.cmd ci; npm.cmd run build
+#   3. Build/test Rust workspace:
+#        cargo test --workspace
+#
+# FFmpeg static vcpkg triplet used on Windows:
+#   vcpkg install ffmpeg[avcodec,avformat,swresample,swscale,x264]:x64-windows-static-md
+
+[env]
+# Override via $env:VCPKG_ROOT in PowerShell if installed elsewhere:
+VCPKG_ROOT = "C:\\vcpkg"
+# Override via $env:LIBCLANG_PATH in PowerShell if LLVM is installed elsewhere:
+LIBCLANG_PATH = "C:\\Program Files\\LLVM\\bin"
+# Prevent thread stack overflows during deep FFmpeg/crypto debug builds on Windows:
+RUST_MIN_STACK = "16777216"

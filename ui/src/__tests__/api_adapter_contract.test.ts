@@ -1,0 +1,267 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+const invokeMock = vi.hoisted(() => vi.fn());
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: invokeMock,
+}));
+
+import { vaultApi } from "../api";
+
+describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", () => {
+  const originalFetch = globalThis.fetch;
+
+  const setDesktopMode = (enabled: boolean) => {
+    const win = window as unknown as Record<string, unknown>;
+    if (enabled) {
+      win.__TAURI_INTERNALS__ = {};
+    } else {
+      delete win.__TAURI_INTERNALS__;
+    }
+  };
+
+  beforeEach(() => {
+    invokeMock.mockReset();
+    vaultApi.clearLanSessionMemory();
+    setDesktopMode(false);
+  });
+
+  afterEach(() => {
+    setDesktopMode(false);
+    globalThis.fetch = originalFetch;
+    vaultApi.clearLanSessionMemory();
+    vi.restoreAllMocks();
+  });
+
+  const sampleFile = {
+    id: "file-1",
+    folder_id: null as string | null,
+    blob_id: "blob-1",
+    thumb_blob_id: null,
+    name: "doc.txt",
+    mime_type: "text/plain",
+    kind: "text" as const,
+    size: 42,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    tags: [],
+    deleted_at: null,
+  };
+
+  it("produces identical counts, root targets, and partial/zero semantics for move & trash batch ops across Tauri and HTTP", async () => {
+    // 1. Desktop (Tauri IPC)
+    setDesktopMode(true);
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "move_file":
+          return { ...sampleFile, folder_id: (args?.targetFolderId as string | null) ?? null };
+        case "batch_move_files":
+          return (args?.fileIds as string[]).length === 2 ? 1 : 0;
+        case "batch_delete_items":
+          return 2;
+        case "batch_restore_items":
+          return 1;
+        case "batch_purge_items":
+          return 0;
+        case "list_trash":
+          return {
+            folders: [],
+            files: args?.folderId ? [{ ...sampleFile, folder_id: args.folderId, deleted_at: "2026-02-01T00:00:00Z" }] : [],
+            breadcrumbs: [],
+            total_trashed_files: args?.folderId ? 1 : 0,
+            total_trashed_bytes: args?.folderId ? 42 : 0,
+          };
+        default:
+          throw new Error(`unexpected invoke: ${cmd}`);
+      }
+    });
+
+    const desktopResults = {
+      moveRoot: await vaultApi.moveFile("file-1", null),
+      moveSub: await vaultApi.moveFile("file-1", "dir-a"),
+      batchMovePartial: await vaultApi.batchMoveFiles(["file-1", "file-2"], "dir-a"),
+      batchMoveZero: await vaultApi.batchMoveFiles(["file-1"], null),
+      batchDelete: await vaultApi.batchDeleteItems(["file-1"], ["dir-a"]),
+      batchRestore: await vaultApi.batchRestoreItems(["file-1"], []),
+      batchPurgeZero: await vaultApi.batchPurgeItems(["file-active"], []),
+      trashNested: await vaultApi.listTrash("dir-trash"),
+    };
+
+    expect(invokeMock).toHaveBeenCalledWith("move_file", {
+      fileId: "file-1",
+      targetFolderId: null,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("batch_move_files", {
+      fileIds: ["file-1", "file-2"],
+      targetFolderId: "dir-a",
+    });
+
+    // 2. WebUI (HTTP JSON)
+    setDesktopMode(false);
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (url === "/api/files/file-1" && init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify({ ...sampleFile, folder_id: body.folder_id ?? null }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "/api/batch/move" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ ok: true, moved: body.file_ids.length === 2 ? 1 : 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "/api/batch/delete" && init?.method === "POST") {
+        return new Response(JSON.stringify({ ok: true, count: 2 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/trash/batch/restore" && init?.method === "POST") {
+        return new Response(JSON.stringify({ ok: true, count: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/trash/batch/purge" && init?.method === "POST") {
+        return new Response(JSON.stringify({ ok: true, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/trash?folder_id=dir-trash") {
+        return new Response(
+          JSON.stringify({
+            folders: [],
+            files: [{ ...sampleFile, folder_id: "dir-trash", deleted_at: "2026-02-01T00:00:00Z" }],
+            breadcrumbs: [],
+            total_trashed_files: 1,
+            total_trashed_bytes: 42,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ error: `unexpected ${url}` }), { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const webResults = {
+      moveRoot: await vaultApi.moveFile("file-1", null),
+      moveSub: await vaultApi.moveFile("file-1", "dir-a"),
+      batchMovePartial: await vaultApi.batchMoveFiles(["file-1", "file-2"], "dir-a"),
+      batchMoveZero: await vaultApi.batchMoveFiles(["file-1"], null),
+      batchDelete: await vaultApi.batchDeleteItems(["file-1"], ["dir-a"]),
+      batchRestore: await vaultApi.batchRestoreItems(["file-1"], []),
+      batchPurgeZero: await vaultApi.batchPurgeItems(["file-active"], []),
+      trashNested: await vaultApi.listTrash("dir-trash"),
+    };
+
+    expect(webResults).toEqual(desktopResults);
+  });
+
+  it("normalizes lightweight listPaged DTOs identically across Tauri IPC and HTTP", async () => {
+    const rawPagedPayload = {
+      revision: 9,
+      files: [
+        {
+          id: "lite-1",
+          name: "alpha.txt",
+          mime_type: "text/plain",
+          kind: "text",
+          size: 12,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-02T00:00:00Z",
+        },
+      ],
+      total_files: 100,
+      has_more: true,
+      next_cursor: "cur-9",
+    };
+
+    setDesktopMode(true);
+    invokeMock.mockResolvedValueOnce(rawPagedPayload);
+    const desktopPage = await vaultApi.listPaged({
+      folder_id: null,
+      kind: "text",
+      search: " alpha ",
+      sort_field: "name",
+      sort_dir: "asc",
+      limit: 200,
+      cursor: null,
+      include_meta: true,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("list_contents_paged", {
+      query: {
+        folder_id: null,
+        kind: "text",
+        search: "alpha",
+        sort_field: "name",
+        sort_dir: "asc",
+        limit: 200,
+        cursor: null,
+        include_meta: true,
+      },
+    });
+
+    setDesktopMode(false);
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(rawPagedPayload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const webPage = await vaultApi.listPaged({
+      folder_id: null,
+      kind: "text",
+      search: " alpha ",
+      sort_field: "name",
+      sort_dir: "asc",
+      limit: 200,
+      cursor: null,
+      include_meta: true,
+    });
+
+    expect(webPage).toEqual(desktopPage);
+    expect(desktopPage.files[0].blob_id).toBe("");
+    expect(desktopPage.files[0].deleted_at).toBeNull();
+    expect(desktopPage.files[0].tags).toEqual([]);
+  });
+
+  it("keeps preview pagination in the original folder through both adapters", async () => {
+    const q = { folder_id: "sub", preview_kind: "audio" as const, cursor: "next", include_meta: false };
+    const page = { files: [], revision: 2, has_more: false, total_files: 0 };
+    setDesktopMode(true);
+    invokeMock.mockResolvedValueOnce(page);
+    await vaultApi.listPaged(q);
+    expect(invokeMock).toHaveBeenCalledWith("list_contents_paged", {
+      query: expect.objectContaining(q),
+    });
+    setDesktopMode(false);
+    const fetchPage = vi.fn(async (_url: string) =>
+      new Response(JSON.stringify(page), { headers: { "Content-Type": "application/json" } })
+    );
+    globalThis.fetch = fetchPage as unknown as typeof fetch;
+    await vaultApi.listPaged(q);
+    const params = new URL(fetchPage.mock.calls[0][0], "http://localhost").searchParams;
+    expect(params.get("folder_id")).toBe("sub");
+    expect(params.get("preview_kind")).toBe("audio");
+    expect(params.get("cursor")).toBe("next");
+  });
+
+  it("propagates backend errors consistently on both Tauri IPC and HTTP adapters", async () => {
+    setDesktopMode(true);
+    invokeMock.mockRejectedValueOnce(new Error("目标目录不存在"));
+    await expect(vaultApi.batchMoveFiles(["file-1"], "bad-dir")).rejects.toThrow("目标目录不存在");
+
+    setDesktopMode(false);
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "目标目录不存在" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        })
+    ) as unknown as typeof fetch;
+    await expect(vaultApi.batchMoveFiles(["file-1"], "bad-dir")).rejects.toThrow("目标目录不存在");
+  });
+});

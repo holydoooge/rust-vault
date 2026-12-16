@@ -1,0 +1,684 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MutableRefObject } from "react";
+import type {
+  FileEntry,
+  FileKind,
+  FolderEntry,
+  ListingResponse,
+  ListSortField,
+  PagedListingQuery,
+  TrashListingResponse,
+  VaultStats,
+} from "../types";
+import { vaultApi } from "../api";
+import { usePreviewSiblings } from "./usePreviewSiblings";
+import {
+  sortFiles,
+  sortFolders,
+  sortTrashFiles,
+  sortTrashFolders,
+  type SortDirection,
+  type SortField,
+} from "../sorting";
+
+export const PAGE_SIZE = 200;
+
+export const EMPTY_VAULT_STATS: VaultStats = {
+  total_files: 0,
+  total_folders: 0,
+  total_plaintext_bytes: 0,
+  text_count: 0,
+  audio_count: 0,
+  video_count: 0,
+  image_count: 0,
+  other_count: 0,
+  trash_items_count: 0,
+  trash_files_count: 0,
+  trash_bytes: 0,
+};
+
+export interface PagedListingMeta {
+  totalFiles: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+  loadingMore: boolean;
+  serverSorted: boolean;
+  revision: number | null;
+}
+
+export const INITIAL_PAGED_META: PagedListingMeta = {
+  totalFiles: 0,
+  hasMore: false,
+  nextCursor: null,
+  loadingMore: false,
+  serverSorted: false,
+  revision: null,
+};
+
+export interface RefreshListingOptions {
+  suppressErrorToast?: boolean;
+  includeMetaInTrash?: boolean;
+}
+
+export interface UseVaultListingParams {
+  previewFile: FileEntry | null;
+  isAuthenticated: boolean;
+  isDesktop: boolean;
+  currentFolderId: string | null;
+  setCurrentFolderId: (id: string | null) => void;
+  kindFilter: FileKind | null;
+  deferredSearch: string;
+  trashMode: boolean;
+  trashFolderId: string | null;
+  setTrashFolderId: (id: string | null) => void;
+  viewMode: "grid" | "list";
+  sortField: SortField;
+  sortDir: SortDirection;
+  replaceNextWebRouteRef: MutableRefObject<boolean>;
+  pendingRestorePreviewIdRef: MutableRefObject<string | null>;
+  pendingRestoreDetailsIdRef: MutableRefObject<string | null>;
+  onRestorePreviewFile: (file: FileEntry) => void;
+  onRestoreDetailsFile: (file: FileEntry) => void;
+  onBumpWebRouteSyncTick: () => void;
+  onAuthExpired: () => Promise<boolean>;
+  showToast: (text: string, tone?: "ok" | "err") => void;
+}
+
+export function useVaultListing({
+  previewFile,
+  isAuthenticated,
+  isDesktop,
+  currentFolderId,
+  setCurrentFolderId,
+  kindFilter,
+  deferredSearch,
+  trashMode,
+  trashFolderId,
+  setTrashFolderId,
+  viewMode,
+  sortField,
+  sortDir,
+  replaceNextWebRouteRef,
+  pendingRestorePreviewIdRef,
+  pendingRestoreDetailsIdRef,
+  onRestorePreviewFile,
+  onRestoreDetailsFile,
+  onBumpWebRouteSyncTick,
+  onAuthExpired,
+  showToast,
+}: UseVaultListingParams) {
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  const [listing, setListing] = useState<ListingResponse | null>(null);
+  const listingRef = useRef<ListingResponse | null>(null);
+  listingRef.current = listing;
+
+  const [trashListing, setTrashListing] = useState<TrashListingResponse | null>(null);
+  const trashListingRef = useRef<TrashListingResponse | null>(null);
+  trashListingRef.current = trashListing;
+
+  const [listLoading, setListLoading] = useState(false);
+  const [pagedMeta, setPagedMeta] = useState<PagedListingMeta>(INITIAL_PAGED_META);
+  const pagedMetaRef = useRef<PagedListingMeta>(INITIAL_PAGED_META);
+  pagedMetaRef.current = pagedMeta;
+
+  const listingReqSeqRef = useRef(0);
+  const readyPageSeqRef = useRef(-1);
+  const loadMoreReqSeqRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const pendingTrashMetaRefreshRef = useRef(false);
+
+  const effectiveSortField: SortField =
+    !trashMode && (sortField === "deleted_at" || (kindFilter !== null && sortField === "kind"))
+      ? "updated_at"
+      : sortField;
+  const apiSortField: ListSortField =
+    effectiveSortField === "deleted_at" ? "updated_at" : effectiveSortField;
+  const hasPagedApi = typeof vaultApi.listPaged === "function";
+  const serverSortKey = hasPagedApi && !trashMode ? `${apiSortField}:${sortDir}` : "";
+
+  const resetListingState = useCallback(() => {
+    listingReqSeqRef.current += 1;
+    loadMoreReqSeqRef.current += 1;
+    loadingMoreRef.current = false;
+    pendingTrashMetaRefreshRef.current = false;
+    setListLoading(false);
+    setListing(null);
+    setPagedMeta(INITIAL_PAGED_META);
+    setTrashListing(null);
+  }, []);
+
+  const markPendingTrashMetaRefresh = useCallback(() => {
+    pendingTrashMetaRefreshRef.current = true;
+  }, []);
+
+  const refreshListing = useCallback(
+    async (options?: RefreshListingOptions): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAuthenticated) return { ok: true };
+      const reqSeq = ++listingReqSeqRef.current;
+      loadMoreReqSeqRef.current += 1;
+      loadingMoreRef.current = false;
+      setPagedMeta((prev) => (prev.loadingMore ? { ...prev, loadingMore: false } : prev));
+      setListLoading(true);
+      const usePaged = typeof vaultApi.listPaged === "function";
+      const needTrashMeta =
+        Boolean(options?.includeMetaInTrash) ||
+        pendingTrashMetaRefreshRef.current ||
+        listingRef.current === null;
+      if (trashMode) {
+        pendingTrashMetaRefreshRef.current = false;
+      }
+
+      const restorePendingWebOverlay = async (
+        activeFiles: FileEntry[],
+        canFallbackDetails: boolean
+      ) => {
+        if (isDesktop) return;
+        const resolveFile = async (id: string): Promise<FileEntry | null> => {
+          const direct = activeFiles.find((f) => f.id === id);
+          if (direct) return direct;
+          if (!canFallbackDetails || typeof vaultApi.getFileDetails !== "function") {
+            return null;
+          }
+          try {
+            const details = await vaultApi.getFileDetails(id);
+            if (reqSeq !== listingReqSeqRef.current) return null;
+            return details?.entry && !details.entry.deleted_at ? details.entry : null;
+          } catch {
+            return null;
+          }
+        };
+
+        const pendingPreviewId = pendingRestorePreviewIdRef.current;
+        if (pendingPreviewId) {
+          pendingRestorePreviewIdRef.current = null;
+          const matched = await resolveFile(pendingPreviewId);
+          if (reqSeq !== listingReqSeqRef.current) return;
+          if (matched) {
+            onRestorePreviewFile(matched);
+          } else {
+            replaceNextWebRouteRef.current = true;
+            onBumpWebRouteSyncTick();
+          }
+        }
+        const pendingDetailsId = pendingRestoreDetailsIdRef.current;
+        if (pendingDetailsId) {
+          pendingRestoreDetailsIdRef.current = null;
+          const matched = await resolveFile(pendingDetailsId);
+          if (reqSeq !== listingReqSeqRef.current) return;
+          if (matched) {
+            onRestoreDetailsFile(matched);
+          } else {
+            replaceNextWebRouteRef.current = true;
+            onBumpWebRouteSyncTick();
+          }
+        }
+      };
+
+      try {
+        if (usePaged && trashMode) {
+          const [metaRes, trash] = await Promise.all([
+            needTrashMeta
+              ? vaultApi.listPaged({ limit: 0, include_meta: true })
+              : Promise.resolve(null),
+            vaultApi.listTrash(trashFolderId).catch(async (err) => {
+              if (reqSeq !== listingReqSeqRef.current) return null;
+              if (trashFolderId) {
+                replaceNextWebRouteRef.current = true;
+                setTrashFolderId(null);
+                return vaultApi.listTrash(null);
+              }
+              throw err;
+            }),
+          ]);
+          if (reqSeq !== listingReqSeqRef.current) return { ok: true };
+          if (metaRes) {
+            setListing((prev) => ({
+              folders: metaRes.folders ?? prev?.folders ?? [],
+              files: prev?.files ?? [],
+              all_folders: metaRes.all_folders ?? prev?.all_folders ?? [],
+              folder_summaries: metaRes.folder_summaries ?? prev?.folder_summaries,
+              stats: metaRes.stats ?? prev?.stats ?? EMPTY_VAULT_STATS,
+            }));
+          }
+          if (trash) setTrashListing(trash);
+          await restorePendingWebOverlay(trash?.files ?? [], false);
+          return { ok: true };
+        }
+
+        if (usePaged && !trashMode) {
+          const [reqSortField, reqSortDir] = (
+            serverSortKey ? serverSortKey.split(":") : ["updated_at", "desc"]
+          ) as [ListSortField, SortDirection];
+          const trimmedSearch = deferredSearch.trim();
+          const fetchPage1 = (folderIdArg: string | null) =>
+            vaultApi.listPaged({
+              folder_id: folderIdArg,
+              kind: kindFilter,
+              search: trimmedSearch || null,
+              sort_field: reqSortField,
+              sort_dir: reqSortDir,
+              limit: PAGE_SIZE,
+              cursor: null,
+              include_meta: true,
+            });
+          const pageRes = await fetchPage1(
+            kindFilter || trimmedSearch ? null : currentFolderId
+          ).catch(async (err) => {
+            if (reqSeq !== listingReqSeqRef.current) throw err;
+            const status = (err as Error & { status?: number })?.status;
+            if (
+              !isDesktop &&
+              !kindFilter &&
+              !trimmedSearch &&
+              currentFolderId &&
+              status !== 401 &&
+              status !== 423
+            ) {
+              replaceNextWebRouteRef.current = true;
+              setCurrentFolderId(null);
+              return fetchPage1(null);
+            }
+            throw err;
+          });
+          if (reqSeq !== listingReqSeqRef.current) return { ok: true };
+          const prevListing = listingRef.current;
+          const nextListing: ListingResponse = {
+            folders: pageRes.folders ?? prevListing?.folders ?? [],
+            files: pageRes.files,
+            all_folders: pageRes.all_folders ?? prevListing?.all_folders ?? [],
+            folder_summaries: pageRes.folder_summaries ?? prevListing?.folder_summaries,
+            stats: pageRes.stats ?? prevListing?.stats ?? EMPTY_VAULT_STATS,
+          };
+          readyPageSeqRef.current = reqSeq;
+          setListing(nextListing);
+          setPagedMeta({
+            totalFiles: pageRes.total_files,
+            hasMore: pageRes.has_more,
+            nextCursor: pageRes.next_cursor ?? null,
+            loadingMore: false,
+            serverSorted: true,
+            revision: pageRes.revision,
+          });
+          if (
+            !isDesktop &&
+            !kindFilter &&
+            !trimmedSearch &&
+            currentFolderId &&
+            Array.isArray(nextListing.all_folders) &&
+            !nextListing.all_folders.some((f) => f.id === currentFolderId) &&
+            nextListing.files.length === 0 &&
+            !pageRes.has_more &&
+            nextListing.folders.length === 0
+          ) {
+            replaceNextWebRouteRef.current = true;
+            setCurrentFolderId(null);
+          }
+          await restorePendingWebOverlay(nextListing.files, pageRes.has_more);
+          return { ok: true };
+        }
+
+        const [data, trash] = await Promise.all([
+          vaultApi
+            .list(
+              kindFilter || deferredSearch.trim() ? null : currentFolderId,
+              kindFilter,
+              deferredSearch
+            )
+            .catch(async (err) => {
+              if (reqSeq !== listingReqSeqRef.current) throw err;
+              const status = (err as Error & { status?: number })?.status;
+              if (
+                !isDesktop &&
+                !kindFilter &&
+                !deferredSearch.trim() &&
+                currentFolderId &&
+                status !== 401 &&
+                status !== 423
+              ) {
+                replaceNextWebRouteRef.current = true;
+                setCurrentFolderId(null);
+                return vaultApi.list(null, kindFilter, deferredSearch);
+              }
+              throw err;
+            }),
+          trashMode
+            ? vaultApi.listTrash(trashFolderId).catch(async (err) => {
+                if (reqSeq !== listingReqSeqRef.current) return null;
+                if (trashFolderId) {
+                  replaceNextWebRouteRef.current = true;
+                  setTrashFolderId(null);
+                  return vaultApi.listTrash(null);
+                }
+                throw err;
+              })
+            : Promise.resolve(null),
+        ]);
+        if (reqSeq !== listingReqSeqRef.current) return { ok: true };
+        setListing(data);
+        setPagedMeta(INITIAL_PAGED_META);
+        if (trash) setTrashListing(trash);
+        if (
+          !isDesktop &&
+          !trashMode &&
+          !kindFilter &&
+          !deferredSearch.trim() &&
+          currentFolderId &&
+          Array.isArray(data.all_folders) &&
+          !data.all_folders.some((f) => f.id === currentFolderId) &&
+          data.files.length === 0 &&
+          data.folders.length === 0
+        ) {
+          replaceNextWebRouteRef.current = true;
+          setCurrentFolderId(null);
+        }
+        await restorePendingWebOverlay(trashMode ? (trash?.files ?? []) : data.files, false);
+        return { ok: true };
+      } catch (err) {
+        if (reqSeq !== listingReqSeqRef.current) return { ok: true };
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const status = (err as Error & { status?: number })?.status;
+        if (status === 401 || status === 423) {
+          await onAuthExpired();
+        } else if (!options?.suppressErrorToast) {
+          showToast(errMsg, "err");
+        }
+        return { ok: false, error: errMsg };
+      } finally {
+        if (reqSeq === listingReqSeqRef.current) {
+          setListLoading(false);
+        }
+      }
+    },
+    [
+      isAuthenticated,
+      isDesktop,
+      currentFolderId,
+      setCurrentFolderId,
+      kindFilter,
+      deferredSearch,
+      trashMode,
+      trashFolderId,
+      setTrashFolderId,
+      serverSortKey,
+      replaceNextWebRouteRef,
+      pendingRestorePreviewIdRef,
+      pendingRestoreDetailsIdRef,
+      onRestorePreviewFile,
+      onRestoreDetailsFile,
+      onBumpWebRouteSyncTick,
+      onAuthExpired,
+      showToast,
+    ]
+  );
+
+  const loadNextPage = useCallback(async () => {
+    if (!isAuthenticated || trashMode) return;
+    if (typeof vaultApi.listPaged !== "function") return;
+    // A cursor belongs to the most recent successfully loaded first page.
+    if (readyPageSeqRef.current !== listingReqSeqRef.current) return;
+    const meta = pagedMetaRef.current;
+    if (!meta.serverSorted || !meta.hasMore || !meta.nextCursor) return;
+    if (loadingMoreRef.current) return;
+
+    const baseSeq = listingReqSeqRef.current;
+    const moreSeq = ++loadMoreReqSeqRef.current;
+    loadingMoreRef.current = true;
+    setPagedMeta((prev) => ({ ...prev, loadingMore: true }));
+
+    try {
+      const [reqSortField, reqSortDir] = (
+        serverSortKey ? serverSortKey.split(":") : ["updated_at", "desc"]
+      ) as [ListSortField, SortDirection];
+      const trimmedSearch = deferredSearch.trim();
+      const res = await vaultApi.listPaged({
+        folder_id: kindFilter || trimmedSearch ? null : currentFolderId,
+        kind: kindFilter,
+        search: trimmedSearch || null,
+        sort_field: reqSortField,
+        sort_dir: reqSortDir,
+        limit: PAGE_SIZE,
+        cursor: meta.nextCursor,
+        include_meta: false,
+      });
+
+      if (baseSeq !== listingReqSeqRef.current || moreSeq !== loadMoreReqSeqRef.current) {
+        return;
+      }
+
+      if (res.revision_changed) {
+        if (!res.folders || !res.all_folders || !res.stats) {
+          await refreshListing();
+          return;
+        }
+        const prevListing = listingRef.current;
+        const replaced: ListingResponse = {
+          folders: res.folders ?? prevListing?.folders ?? [],
+          files: res.files,
+          all_folders: res.all_folders ?? prevListing?.all_folders ?? [],
+          folder_summaries: res.folder_summaries ?? prevListing?.folder_summaries,
+          stats: res.stats ?? prevListing?.stats ?? EMPTY_VAULT_STATS,
+        };
+        setListing(replaced);
+        setVisibleLimit(Math.max(PAGE_SIZE, res.files.length));
+        setPagedMeta({
+          totalFiles: res.total_files,
+          hasMore: res.has_more,
+          nextCursor: res.next_cursor ?? null,
+          loadingMore: false,
+          serverSorted: true,
+          revision: res.revision,
+        });
+        return;
+      }
+
+      const previousCount = listingRef.current?.files.length ?? 0;
+      setListing((prev) => {
+        if (!prev) {
+          return {
+            folders: res.folders ?? [],
+            files: res.files,
+            all_folders: res.all_folders ?? [],
+            folder_summaries: res.folder_summaries,
+            stats: res.stats ?? EMPTY_VAULT_STATS,
+          };
+        }
+        const seen = new Set(prev.files.map((f) => f.id));
+        const appended = res.files.filter((f) => !seen.has(f.id));
+        const mergedFiles = appended.length > 0 ? [...prev.files, ...appended] : prev.files;
+        return {
+          ...prev,
+          files: mergedFiles,
+        };
+      });
+      setVisibleLimit((v) => Math.max(v, previousCount + res.files.length));
+      setPagedMeta({
+        totalFiles: res.total_files,
+        hasMore: res.has_more,
+        nextCursor: res.next_cursor ?? null,
+        loadingMore: false,
+        serverSorted: true,
+        revision: res.revision,
+      });
+    } catch (err) {
+      if (baseSeq !== listingReqSeqRef.current || moreSeq !== loadMoreReqSeqRef.current) {
+        return;
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const status = (err as Error & { status?: number })?.status;
+      if (status === 401 || status === 423) {
+        await onAuthExpired();
+      } else {
+        showToast(errMsg, "err");
+      }
+    } finally {
+      if (moreSeq === loadMoreReqSeqRef.current) {
+        loadingMoreRef.current = false;
+        setPagedMeta((prev) => (prev.loadingMore ? { ...prev, loadingMore: false } : prev));
+      }
+    }
+  }, [
+    isAuthenticated,
+    trashMode,
+    serverSortKey,
+    refreshListing,
+    kindFilter,
+    deferredSearch,
+    currentFolderId,
+    onAuthExpired,
+    showToast,
+  ]);
+
+  const breadcrumbs = useMemo(() => {
+    if (!listing || !currentFolderId) return [];
+    const byId = new Map(listing.all_folders.map((f) => [f.id, f]));
+    const chain: FolderEntry[] = [];
+    let cur: string | null = currentFolderId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const item = byId.get(cur);
+      if (!item) break;
+      chain.unshift(item);
+      cur = item.parent_id;
+    }
+    return chain;
+  }, [listing, currentFolderId]);
+
+  const sortedFolders = useMemo(
+    () =>
+      listing
+        ? sortFolders(listing.folders, listing.folder_summaries, effectiveSortField, sortDir)
+        : [],
+    [listing, effectiveSortField, sortDir]
+  );
+
+  const sortedFiles = useMemo(() => {
+    if (!listing) return [];
+    if (pagedMeta.serverSorted) return listing.files;
+    return sortFiles(listing.files, effectiveSortField, sortDir);
+  }, [listing, pagedMeta.serverSorted, effectiveSortField, sortDir]);
+
+  const sortedTrashFolders = useMemo(
+    () => (trashListing ? sortTrashFolders(trashListing.folders, sortField, sortDir) : []),
+    [trashListing, sortField, sortDir]
+  );
+
+  const sortedTrashFiles = useMemo(
+    () => (trashListing ? sortTrashFiles(trashListing.files, sortField, sortDir) : []),
+    [trashListing, sortField, sortDir]
+  );
+
+  useEffect(() => {
+    setVisibleLimit(PAGE_SIZE);
+  }, [currentFolderId, kindFilter, deferredSearch, trashMode, trashFolderId, effectiveSortField, sortDir]);
+
+  const totalDisplayedFiles = trashMode ? sortedTrashFiles.length : sortedFiles.length;
+  const visibleFiles = useMemo(
+    () => sortedFiles.slice(0, visibleLimit),
+    [sortedFiles, visibleLimit]
+  );
+  const visibleTrashFiles = useMemo(
+    () => sortedTrashFiles.slice(0, visibleLimit),
+    [sortedTrashFiles, visibleLimit]
+  );
+  const hasMoreLocalFiles = visibleLimit < totalDisplayedFiles;
+  const hasMoreRemoteFiles =
+    !trashMode && !listLoading && pagedMeta.serverSorted && pagedMeta.hasMore &&
+    readyPageSeqRef.current === listingReqSeqRef.current;
+  const previewKind = previewFile?.kind;
+  const previewQuery = useMemo<PagedListingQuery | null>(() => {
+    if (!previewKind || !hasMoreRemoteFiles || !pagedMeta.nextCursor) return null;
+    const search = deferredSearch.trim();
+    return {
+      folder_id: kindFilter || search ? null : currentFolderId,
+      kind: kindFilter,
+      preview_kind: previewKind,
+      search: search || null,
+      sort_field: apiSortField,
+      sort_dir: sortDir,
+      cursor: pagedMeta.nextCursor,
+      limit: PAGE_SIZE,
+      include_meta: false,
+    };
+  }, [previewKind, hasMoreRemoteFiles, pagedMeta.nextCursor, deferredSearch, kindFilter,
+      currentFolderId, apiSortField, sortDir]);
+  const previewSiblings = usePreviewSiblings(
+    previewFile, trashMode ? sortedTrashFiles : sortedFiles, previewQuery, refreshListing, showToast
+  );
+  const hasMoreFiles = hasMoreLocalFiles || hasMoreRemoteFiles;
+  const totalKnownFiles =
+    !trashMode && pagedMeta.serverSorted
+      ? Math.max(pagedMeta.totalFiles, totalDisplayedFiles)
+      : totalDisplayedFiles;
+
+  const handleLoadMore = useCallback(() => {
+    if (hasMoreLocalFiles) {
+      const nextLimit = visibleLimit + PAGE_SIZE;
+      setVisibleLimit(nextLimit);
+      if (nextLimit >= totalDisplayedFiles && hasMoreRemoteFiles) {
+        void loadNextPage();
+      }
+      return;
+    }
+    if (hasMoreRemoteFiles) {
+      void loadNextPage();
+    }
+  }, [hasMoreLocalFiles, hasMoreRemoteFiles, visibleLimit, totalDisplayedFiles, loadNextPage]);
+
+  useEffect(() => {
+    if (!hasMoreFiles) return;
+    const el = loadMoreRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          handleLoadMore();
+        }
+      },
+      { rootMargin: "500px" }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [hasMoreFiles, handleLoadMore, viewMode, trashMode]);
+
+  const handleThumbnailPersisted = useCallback((updated: FileEntry) => {
+    setListing((prev) =>
+      prev
+        ? {
+            ...prev,
+            files: prev.files.map((f) => (f.id === updated.id ? updated : f)),
+          }
+        : prev
+    );
+  }, []);
+
+  return {
+    previewSiblings,
+    listing,
+    listingRef,
+    trashListing,
+    trashListingRef,
+    listLoading,
+    pagedMeta,
+    visibleLimit,
+    loadMoreRef,
+    effectiveSortField,
+    breadcrumbs,
+    sortedFolders,
+    sortedFiles,
+    sortedTrashFolders,
+    sortedTrashFiles,
+    totalDisplayedFiles,
+    visibleFiles,
+    visibleTrashFiles,
+    hasMoreFiles,
+    totalKnownFiles,
+    refreshListing,
+    loadNextPage,
+    handleLoadMore,
+    resetListingState,
+    markPendingTrashMetaRefresh,
+    handleThumbnailPersisted,
+  };
+}

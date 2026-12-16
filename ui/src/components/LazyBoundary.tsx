@@ -107,7 +107,7 @@ const LazyErrorFallback: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            aria-label={t("preview.closeAria")}
+            aria-label={t("common.closeDialog")}
             className="absolute top-4 right-4 p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-zinc-100 transition cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -159,7 +159,7 @@ const LazyLoadingFallback: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            aria-label={t("preview.closeAria")}
+            aria-label={t("common.closeDialog")}
             className="absolute top-4 right-4 p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-zinc-100 transition cursor-pointer"
           >
             <X className="w-4 h-4" />

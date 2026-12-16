@@ -342,6 +342,8 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CursorPayload {
+    #[serde(default)]
+    before: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preview_kind: Option<FileKind>,
     scope: String,
@@ -361,6 +363,7 @@ struct CursorPayload {
 }
 
 fn encode_cursor(
+    before: bool,
     preview_kind: Option<FileKind>,
     scope: &str,
     revision: u64,
@@ -380,6 +383,7 @@ fn encode_cursor(
         _ => (None, None),
     };
     let payload = CursorPayload {
+        before,
         preview_kind,
         scope: scope.to_owned(),
         rev: revision,
@@ -560,7 +564,10 @@ pub(crate) fn query_paged_listing_since(
             && (c.preview_kind.is_none() || c.preview_kind == query.preview_kind)
     });
     let revision_changed = query.cursor.is_some() && active_cursor.is_none();
-    let include_meta = revision_changed || query.include_meta.unwrap_or(active_cursor.is_none());
+    let page_start = query.page_start.filter(|_| query.cursor.is_none());
+    let include_meta = page_start.is_some()
+        || revision_changed
+        || query.include_meta.unwrap_or(active_cursor.is_none());
 
     let (folders, folder_summaries, all_folders, stats) = if include_meta {
         let (vis_folders, vis_summaries) =
@@ -580,6 +587,18 @@ pub(crate) fn query_paged_listing_since(
             && file_matches_filter(file, query.folder_id.as_deref(), query.kind, q.as_deref())
     };
 
+    // The client already sorts the folder metadata. Count its occupied rows here
+    // so a mixed page never fetches a whole prefix of files to skip over them.
+    let folder_count = folders.as_ref().map_or(0, Vec::len);
+    let (skip, limit) = if let Some(start) = page_start {
+        (
+            start.saturating_sub(folder_count),
+            limit.saturating_sub(folder_count.saturating_sub(start)),
+        )
+    } else {
+        (0, limit)
+    };
+
     // Fast path for metadata-only queries (limit == 0, e.g. Recycle Bin sidebar refresh)
     if limit == 0 {
         let total_files = index.files.iter().filter(|f| matches(f)).count();
@@ -589,6 +608,7 @@ pub(crate) fn query_paged_listing_since(
             total_files,
             has_more: total_files > 0,
             next_cursor: None,
+            previous_cursor: None,
             revision_changed,
             folders,
             all_folders,
@@ -597,6 +617,12 @@ pub(crate) fn query_paged_listing_since(
         };
     }
 
+    let before = active_cursor.as_ref().is_some_and(|c| c.before);
+    let direction = if before {
+        Ordering::Less
+    } else {
+        Ordering::Greater
+    };
     // Collect matching references without cloning FileEntry payloads
     let mut total_files = 0usize;
     let mut candidates: Vec<&FileEntry> = Vec::new();
@@ -606,18 +632,34 @@ pub(crate) fn query_paged_listing_since(
         }
         total_files += 1;
         if let Some(ref cur) = active_cursor {
-            if compare_file_vs_cursor(f, cur) != Ordering::Greater {
+            if compare_file_vs_cursor(f, cur) != direction {
                 continue;
             }
         }
         candidates.push(f);
     }
 
-    let has_more = candidates.len() > limit;
     let sort_field = query.sort_field;
     let sort_dir = query.sort_dir;
     let cmp = |a: &&FileEntry, b: &&FileEntry| compare_file_entry(a, b, sort_field, sort_dir);
 
+    // Partition once at the start of the requested page and once at its end.
+    // No work proportional to the number of intermediate pages is required.
+    // A reverse cursor selects the closest preceding files in normal display order.
+    let skip = if before {
+        candidates.len().saturating_sub(limit)
+    } else {
+        skip.min(candidates.len())
+    };
+    if skip > 0 && skip < candidates.len() {
+        candidates.select_nth_unstable_by(skip, cmp);
+    }
+    let candidates = &mut candidates[skip..];
+    let has_more = if before {
+        skip > 0
+    } else {
+        candidates.len() > limit
+    };
     let page_slice: &[&FileEntry] = if candidates.len() > limit {
         // O(N) quickselect partition to place the smallest `limit` elements at index 0..limit,
         // then sort ONLY those `limit` elements in O(k log k)!
@@ -629,9 +671,25 @@ pub(crate) fn query_paged_listing_since(
         &candidates[..]
     };
 
-    let next_cursor = if has_more {
+    let previous_cursor = if skip > 0 {
+        page_slice.first().map(|first| {
+            encode_cursor(
+                true,
+                query.preview_kind,
+                &scope,
+                index.revision,
+                sort_field,
+                sort_dir,
+                first,
+            )
+        })
+    } else {
+        None
+    };
+    let next_cursor = if has_more && !before {
         page_slice.last().map(|last| {
             encode_cursor(
+                false,
                 query.preview_kind,
                 &scope,
                 index.revision,
@@ -655,6 +713,7 @@ pub(crate) fn query_paged_listing_since(
         total_files,
         has_more,
         next_cursor,
+        previous_cursor,
         revision_changed,
         folders,
         all_folders,
@@ -749,6 +808,7 @@ mod tests {
                         &meta,
                         &PagedListingQuery {
                             folder_id: None,
+                            page_start: None,
                             preview_kind: None,
                             kind: None,
                             search: None,

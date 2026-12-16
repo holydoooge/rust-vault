@@ -2,58 +2,84 @@ import { useEffect, useMemo, useState } from "react";
 import type { FileEntry, PagedListingQuery } from "../types";
 import { vaultApi } from "../api";
 
-interface PreviewTail {
+interface Continuation {
   query: PagedListingQuery;
   files: FileEntry[];
-  next: string | null;
+  cursor: string | null;
 }
 
-// Keep the preview continuation independent of the grid and its selection.
-export function usePreviewSiblings(
-  file: FileEntry | null,
-  loaded: FileEntry[],
+function useContinuation(
   query: PagedListingQuery | null,
+  initial: string | null,
+  before: boolean,
+  loaded: FileEntry[],
   refresh: () => Promise<unknown>,
   showToast: (text: string, tone: "err") => void
 ) {
-  const [tail, setTail] = useState<PreviewTail | null>(null);
-  const active = query && tail?.query === query ? tail : null;
-  const siblings = useMemo(() => {
-    if (!file) return [];
-    const matching = loaded.filter(item => item.kind === file.kind);
-    return active ? matching.concat(active.files) : matching;
-  }, [file, loaded, active]);
+  const [page, setPage] = useState<Continuation | null>(null);
+  const active = query && page?.query === query ? page : null;
+  const [needed, setNeeded] = useState(false);
 
   useEffect(() => {
-    if (!query) setTail(null);
+    if (!query) setPage(null);
   }, [query]);
 
   useEffect(() => {
-    if (!file || !query) return;
-    const cursor = active ? active.next : query.cursor;
-    if (!cursor) return;
-    const index = siblings.findIndex(item => item.id === file.id);
-    // Start before reaching the boundary. Deep links can also open a later page.
-    if (index >= 0 && index < siblings.length - 2) return;
+    const cursor = active ? active.cursor : initial;
+    // A page filled by folders has no file cursor. A restored preview still
+    // needs the first file-only page, independent of the numbered grid.
+    const fromStart = !before && !active && !loaded.length;
+    if (!needed || !query || (!cursor && !fromStart)) return;
     let cancelled = false;
-    void vaultApi.listPaged({ ...query, cursor }).then(async page => {
+    void vaultApi.listPaged({ ...query, cursor }).then(async result => {
       if (cancelled) return;
-      if (page.revision_changed) {
+      if (result.revision_changed) {
         await refresh();
         return;
       }
-      const seen = new Set(siblings.map(item => item.id));
-      const added = page.files.filter(item => item.kind === file.kind && !seen.has(item.id));
-      setTail({
+      const existing = active?.files ?? [];
+      const seen = new Set([...loaded, ...existing].map((item) => item.id));
+      const added = result.files.filter((item) => item.kind === query.preview_kind && !seen.has(item.id));
+      const next = before ? result.previous_cursor : result.next_cursor;
+      setPage({
         query,
-        files: (active?.files ?? []).concat(added),
-        next: page.has_more && page.next_cursor !== cursor ? page.next_cursor ?? null : null,
+        files: before ? added.concat(existing) : existing.concat(added),
+        cursor: added.length && next && next !== cursor ? next : null,
       });
+      setNeeded(false);
     }).catch(err => {
       if (!cancelled) showToast(err instanceof Error ? err.message : String(err), "err");
     });
     return () => { cancelled = true; };
-  }, [active, file, query, refresh, showToast, siblings]);
+  }, [active, before, initial, loaded, needed, query, refresh, showToast]);
+
+  return [active?.files, setNeeded] as const;
+}
+
+// A preview can start on any numbered page. Each direction has its own cursor,
+// and fetching neighbours must never replace the grid or change its selection.
+export function usePreviewSiblings(
+  file: FileEntry | null,
+  loaded: FileEntry[],
+  query: PagedListingQuery | null,
+  previousCursor: string | null,
+  refresh: () => Promise<unknown>,
+  showToast: (text: string, tone: "err") => void
+) {
+  const [head, needHead] = useContinuation(query, previousCursor, true, loaded, refresh, showToast);
+  const [tail, needTail] = useContinuation(query, query?.cursor ?? null, false, loaded, refresh, showToast);
+  const siblings = useMemo(() => {
+    if (!file) return [];
+    const matching = loaded.filter(item => item.kind === file.kind);
+    return [...(head ?? []), ...matching, ...(tail ?? [])];
+  }, [file, loaded, head, tail]);
+
+  useEffect(() => {
+    const index = file ? siblings.findIndex(item => item.id === file.id) : -1;
+    needHead(!!query && !!previousCursor && index < 2);
+    // A Web deep link may point beyond the loaded page.
+    needTail(!!query && (index < 0 || index >= siblings.length - 2));
+  }, [file, query, siblings, previousCursor, needHead, needTail]);
 
   return siblings;
 }

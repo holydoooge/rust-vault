@@ -5,7 +5,9 @@
 //! physical blob deletion, and single atomic index commit.
 
 use crate::error::{VaultError, VaultResult};
+use crate::models::EntryKind;
 use crate::models::{FileEntry, FolderEntry, TrashListingResponse, TrashedFolderInfo, VaultIndex};
+use crate::names::Names;
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -291,6 +293,7 @@ pub fn plan_restore_file(
     }
 
     let mut next_index = index.clone();
+    let mut names = Names::from_index(index);
     let active_folder_ids: HashSet<String> = next_index
         .folders
         .iter()
@@ -310,6 +313,7 @@ pub fn plan_restore_file(
             file.folder_id = None;
         }
     }
+    file.name = names.claim(file.folder_id.as_deref(), &file.name, EntryKind::File);
     file.deleted_at = None;
     file.delete_batch_id = None;
     file.updated_at = now;
@@ -336,6 +340,7 @@ pub fn plan_restore_folder(
     };
 
     let mut next_index = index.clone();
+    let mut names = Names::from_index(index);
     let active_folder_ids: HashSet<String> = next_index
         .folders
         .iter()
@@ -372,11 +377,13 @@ pub fn plan_restore_folder(
                         f.parent_id = None;
                     }
                 }
+                f.name = names.claim(f.parent_id.as_deref(), &f.name, EntryKind::Folder);
                 f.deleted_at = None;
                 f.delete_batch_id = None;
                 f.updated_at = now;
                 restored_root = Some(f.clone());
             } else {
+                f.name = names.claim(f.parent_id.as_deref(), &f.name, EntryKind::Folder);
                 f.deleted_at = None;
                 f.delete_batch_id = None;
             }
@@ -396,6 +403,7 @@ pub fn plan_restore_folder(
                 root_batch_id.as_deref(),
             )
         {
+            file.name = names.claim(file.folder_id.as_deref(), &file.name, EntryKind::File);
             file.deleted_at = None;
             file.delete_batch_id = None;
         }
@@ -662,6 +670,7 @@ pub fn plan_batch_restore(
     }
 
     let mut next_index = index.clone();
+    let mut names = Names::from_index(index);
     let mut future_active_folders: HashSet<String> = next_index
         .folders
         .iter()
@@ -680,6 +689,7 @@ pub fn plan_batch_restore(
                 }
                 folder.updated_at = now;
             }
+            folder.name = names.claim(folder.parent_id.as_deref(), &folder.name, EntryKind::Folder);
             folder.deleted_at = None;
             folder.delete_batch_id = None;
             future_active_folders.insert(folder.id.clone());
@@ -710,6 +720,7 @@ pub fn plan_batch_restore(
                     file.folder_id = None;
                 }
             }
+            file.name = names.claim(file.folder_id.as_deref(), &file.name, EntryKind::File);
             file.deleted_at = None;
             file.delete_batch_id = None;
             file.updated_at = now;

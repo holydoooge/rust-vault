@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AlertTriangle, HelpCircle, X } from "lucide-react";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useI18n } from "../i18n";
 
 export interface ConfirmOptions {
@@ -14,6 +15,7 @@ export interface PromptOptions {
   title: string;
   label?: string;
   defaultValue?: string;
+  selectionEnd?: number;
   placeholder?: string;
   confirmText?: string;
   cancelText?: string;
@@ -43,6 +45,7 @@ type ActiveDialog =
 export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t } = useI18n();
   const [active, setActive] = useState<ActiveDialog | null>(null);
+  const modal = useDialogFocus(active !== null);
   const [promptValue, setPromptValue] = useState("");
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -87,7 +90,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!active) return;
     const onKeyCapture = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -104,10 +107,14 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (active.kind === "confirm") {
       cancelBtnRef.current?.focus();
     } else {
-      window.requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
+      const end = active.opts.selectionEnd;
+      const frame = window.requestAnimationFrame(() => {
+        const input = inputRef.current;
+        if (!input) return;
+        input.focus();
+        input.setSelectionRange(0, end ?? input.value.length);
       });
+      return () => window.cancelAnimationFrame(frame);
     }
   }, [active]);
 
@@ -137,6 +144,8 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       {active && active.kind === "confirm" && (
         <div
           role="dialog"
+          tabIndex={-1}
+          ref={modal}
           aria-modal="true"
           aria-labelledby="app-confirm-title"
           className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
@@ -206,6 +215,8 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       {active && active.kind === "prompt" && (
         <div
           role="dialog"
+          tabIndex={-1}
+          ref={modal}
           aria-modal="true"
           aria-labelledby="app-prompt-title"
           className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"

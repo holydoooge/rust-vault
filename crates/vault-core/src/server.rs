@@ -1,6 +1,9 @@
 use crate::blob::BlobRangeReader;
 use crate::error::{VaultError, VaultResult};
-use crate::models::{FileKind, LanServerStatus};
+use crate::models::{
+    DuplicateCleanup, DuplicateProgress, DuplicateReport, FileKind, LanServerStatus, RenameChange,
+    RenameIssue,
+};
 use crate::tls::{
     build_rustls_config, detect_lan_endpoints, ensure_rustls_provider, ensure_tls_certificate,
 };
@@ -664,6 +667,7 @@ async fn api_list(
 
 #[derive(Deserialize)]
 struct PagedListHttpQuery {
+    page_start: Option<usize>,
     preview_kind: Option<FileKind>,
     folder_id: Option<String>,
     kind: Option<FileKind>,
@@ -684,6 +688,7 @@ async fn api_list_paged(
 ) -> VaultResult<Json<crate::models::PagedListingResponse>> {
     require_lan_auth(&vault, &headers)?;
     let query = crate::models::PagedListingQuery {
+        page_start: q.page_start,
         preview_kind: q.preview_kind,
         folder_id: q.folder_id.filter(|s| !s.is_empty()),
         kind: q.kind,
@@ -896,6 +901,7 @@ async fn api_upload_files(
     let base_folder_id = q.folder_id.filter(|s| !s.is_empty());
     let mut imported = Vec::new();
     let mut pending_rel_path: Option<String> = None;
+    let mut directories = std::collections::HashMap::new();
 
     while let Some(mut field) = multipart
         .next_field()
@@ -929,7 +935,7 @@ async fn api_upload_files(
                 .collect();
             if !segs.is_empty() {
                 let _ = vault
-                    .ensure_folder_path(base_folder_id.clone(), &segs)
+                    .upload_folder(base_folder_id.clone(), &segs, &mut directories)
                     .await?;
             }
             continue;
@@ -973,9 +979,8 @@ async fn api_upload_files(
             base_folder_id.clone()
         } else {
             vault
-                .ensure_folder_path(base_folder_id.clone(), dir_segs)
+                .upload_folder(base_folder_id.clone(), dir_segs, &mut directories)
                 .await?
-                .0
         };
 
         let mime = field.content_type().map(|s| s.to_string());
@@ -1211,7 +1216,10 @@ async fn api_purge_folder(
 
 #[derive(Deserialize)]
 struct BatchMoveReq {
+    #[serde(default)]
     file_ids: Vec<String>,
+    #[serde(default)]
+    folder_ids: Vec<String>,
     folder_id: Option<String>,
 }
 
@@ -1230,8 +1238,83 @@ async fn api_batch_move(
 ) -> VaultResult<Json<serde_json::Value>> {
     require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
-    let moved = vault.batch_move_files(&req.file_ids, req.folder_id).await?;
+    let moved = vault
+        .batch_move_items(&req.file_ids, &req.folder_ids, req.folder_id)
+        .await?;
     Ok(Json(json!({ "ok": true, "moved": moved })))
+}
+
+#[derive(Deserialize)]
+struct RenameRequest {
+    changes: Vec<RenameChange>,
+    #[serde(default)]
+    repair: bool,
+}
+
+async fn api_rename_preview(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+    Json(req): Json<RenameRequest>,
+) -> VaultResult<Json<Vec<RenameIssue>>> {
+    require_lan_auth(&vault, &headers)?;
+    require_lan_writable(&vault)?;
+    Ok(Json(vault.preview_rename(&req.changes)?))
+}
+
+async fn api_name_repairs(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+) -> VaultResult<Json<Vec<RenameChange>>> {
+    require_lan_auth(&vault, &headers)?;
+    Ok(Json(vault.preview_name_repairs()?))
+}
+
+async fn api_batch_rename(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+    Json(req): Json<RenameRequest>,
+) -> VaultResult<Json<usize>> {
+    require_lan_auth(&vault, &headers)?;
+    require_lan_writable(&vault)?;
+    Ok(Json(vault.batch_rename(&req.changes, req.repair).await?))
+}
+
+async fn api_scan_duplicates(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> VaultResult<Json<DuplicateReport>> {
+    require_lan_auth(&vault, &headers)?;
+    Ok(Json(vault.scan_duplicates(id).await?))
+}
+
+async fn api_duplicate_progress(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> VaultResult<Json<Option<DuplicateProgress>>> {
+    require_lan_auth(&vault, &headers)?;
+    Ok(Json(vault.duplicate_progress(&id)))
+}
+
+async fn api_cancel_duplicates(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> VaultResult<Json<bool>> {
+    require_lan_auth(&vault, &headers)?;
+    Ok(Json(vault.cancel_duplicate_job(&id)))
+}
+
+async fn api_trash_duplicates(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<DuplicateCleanup>,
+) -> VaultResult<Json<usize>> {
+    require_lan_auth(&vault, &headers)?;
+    require_lan_writable(&vault)?;
+    Ok(Json(vault.trash_duplicates(id, req).await?))
 }
 
 async fn api_batch_delete(
@@ -1331,6 +1414,15 @@ pub fn build_lan_router(vault: Arc<VaultManager>) -> Router {
         .route("/api/files/upload", post(api_upload_files))
         .layer(DefaultBodyLimit::disable());
 
+    // Continuous selection and a legacy repair can span thousands of entries.
+    // The request carries both old and new names so the entire plan can be
+    // checked again at commit. Keep the larger JSON limit local to these routes.
+    let organization_routes = Router::new()
+        .route("/api/batch/rename/preview", post(api_rename_preview))
+        .route("/api/batch/rename", post(api_batch_rename))
+        .route("/api/duplicates/{id}/trash", post(api_trash_duplicates))
+        .layer(DefaultBodyLimit::max(40 * 1024 * 1024));
+
     // Symmetric 16 MiB plaintext editing headroom (40 MiB JSON envelope accommodates heavy escaping)
     let text_routes = Router::new()
         .route("/api/files/text", post(api_create_text))
@@ -1378,10 +1470,18 @@ pub fn build_lan_router(vault: Arc<VaultManager>) -> Router {
         .route("/api/trash/folders/{id}/restore", post(api_restore_folder))
         .route("/api/trash/folders/{id}", delete(api_purge_folder))
         .route("/api/batch/move", post(api_batch_move))
+        .route("/api/names/repairs", get(api_name_repairs))
+        .route(
+            "/api/duplicates/{id}",
+            get(api_duplicate_progress)
+                .post(api_scan_duplicates)
+                .delete(api_cancel_duplicates),
+        )
         .route("/api/batch/delete", post(api_batch_delete))
         .route("/api/trash/batch/restore", post(api_batch_restore))
         .route("/api/trash/batch/purge", post(api_batch_purge))
         .merge(text_routes)
+        .merge(organization_routes)
         .merge(upload_route)
         .fallback(serve_embedded_ui)
         .layer(middleware::from_fn(security_headers_middleware))

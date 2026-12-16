@@ -9,9 +9,10 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use vault_core::models::{
-    AudioPlaybackMeta, ExportSummary, FileDetailsResponse, FileEntry, FileKind, FilesImportSummary,
-    FolderEntry, FolderImportSummary, GeneratedRecoveryKey, LanServerStatus, ListingResponse,
-    PagedListingQuery, PagedListingResponse, PathsImportSummary, TextReadResponse,
+    AudioPlaybackMeta, DuplicateCleanup, DuplicateProgress, DuplicateReport, ExportSummary,
+    FileDetailsResponse, FileEntry, FileKind, FilesImportSummary, FolderEntry, FolderImportSummary,
+    GeneratedRecoveryKey, LanServerStatus, ListingResponse, PagedListingQuery,
+    PagedListingResponse, PathsImportSummary, RenameChange, RenameIssue, TextReadResponse,
     TrashListingResponse, VaultConfig, VaultHealthReport, VaultStatus, VideoQualitiesResponse,
 };
 use vault_core::server::{LanServerController, LocalMediaServer};
@@ -90,7 +91,44 @@ pub struct AppBehaviorSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LibraryPreferences {
+    file_thumbnails: bool,
+    folder_thumbnails: bool,
+    continuous: bool,
+    page_size: u16,
+}
+
+impl Default for LibraryPreferences {
+    fn default() -> Self {
+        Self {
+            file_thumbnails: true,
+            folder_thumbnails: true,
+            continuous: false,
+            page_size: 100,
+        }
+    }
+}
+
+#[tauri::command]
+fn get_library_preferences() -> LibraryPreferences {
+    load_app_prefs().library
+}
+
+#[tauri::command]
+fn set_library_preferences(library: LibraryPreferences) -> Result<(), String> {
+    if !matches!(library.page_size, 50 | 100 | 200) {
+        return Err("每页条目数无效".into());
+    }
+    let mut prefs = load_app_prefs();
+    prefs.library = library;
+    save_app_prefs(&prefs)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct AppPrefs {
+    #[serde(default)]
+    library: LibraryPreferences,
     vault_dir: String,
     #[serde(default = "default_pref_theme")]
     theme: String,
@@ -135,6 +173,7 @@ fn load_app_prefs() -> AppPrefs {
         }
     }
     AppPrefs {
+        library: LibraryPreferences::default(),
         vault_dir: default_vault_dir().to_string_lossy().to_string(),
         theme: "system".to_string(),
         language: "zh-CN".to_string(),
@@ -794,11 +833,69 @@ async fn empty_trash(state: State<'_, AppState>) -> Result<usize, String> {
 async fn batch_move_files(
     state: State<'_, AppState>,
     file_ids: Vec<String>,
+    folder_ids: Option<Vec<String>>,
     target_folder_id: Option<String>,
 ) -> Result<usize, String> {
     state
         .vault
-        .batch_move_files(&file_ids, target_folder_id)
+        .batch_move_items(&file_ids, &folder_ids.unwrap_or_default(), target_folder_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn preview_rename(
+    state: State<'_, AppState>,
+    changes: Vec<RenameChange>,
+) -> Result<Vec<RenameIssue>, String> {
+    state.vault.preview_rename(&changes).map_err(err_str)
+}
+
+#[tauri::command]
+fn preview_name_repairs(state: State<'_, AppState>) -> Result<Vec<RenameChange>, String> {
+    state.vault.preview_name_repairs().map_err(err_str)
+}
+
+#[tauri::command]
+async fn batch_rename(
+    state: State<'_, AppState>,
+    changes: Vec<RenameChange>,
+    repair: bool,
+) -> Result<usize, String> {
+    state
+        .vault
+        .batch_rename(&changes, repair)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn scan_duplicates(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<DuplicateReport, String> {
+    state.vault.scan_duplicates(job_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+fn duplicate_progress(state: State<'_, AppState>, job_id: String) -> Option<DuplicateProgress> {
+    state.vault.duplicate_progress(&job_id)
+}
+
+#[tauri::command]
+fn cancel_duplicate_job(state: State<'_, AppState>, job_id: String) -> bool {
+    state.vault.cancel_duplicate_job(&job_id)
+}
+
+#[tauri::command]
+async fn trash_duplicates(
+    state: State<'_, AppState>,
+    job_id: String,
+    request: DuplicateCleanup,
+) -> Result<usize, String> {
+    state
+        .vault
+        .trash_duplicates(job_id, request)
         .await
         .map_err(err_str)
 }
@@ -1224,6 +1321,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_library_preferences,
+            set_library_preferences,
             get_app_theme,
             set_app_theme,
             get_app_language,
@@ -1272,6 +1371,13 @@ pub fn run() {
             purge_folder,
             empty_trash,
             batch_move_files,
+            preview_rename,
+            preview_name_repairs,
+            batch_rename,
+            scan_duplicates,
+            duplicate_progress,
+            cancel_duplicate_job,
+            trash_duplicates,
             batch_delete_items,
             batch_restore_items,
             batch_purge_items,
@@ -1312,6 +1418,10 @@ mod tests {
         assert!(!prefs.auto_start);
         assert!(!prefs.auto_start_lan);
         assert!(!prefs.close_to_tray);
+        assert!(prefs.library.file_thumbnails);
+        assert!(prefs.library.folder_thumbnails);
+        assert!(!prefs.library.continuous);
+        assert_eq!(prefs.library.page_size, 100);
     }
 
     #[test]
@@ -1329,6 +1439,25 @@ mod tests {
     }
 
     #[test]
+    fn library_preferences_preserve_fields_and_frontend_json_names() {
+        let mut prefs: AppPrefs = serde_json::from_str(
+            r#"{"vault_dir":"vault","theme":"dark","language":"ja","library":{"continuous":true,"pageSize":50}}"#,
+        ).unwrap();
+        assert!(prefs.library.file_thumbnails && prefs.library.folder_thumbnails);
+        prefs.library.file_thumbnails = false;
+        let value = serde_json::to_value(prefs).unwrap();
+        assert_eq!(
+            value["library"],
+            serde_json::json!({
+                "fileThumbnails": false, "folderThumbnails": true, "continuous": true, "pageSize": 50
+            })
+        );
+        assert_eq!(value["theme"], "dark");
+        assert_eq!(value["language"], "ja");
+        assert_eq!(value["vault_dir"], "vault");
+    }
+
+    #[test]
     fn test_save_app_prefs_propagates_io_errors_and_persists_atomically() {
         let base = std::env::temp_dir().join(format!(
             "rv_prefs_test_{}",
@@ -1339,6 +1468,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&base).unwrap();
         let prefs = AppPrefs {
+            library: LibraryPreferences::default(),
             vault_dir: "C:\\VaultTest".to_string(),
             theme: "dark".to_string(),
             language: "ja".to_string(),

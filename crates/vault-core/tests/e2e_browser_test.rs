@@ -1293,8 +1293,14 @@ const ev = async expr => {
 const waitFor = async (fnSrc, desc, timeoutMs = 15000) => {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
-    const v = await ev(`(${fnSrc})()`);
-    if (v) return v;
+    // Navigation can replace the initial blank page between Page.navigate
+    // and the first poll. Retry only a discarded execution context.
+    try {
+      const v = await ev(`(${fnSrc})()`);
+      if (v) return v;
+    } catch (err) {
+      if (!/Inspected target navigated or closed|Execution context was destroyed|Cannot find context with specified id/.test(err.message)) throw err;
+    }
     await sleep(120);
   }
   throw new Error("Timeout waiting for: " + desc);

@@ -51,6 +51,15 @@ describe("Move dialog keyboard and destination identity", () => {
     expect(onSelectTarget).toHaveBeenCalledExactlyOnceWith("folder-1");
   });
 
+  it("cycles focus from the directory picker to its search box without reaching the background", async () => {
+    const { user, search } = openDialog();
+    expect(search).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "移动到这里" })).toHaveFocus();
+    await user.tab();
+    expect(search).toHaveFocus();
+  });
+
   it("does not treat composition keys as commands", async () => {
     const { user, search, onClose, onSelectTarget } = openDialog();
     await user.type(search, "Work");
@@ -60,6 +69,17 @@ describe("Move dialog keyboard and destination identity", () => {
     fireEvent.keyDown(search, { key: "Escape", isComposing: true });
     expect(onSelectTarget).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("resolves child-first paths with missing ancestors and distinguishes a cycle", () => {
+    const paths = buildFolderMoveOptions([
+      folder("leaf", "C", "middle"), folder("middle", "B", "first"),
+      folder("first", "A", "missing"), folder("cycle", "D", "cycle"),
+    ], "Unknown");
+    expect(paths.find((item) => item.name === "C")).toMatchObject({
+      fullPath: "/Unknown/A/B/C", parentPath: "/Unknown/A/B", missingParent: true,
+    });
+    expect(paths.find((item) => item.name === "D")?.fullPath).toBe("/Unknown/D");
   });
 
   it("disambiguates children of same-name parents even with colliding short IDs", () => {

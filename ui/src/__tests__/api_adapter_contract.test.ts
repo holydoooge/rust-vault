@@ -249,6 +249,55 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
     expect(params.get("cursor")).toBe("next");
   });
 
+  it("sends mixed moves, rename plans, duplicate jobs and page offsets with the correct transport names", async () => {
+    const plan = [{ kind: "folder" as const, id: "folder", parent_id: null, old_name: "A", new_name: "B" }];
+    const cleanup = { revision: 9, groups: [{ keep_id: "first", file_ids: ["copy"] }] };
+    const query = { page_start: 150, limit: 50, sort_field: "name" as const, sort_dir: "asc" as const };
+    const call = async () => {
+      await vaultApi.batchMoveFiles(["x"], null, ["folder"]);
+      await vaultApi.previewNameRepairs();
+      await vaultApi.previewRename(plan);
+      await vaultApi.batchRename(plan, true);
+      await vaultApi.scanDuplicates("scan");
+      await vaultApi.duplicateProgress("scan");
+      await vaultApi.cancelDuplicateJob("scan");
+      await vaultApi.trashDuplicates("verify", cleanup);
+      await vaultApi.listPaged(query);
+    };
+    setDesktopMode(true);
+    invokeMock.mockResolvedValue({ files: [] });
+    await call();
+    expect(invokeMock.mock.calls).toEqual([
+      ["batch_move_files", { fileIds: ["x"], targetFolderId: null, folderIds: ["folder"] }],
+      ["preview_name_repairs"],
+      ["preview_rename", { changes: plan }],
+      ["batch_rename", { changes: plan, repair: true }],
+      ["scan_duplicates", { jobId: "scan" }],
+      ["duplicate_progress", { jobId: "scan" }],
+      ["cancel_duplicate_job", { jobId: "scan" }],
+      ["trash_duplicates", { jobId: "verify", request: cleanup }],
+      ["list_contents_paged", { query: expect.objectContaining(query) }],
+    ]);
+    setDesktopMode(false);
+    const requests: unknown[] = [];
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      requests.push([init?.method ?? "GET", url, init?.body ? JSON.parse(String(init.body)) : null]);
+      return new Response(JSON.stringify({ moved: 1, files: [] }), { headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    await call();
+    expect(requests).toEqual([
+      ["POST", "/api/batch/move", { file_ids: ["x"], folder_id: null, folder_ids: ["folder"] }],
+      ["GET", "/api/names/repairs", null],
+      ["POST", "/api/batch/rename/preview", { changes: plan }],
+      ["POST", "/api/batch/rename", { changes: plan, repair: true }],
+      ["POST", "/api/duplicates/scan", null],
+      ["GET", "/api/duplicates/scan", null],
+      ["DELETE", "/api/duplicates/scan", null],
+      ["POST", "/api/duplicates/verify/trash", cleanup],
+      ["GET", expect.stringContaining("/api/list/paged?page_start=150"), null],
+    ]);
+  });
+
   it("propagates backend errors consistently on both Tauri IPC and HTTP adapters", async () => {
     setDesktopMode(true);
     invokeMock.mockRejectedValueOnce(new Error("目标目录不存在"));

@@ -2,13 +2,14 @@
 //!
 //! Responsibilities:
 //! - Validate active destination folder existence.
-//! - Compute single-file and batch-file move plans without side effects.
+//! - Plan individual and mixed selection moves without side effects.
 //! - Guarantee no-op moves skip `VaultIndex` cloning, `updated_at` mutation, and index commits.
 
 use crate::error::{VaultError, VaultResult};
-use crate::models::{FileEntry, FolderEntry, VaultIndex};
+use crate::models::{EntryKind, FileEntry, FolderEntry, VaultIndex};
+use crate::names::Names;
 use chrono::{DateTime, Utc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub fn validate_target_folder(
     folders: &[FolderEntry],
@@ -60,6 +61,8 @@ pub fn plan_single_file_move(
         .find(|f| f.id == file_id && f.deleted_at.is_none())
         .ok_or_else(|| VaultError::NotFound(file_id.to_string()))?;
 
+    file.name =
+        Names::from_index(index).claim(target_folder_id.as_deref(), &file.name, EntryKind::File);
     file.folder_id = target_folder_id;
     file.updated_at = now;
     let updated = file.clone();
@@ -71,9 +74,9 @@ pub fn plan_single_file_move(
 }
 
 pub enum BatchMovePlan {
-    /// No active selected file actually changed folder; caller should skip index commit.
+    /// No selected item changed its parent; caller should skip index commit.
     NoOp,
-    /// At least one active selected file moved; caller should atomically commit `next_index`.
+    /// At least one selected item moved; caller should atomically commit `next_index`.
     Apply {
         next_index: VaultIndex,
         moved: usize,
@@ -86,41 +89,94 @@ pub fn plan_batch_file_move(
     target_folder_id: Option<String>,
     now: DateTime<Utc>,
 ) -> VaultResult<BatchMovePlan> {
-    if file_ids.is_empty() {
+    plan_batch_move(index, file_ids, &[], target_folder_id, now)
+}
+
+/// Move the roots of a selection together. A selected descendant travels with its
+/// parent, even if the parent is already at the destination.
+pub fn plan_batch_move(
+    index: &VaultIndex,
+    file_ids: &[String],
+    folder_ids: &[String],
+    target: Option<String>,
+    now: DateTime<Utc>,
+) -> VaultResult<BatchMovePlan> {
+    if file_ids.is_empty() && folder_ids.is_empty() {
         return Ok(BatchMovePlan::NoOp);
     }
-
-    validate_target_folder(&index.folders, target_folder_id.as_deref())?;
-
-    let id_set: HashSet<&str> = file_ids.iter().map(|s| s.as_str()).collect();
-    let has_effective_change = index.files.iter().any(|file| {
-        file.deleted_at.is_none()
-            && id_set.contains(file.id.as_str())
-            && file.folder_id != target_folder_id
-    });
-
-    if !has_effective_change {
+    validate_target_folder(&index.folders, target.as_deref())?;
+    let folders: HashSet<_> = folder_ids.iter().map(String::as_str).collect();
+    let files: HashSet<_> = file_ids.iter().map(String::as_str).collect();
+    let mut covered = HashSet::new();
+    if !folders.is_empty() {
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut queue = Vec::new();
+        for f in &index.folders {
+            if f.deleted_at.is_some() {
+                continue;
+            }
+            if folders.contains(f.id.as_str()) {
+                queue.push(f.id.as_str());
+            }
+            if let Some(parent) = &f.parent_id {
+                children.entry(parent).or_default().push(&f.id);
+            }
+        }
+        if queue.len() != folders.len() {
+            return Err(VaultError::NotFound("待移动的文件夹不存在".into()));
+        }
+        while let Some(id) = queue.pop() {
+            if covered.insert(id) {
+                if let Some(kids) = children.remove(id) {
+                    queue.extend(kids);
+                }
+            }
+        }
+        if target.as_deref().is_some_and(|id| covered.contains(id)) {
+            return Err(VaultError::InvalidInput("不能移动到自身或子文件夹".into()));
+        }
+    }
+    let move_folder = |f: &FolderEntry| {
+        f.deleted_at.is_none()
+            && folders.contains(f.id.as_str())
+            && f.parent_id != target
+            && !f
+                .parent_id
+                .as_deref()
+                .is_some_and(|id| covered.contains(id))
+    };
+    let move_file = |f: &FileEntry| {
+        f.deleted_at.is_none()
+            && files.contains(f.id.as_str())
+            && f.folder_id != target
+            && !f
+                .folder_id
+                .as_deref()
+                .is_some_and(|id| covered.contains(id))
+    };
+    if !index.folders.iter().any(move_folder) && !index.files.iter().any(move_file) {
         return Ok(BatchMovePlan::NoOp);
     }
-
+    let mut names = Names::from_index(index);
     let mut next_index = index.clone();
-    let mut moved = 0usize;
-    for file in &mut next_index.files {
-        if file.deleted_at.is_none()
-            && id_set.contains(file.id.as_str())
-            && file.folder_id != target_folder_id
-        {
-            file.folder_id = target_folder_id.clone();
-            file.updated_at = now;
+    let mut moved = 0;
+    for f in &mut next_index.folders {
+        if move_folder(f) {
+            f.name = names.claim(target.as_deref(), &f.name, EntryKind::Folder);
+            f.parent_id.clone_from(&target);
+            f.updated_at = now;
             moved += 1;
         }
     }
-
-    if moved == 0 {
-        Ok(BatchMovePlan::NoOp)
-    } else {
-        Ok(BatchMovePlan::Apply { next_index, moved })
+    for f in &mut next_index.files {
+        if move_file(f) {
+            f.name = names.claim(target.as_deref(), &f.name, EntryKind::File);
+            f.folder_id.clone_from(&target);
+            f.updated_at = now;
+            moved += 1;
+        }
     }
+    Ok(BatchMovePlan::Apply { next_index, moved })
 }
 
 #[cfg(test)]

@@ -573,6 +573,10 @@ impl From<&FileEntry> for ListingFileItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PagedListingQuery {
+    /// Zero-based position in the combined folders-first listing for numbered pages.
+    /// Omit to keep the existing file-cursor API for continuous scrolling.
+    #[serde(default)]
+    pub page_start: Option<usize>,
     /// Narrow a continuation to this media type without changing the original folder scope.
     #[serde(default)]
     pub preview_kind: Option<FileKind>,
@@ -597,6 +601,7 @@ pub struct PagedListingQuery {
 impl Default for PagedListingQuery {
     fn default() -> Self {
         Self {
+            page_start: None,
             preview_kind: None,
             folder_id: None,
             kind: None,
@@ -618,6 +623,9 @@ pub struct PagedListingResponse {
     pub has_more: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// A reverse cursor before the first file of an indexed page, for media previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_cursor: Option<String>,
     #[serde(default)]
     pub revision_changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -934,4 +942,77 @@ pub struct AudioPlaybackMeta {
     /// "lrc_file" | "embedded"
     pub lyrics_source: Option<String>,
     pub lyrics_file_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKind {
+    File,
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameChange {
+    pub kind: EntryKind,
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub old_name: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RenameProblem {
+    Invalid,
+    Conflict,
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameIssue {
+    pub row: usize,
+    pub problem: RenameProblem,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateMember {
+    pub id: String,
+    pub name: String,
+    pub folder_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateGroup {
+    pub size: u64,
+    pub files: Vec<DuplicateMember>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateReport {
+    pub revision: u64,
+    pub groups: Vec<DuplicateGroup>,
+    pub total_files: usize,
+    pub checked_files: usize,
+    pub unreadable_files: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateProgress {
+    pub total_files: usize,
+    pub completed_files: usize,
+    pub total_bytes: u64,
+    pub completed_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateSelection {
+    pub keep_id: String,
+    pub file_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateCleanup {
+    pub revision: u64,
+    pub groups: Vec<DuplicateSelection>,
 }

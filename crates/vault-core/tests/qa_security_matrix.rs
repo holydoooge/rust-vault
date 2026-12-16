@@ -106,6 +106,15 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
 
     // All 20 protected endpoints
     let protected_routes: Vec<(Method, String, Option<&str>)> = vec![
+        (Method::GET, "/api/names/repairs".into(), None),
+        (
+            Method::POST,
+            "/api/batch/rename/preview".into(),
+            Some(r#"{"changes":[]}"#),
+        ),
+        (Method::POST, "/api/duplicates/qa".into(), None),
+        (Method::GET, "/api/duplicates/qa".into(), None),
+        (Method::DELETE, "/api/duplicates/qa".into(), None),
         (Method::GET, "/api/list".into(), None),
         (Method::POST, "/api/folders".into(), Some(r#"{"name":"x"}"#)),
         (
@@ -165,6 +174,16 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
             Method::POST,
             "/api/batch/move".into(),
             Some(r#"{"file_ids":[],"folder_id":null}"#),
+        ),
+        (
+            Method::POST,
+            "/api/batch/rename".into(),
+            Some(r#"{"changes":[],"repair":false}"#),
+        ),
+        (
+            Method::POST,
+            "/api/duplicates/qa/trash".into(),
+            Some(r#"{"revision":0,"groups":[]}"#),
         ),
         (
             Method::POST,
@@ -302,6 +321,16 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
         ),
         (
             Method::POST,
+            "/api/batch/rename".into(),
+            Some(r#"{"changes":[],"repair":false}"#),
+        ),
+        (
+            Method::POST,
+            "/api/duplicates/qa/trash".into(),
+            Some(r#"{"revision":0,"groups":[]}"#),
+        ),
+        (
+            Method::POST,
             "/api/batch/delete".into(),
             Some(r#"{"file_ids":[],"folder_ids":[]}"#),
         ),
@@ -350,6 +379,8 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
 
     // Read-only allowed endpoints MUST still return 200 OK
     for uri in [
+        "/api/names/repairs".to_string(),
+        "/api/duplicates/qa".to_string(),
         "/api/list".to_string(),
         format!("/api/files/{}/text", note.id),
         format!("/api/files/{}/stream", note.id),
@@ -402,7 +433,7 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
         .unwrap();
     assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
 
-    // 4. Re-login, then lock vault -> ALL 20 routes MUST return 423 LOCKED
+    // 4. Re-login, then lock vault -> all protected routes must return 423 LOCKED
     let (_, cookie2) = login_lan(&app, peer, "QaMaster#2026").await;
     let session2 = cookie2.unwrap();
     vault.lock();
@@ -1575,7 +1606,7 @@ async fn qa_lan_upload_drag_drop_nested_and_empty_dirs() {
             "content-type",
             format!("multipart/form-data; boundary={boundary}"),
         )
-        .body(Body::from(body))
+        .body(Body::from(body.clone()))
         .unwrap();
     req.extensions_mut().insert(ConnectInfo(peer));
 
@@ -1604,6 +1635,43 @@ async fn qa_lan_upload_drag_drop_nested_and_empty_dirs() {
     assert_eq!(
         vault.read_text_file(&sub_list.files[0].id).await.unwrap(),
         "hello from drop"
+    );
+
+    // A subsequent import keeps its own tree. Paths within one upload share
+    // a parent, including empty folders and repeated filenames.
+    let mut repeat = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/files/upload?folder_id={}", inbox.id))
+        .header("cookie", &cookie)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    repeat.extensions_mut().insert(ConnectInfo(peer));
+    assert_eq!(
+        app.clone().oneshot(repeat).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let after = vault.list_contents(Some(&inbox.id), None, None).unwrap();
+    assert_eq!(after.folders.len(), 4);
+    let new_root = after
+        .folders
+        .iter()
+        .find(|f| f.name == "DroppedRoot (1)")
+        .unwrap();
+    assert_ne!(new_root.id, dropped_root.id);
+    assert!(after.folders.iter().any(|f| f.name == "PureEmptyDir (1)"));
+    let new_tree = vault.list_contents(Some(&new_root.id), None, None).unwrap();
+    assert_eq!(new_tree.folders.len(), 2);
+    assert_eq!(
+        vault
+            .list_contents(Some(&sub.id), None, None)
+            .unwrap()
+            .files
+            .len(),
+        1
     );
 }
 
@@ -3639,8 +3707,12 @@ async fn qa_f2_same_name_subfolders_move_by_distinct_id() {
         .create_folder("照片", Some(work.id.clone()))
         .await
         .unwrap();
+    assert!(matches!(
+        vault.create_folder("照片", Some(work.id.clone())).await,
+        Err(vault_core::error::VaultError::Conflict(_))
+    ));
     let work_photos_dup = vault
-        .create_folder("照片", Some(work.id.clone()))
+        .create_folder("照片 (1)", Some(work.id.clone()))
         .await
         .unwrap();
     assert_ne!(home_photos.id, work_photos.id);

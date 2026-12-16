@@ -159,6 +159,7 @@ export interface ListingFileItem {
 }
 
 export interface PagedListingQuery {
+  page_start?: number;
   preview_kind?: FileKind;
   folder_id?: string | null;
   kind?: FileKind | null;
@@ -176,6 +177,7 @@ export interface PagedListingResponse {
   total_files: number;
   has_more: boolean;
   next_cursor?: string | null;
+  previous_cursor?: string | null;
   revision_changed?: boolean;
   folders?: FolderEntry[];
   all_folders?: FolderEntry[];
@@ -434,4 +436,47 @@ export interface AudioPlaybackMeta {
   lyrics: string | null;
   lyrics_source: "lrc_file" | "embedded" | string | null;
   lyrics_file_name: string | null;
+}
+
+export interface RenameChange {
+  kind: "file" | "folder";
+  id: string;
+  parent_id: string | null;
+  old_name: string;
+  new_name: string;
+}
+
+export interface RenameIssue {
+  row: number;
+  problem: "invalid" | "conflict" | "stale";
+}
+
+export interface DuplicateReport {
+  revision: number;
+  total_files: number;
+  checked_files: number;
+  unreadable_files: number;
+  groups: {
+    size: number;
+    files: Pick<FileEntry, "id" | "folder_id" | "name" | "created_at">[];
+  }[];
+}
+
+export interface DuplicateProgress {
+  total_files: number;
+  completed_files: number;
+  total_bytes: number;
+  completed_bytes: number;
+}
+
+export interface DuplicateCleanup {
+  revision: number;
+  groups: { keep_id: string; file_ids: string[] }[];
+}
+
+export interface LibraryPreferences {
+  fileThumbnails: boolean;
+  folderThumbnails: boolean;
+  continuous: boolean;
+  pageSize: 50 | 100 | 200;
 }

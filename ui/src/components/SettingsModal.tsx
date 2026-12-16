@@ -1,3 +1,4 @@
+import { BrowsingPreferences, type PreferenceProps } from "./BrowsingPreferences";
 import React, { useCallback, useEffect, useState } from "react";
 import {
   X,
@@ -245,6 +246,7 @@ export function summarizeHealthReport(report: VaultHealthReport): {
 }
 
 interface SettingsModalProps {
+  preferences?: PreferenceProps;
   status: VaultStatus;
   themeMode: ThemeMode;
   initialTab?: SettingsTab;
@@ -263,6 +265,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   status,
   themeMode,
+  preferences,
   initialTab = "general",
   importing = false,
   healthCheckState,
@@ -1067,6 +1070,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
               </div>
+
+              {preferences && (
+                <div className="pt-4 border-t border-zinc-800">
+                  <BrowsingPreferences {...preferences} />
+                </div>
+              )}
 
               {/* 4. Vault Storage Path */}
               <div className="pt-4 border-t border-zinc-800 space-y-2">

@@ -81,7 +81,8 @@ async function walkEntry(
   entry: WebkitEntry,
   parentPrefix: string,
   files: DroppedUploadFile[],
-  emptyDirs: string[]
+  emptyDirs: string[],
+  rootName = entry.name
 ): Promise<boolean> {
   if (entry.isFile) {
     if (parentPrefix && OS_JUNK_FILES.has(entry.name.toLowerCase())) {
@@ -97,7 +98,7 @@ async function walkEntry(
   }
 
   if (entry.isDirectory) {
-    const dirPath = parentPrefix ? `${parentPrefix}/${entry.name}` : entry.name;
+    const dirPath = parentPrefix ? `${parentPrefix}/${entry.name}` : rootName;
     const children = await readAllDirectoryEntries(entry as WebkitDirectoryEntry);
     let hasMaterializedChild = false;
     for (const child of children) {
@@ -149,9 +150,32 @@ export async function extractDroppedEntries(
     const emptyDirs: string[] = [];
     let folderCount = 0;
 
+    // Dropping results from different source locations can yield identical root
+    // paths. The multipart API groups parts by relative path within a request.
+    // Give each distinct tree its own prefix, including its empty directories.
+    const reserved = new Set(entries.map((e) => e.name.trim().toLowerCase()));
+    const nextNumber = new Map<string, number>();
     for (const entry of entries) {
-      if (entry.isDirectory) folderCount += 1;
-      await walkEntry(entry, "", files, emptyDirs);
+      let rootName = entry.name.trim();
+      if (entry.isDirectory) {
+        folderCount += 1;
+        const key = rootName.toLowerCase();
+        const next = nextNumber.get(key);
+        if (next === undefined) {
+          nextNumber.set(key, 1);
+        } else {
+          const match = /^(.+) \(([1-9]\d{0,9})\)$/.exec(rootName);
+          const stem = Array.from(match?.[1] ?? rootName);
+          let n = Math.max(next, match ? Number(match[2]) + 1 : 1);
+          do {
+            const suffix = ` (${n++})`;
+            rootName = stem.slice(0, 255 - suffix.length).join("") + suffix;
+          } while (reserved.has(rootName.toLowerCase()));
+          reserved.add(rootName.toLowerCase());
+          nextNumber.set(key, n);
+        }
+      }
+      await walkEntry(entry, "", files, emptyDirs, rootName);
     }
     for (const f of itemFallbackFiles) {
       const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;

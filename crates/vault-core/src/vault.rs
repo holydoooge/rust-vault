@@ -1,3 +1,4 @@
+mod duplicates;
 use crate::blob::{
     cleanup_staged_blob, decrypt_all_to_vec, decrypt_to_path_atomic,
     encrypt_stream_to_staging_blob, final_blob_path, open_blob_header, promote_staged_blob,
@@ -23,7 +24,9 @@ use crate::models::{
     VaultConfig, VaultHealthReport, VaultIndex, VaultLockState, VaultMeta, VaultStats, VaultStatus,
     VideoQualitiesResponse,
 };
+use crate::models::{EntryKind, RenameChange, RenameIssue};
 use crate::moves::{self, BatchMovePlan, SingleMovePlan};
+use crate::names::{self, sanitize_name, Names};
 use crate::text_codec::{decode_text_bytes, encode_text_bytes};
 use crate::trash::{self, BatchMutationPlan};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -207,6 +210,7 @@ pub struct VaultManager {
     session_epoch: AtomicU64,
     /// Active cancellation flag for an in-flight integrity check / deep AEAD verification.
     health_check_cancel: RwLock<Option<Arc<AtomicBool>>>,
+    duplicate_job: RwLock<Option<Arc<duplicates::Job>>>,
     /// Defense-in-depth registry of blob IDs currently being staged/imported.
     in_flight_blobs: RwLock<HashSet<String>>,
     /// Bounds concurrent lazy image thumbnail generation so scrolling through hundreds of legacy images never stalls CPU/RAM.
@@ -246,6 +250,7 @@ impl VaultManager {
             backup_warning: RwLock::new(None),
             session_epoch: AtomicU64::new(1),
             health_check_cancel: RwLock::new(None),
+            duplicate_job: RwLock::new(None),
             in_flight_blobs: RwLock::new(HashSet::new()),
             thumb_gen_semaphore: tokio::sync::Semaphore::new(4),
             audio_no_cover_cache: RwLock::new(HashSet::new()),
@@ -955,6 +960,9 @@ impl VaultManager {
         self.session_epoch.fetch_add(1, Ordering::SeqCst);
         self.cancel_health_check();
         let mut st = self.state.write().unwrap();
+        // Registration checks state under the matching read lock. Cancel only
+        // after taking the write lock so another scan cannot slip past us.
+        self.stop_duplicate_job();
         if let VaultState::Unlocked { meta, .. } = &*st {
             let kept_meta = meta.clone();
             *st = VaultState::Locked(kept_meta);
@@ -1757,6 +1765,7 @@ impl VaultManager {
 
             if !filtered_orphans.is_empty() {
                 let now = Utc::now();
+                let mut names = Names::from_index(&next_index);
                 let salvage_folder_id = if let Some(existing) =
                     next_index.folders.iter().find(|f| {
                         f.deleted_at.is_none()
@@ -1769,7 +1778,7 @@ impl VaultManager {
                     next_index.folders.push(FolderEntry {
                         id: fid.clone(),
                         parent_id: None,
-                        name: "找回的加密文件".to_string(),
+                        name: names.claim(None, "找回的加密文件", EntryKind::Folder),
                         created_at: now,
                         updated_at: now,
                         deleted_at: None,
@@ -1792,6 +1801,7 @@ impl VaultManager {
                     } else {
                         format!("recovered_{}_{}.{}", i + 1, short_id, ext)
                     };
+                    let name = names.claim(Some(&salvage_folder_id), &name, EntryKind::File);
                     let kind = FileKind::classify(&name, &mime);
                     let mut tags = vec!["recovered".to_string()];
                     if is_thumb {
@@ -2432,6 +2442,7 @@ impl VaultManager {
             }
         }
 
+        names::check_available(&unlocked.index, parent_id.as_deref(), &clean_name, None)?;
         let now = Utc::now();
         let entry = FolderEntry {
             id: Uuid::new_v4().to_string(),
@@ -2450,6 +2461,51 @@ impl VaultManager {
         Ok(entry)
     }
 
+    fn read_index<T>(&self, read: impl FnOnce(&VaultIndex) -> T) -> VaultResult<T> {
+        let st = self.state.read().unwrap();
+        match &*st {
+            VaultState::Unlocked { unlocked, .. } => Ok(read(&unlocked.index)),
+            VaultState::Locked(_) | VaultState::HeaderMissing => Err(VaultError::Locked),
+            VaultState::Uninitialized => Err(VaultError::Uninitialized),
+        }
+    }
+
+    pub fn preview_name_repairs(&self) -> VaultResult<Vec<RenameChange>> {
+        self.touch_activity();
+        self.read_index(names::repair_plan)
+    }
+
+    pub fn preview_rename(&self, changes: &[RenameChange]) -> VaultResult<Vec<RenameIssue>> {
+        self.touch_activity();
+        self.read_index(|index| names::check_renames(index, changes))
+    }
+
+    pub async fn batch_rename(&self, changes: &[RenameChange], repair: bool) -> VaultResult<usize> {
+        let _guard = self.io_mutex.lock().await;
+        let mut st = self.state.write().unwrap();
+        let unlocked = match &mut *st {
+            VaultState::Unlocked { unlocked, .. } => unlocked,
+            VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
+            VaultState::Uninitialized => return Err(VaultError::Uninitialized),
+        };
+        if repair {
+            if names::repair_plan(&unlocked.index) != changes {
+                return Err(VaultError::Conflict("重名列表已变化，请重新预览".into()));
+            }
+        } else if !names::check_renames(&unlocked.index, changes).is_empty() {
+            return Err(VaultError::Conflict(
+                "名称无效、冲突或项目已变化，请重新预览".into(),
+            ));
+        }
+        let mut next = unlocked.index.clone();
+        let affected = names::apply_renames(&mut next, changes, Utc::now());
+        if affected > 0 {
+            self.commit_index_change(unlocked, next)?;
+        }
+        self.touch_activity();
+        Ok(affected)
+    }
+
     pub async fn rename_folder(&self, folder_id: &str, new_name: &str) -> VaultResult<FolderEntry> {
         let clean_name = sanitize_name(new_name)?;
         let _guard = self.io_mutex.lock().await;
@@ -2466,6 +2522,12 @@ impl VaultManager {
             .iter_mut()
             .find(|f| f.id == folder_id && f.deleted_at.is_none())
             .ok_or_else(|| VaultError::NotFound(folder_id.to_string()))?;
+        names::check_available(
+            &unlocked.index,
+            folder.parent_id.as_deref(),
+            &clean_name,
+            Some((EntryKind::Folder, folder_id)),
+        )?;
         folder.name = clean_name;
         folder.updated_at = Utc::now();
         let updated = folder.clone();
@@ -2539,6 +2601,18 @@ impl VaultManager {
         filename: &str,
         folder_id: Option<String>,
         mime_override: Option<String>,
+    ) -> VaultResult<FileEntry> {
+        self.write_new_file(reader, filename, folder_id, mime_override, true)
+            .await
+    }
+
+    async fn write_new_file<R: Read + Send + 'static>(
+        &self,
+        reader: R,
+        filename: &str,
+        folder_id: Option<String>,
+        mime_override: Option<String>,
+        auto_number: bool,
     ) -> VaultResult<FileEntry> {
         let clean_name = sanitize_name(filename)?;
         let captured_epoch = self.current_session_epoch();
@@ -2663,6 +2737,16 @@ impl VaultManager {
                 }
             }
 
+            let clean_name = if auto_number {
+                Names::from_index(&unlocked.index).claim(
+                    folder_id.as_deref(),
+                    &clean_name,
+                    EntryKind::File,
+                )
+            } else {
+                names::check_available(&unlocked.index, folder_id.as_deref(), &clean_name, None)?;
+                clean_name
+            };
             let now = Utc::now();
             let entry = FileEntry {
                 id: Uuid::new_v4().to_string(),
@@ -3055,7 +3139,6 @@ impl VaultManager {
                 deleted_at: None,
                 delete_batch_id: None,
             };
-            imported.push(entry.clone());
             pending_entries.push(entry);
             if shred_source {
                 verified_shred_items.push((source_path, size, sha256));
@@ -3070,6 +3153,7 @@ impl VaultManager {
                         captured_dir,
                         blobs_dir,
                         &mut pending_entries,
+                        Some(&mut imported),
                     )
                     .await?;
                 if warn.is_some() {
@@ -3085,6 +3169,7 @@ impl VaultManager {
                     captured_dir,
                     blobs_dir,
                     &mut pending_entries,
+                    Some(&mut imported),
                 )
                 .await?;
             if warn.is_some() {
@@ -3341,6 +3426,7 @@ impl VaultManager {
         captured_dir: &Path,
         blobs_dir: &Path,
         pending: &mut Vec<FileEntry>,
+        committed: Option<&mut Vec<FileEntry>>,
     ) -> VaultResult<Option<String>> {
         if pending.is_empty() {
             return Ok(None);
@@ -3390,10 +3476,12 @@ impl VaultManager {
                 .collect();
 
             let mut next_index = unlocked.index.clone();
-            for entry in pending.iter() {
+            let mut names = Names::from_index(&unlocked.index);
+            for entry in pending.iter_mut() {
                 if existing_blobs.contains(entry.blob_id.as_str()) {
-                    continue;
+                    return Err(VaultError::Conflict("加密文件标识冲突".into()));
                 }
+                entry.name = names.claim(entry.folder_id.as_deref(), &entry.name, EntryKind::File);
                 promote_staged_blob(blobs_dir, &entry.blob_id)?;
                 promoted_ids.push(entry.blob_id.clone());
                 if let Some(ref tid) = entry.thumb_blob_id {
@@ -3410,6 +3498,9 @@ impl VaultManager {
 
         match res {
             Ok(warn) => {
+                if let Some(out) = committed {
+                    out.append(pending);
+                }
                 pending.clear();
                 self.touch_activity();
                 Ok(warn)
@@ -3437,6 +3528,32 @@ impl VaultManager {
         base_folder_id: Option<String>,
         segments: &[String],
     ) -> VaultResult<(Option<String>, usize)> {
+        self.resolve_folder_path(base_folder_id, segments, None)
+            .await
+    }
+
+    /// A multipart import must share newly allocated directories only within that request.
+    #[cfg(feature = "http-server")]
+    pub(crate) async fn upload_folder(
+        &self,
+        base: Option<String>,
+        segments: &[String],
+        cache: &mut HashMap<Vec<String>, String>,
+    ) -> VaultResult<Option<String>> {
+        if let Some(id) = cache.get(segments) {
+            return Ok(Some(id.clone()));
+        }
+        self.resolve_folder_path(base, segments, Some(cache))
+            .await
+            .map(|(id, _)| id)
+    }
+
+    async fn resolve_folder_path(
+        &self,
+        base_folder_id: Option<String>,
+        segments: &[String],
+        mut batch: Option<&mut HashMap<Vec<String>, String>>,
+    ) -> VaultResult<(Option<String>, usize)> {
         if segments.is_empty() {
             return Ok((base_folder_id, 0));
         }
@@ -3463,26 +3580,35 @@ impl VaultManager {
         let mut current_parent = base_folder_id;
         let mut created = 0usize;
 
-        for raw_seg in segments {
+        let mut names = Names::from_index(&next_index);
+        for (pos, raw_seg) in segments.iter().enumerate() {
             let clean = sanitize_name(raw_seg)?;
-            if let Some(existing) = next_index.folders.iter().find(|f| {
-                f.deleted_at.is_none() && f.parent_id == current_parent && f.name == clean
-            }) {
-                current_parent = Some(existing.id.clone());
+            let prefix = &segments[..=pos];
+            let existing = if let Some(cache) = batch.as_deref() {
+                cache.get(prefix).cloned()
             } else {
-                let now = Utc::now();
-                let entry = FolderEntry {
-                    id: Uuid::new_v4().to_string(),
-                    parent_id: current_parent.clone(),
-                    name: clean,
-                    created_at: now,
-                    updated_at: now,
-                    deleted_at: None,
-                    delete_batch_id: None,
-                    pinned: false,
-                };
-                current_parent = Some(entry.id.clone());
-                next_index.folders.push(entry);
+                next_index
+                    .folders
+                    .iter()
+                    .find(|f| {
+                        f.deleted_at.is_none()
+                            && f.parent_id == current_parent
+                            && names::key(&f.name) == names::key(&clean)
+                    })
+                    .map(|f| f.id.clone())
+            };
+            if let Some(id) = existing {
+                moves::validate_target_folder(&next_index.folders, Some(&id))?;
+                current_parent = Some(id);
+            } else {
+                if batch.is_none() {
+                    names::check_available(&next_index, current_parent.as_deref(), &clean, None)?;
+                }
+                let id = add_import_directory(&mut next_index, &mut names, current_parent, &clean)?;
+                if let Some(cache) = batch.as_deref_mut() {
+                    cache.insert(prefix.to_vec(), id.clone());
+                }
+                current_parent = Some(id);
                 created += 1;
             }
         }
@@ -3611,68 +3737,30 @@ impl VaultManager {
                 }
             }
 
-            let mut created = 0usize;
-            let clean_root = sanitize_name(&root_name)?;
-            let root_id = if let Some(existing) = next_index.folders.iter().find(|f| {
-                f.deleted_at.is_none() && f.parent_id == parent_folder_id && f.name == clean_root
-            }) {
-                existing.id.clone()
-            } else {
-                let now = Utc::now();
-                let id = Uuid::new_v4().to_string();
-                next_index.folders.push(FolderEntry {
-                    id: id.clone(),
-                    parent_id: parent_folder_id.clone(),
-                    name: clean_root,
-                    created_at: now,
-                    updated_at: now,
-                    deleted_at: None,
-                    delete_batch_id: None,
-                    pinned: false,
-                });
-                created += 1;
-                id
-            };
-
+            let mut names = Names::from_index(&next_index);
             let mut map: HashMap<Vec<String>, String> = HashMap::new();
+            let root_id = add_import_directory(
+                &mut next_index,
+                &mut names,
+                parent_folder_id.clone(),
+                &root_name,
+            )?;
             map.insert(Vec::new(), root_id.clone());
-
             for rel_segs in &subdirs {
-                let mut cur_parent = root_id.clone();
+                let mut parent = root_id.clone();
                 let mut prefix = Vec::with_capacity(rel_segs.len());
                 for seg in rel_segs {
-                    let clean_seg = sanitize_name(seg)?;
                     prefix.push(seg.clone());
                     if let Some(cached) = map.get(&prefix) {
-                        cur_parent = cached.clone();
-                        continue;
-                    }
-                    let next_id = if let Some(existing) = next_index.folders.iter().find(|f| {
-                        f.deleted_at.is_none()
-                            && f.parent_id.as_deref() == Some(cur_parent.as_str())
-                            && f.name == clean_seg
-                    }) {
-                        existing.id.clone()
+                        parent = cached.clone();
                     } else {
-                        let now = Utc::now();
-                        let id = Uuid::new_v4().to_string();
-                        next_index.folders.push(FolderEntry {
-                            id: id.clone(),
-                            parent_id: Some(cur_parent.clone()),
-                            name: clean_seg,
-                            created_at: now,
-                            updated_at: now,
-                            deleted_at: None,
-                            delete_batch_id: None,
-                            pinned: false,
-                        });
-                        created += 1;
-                        id
-                    };
-                    map.insert(prefix.clone(), next_id.clone());
-                    cur_parent = next_id;
+                        parent =
+                            add_import_directory(&mut next_index, &mut names, Some(parent), seg)?;
+                        map.insert(prefix.clone(), parent.clone());
+                    }
                 }
             }
+            let created = map.len();
 
             if created > 0 && self.commit_index_change(unlocked, next_index)?.is_some() {
                 backup_had_warning = true;
@@ -3810,6 +3898,7 @@ impl VaultManager {
                         captured_dir,
                         blobs_dir,
                         &mut pending_entries,
+                        None,
                     )
                     .await?
                     .is_some()
@@ -3825,6 +3914,7 @@ impl VaultManager {
                     captured_dir,
                     blobs_dir,
                     &mut pending_entries,
+                    None,
                 )
                 .await?
                 .is_some()
@@ -3889,7 +3979,7 @@ impl VaultManager {
             )));
         }
         let cursor = std::io::Cursor::new(content.as_bytes().to_vec());
-        self.import_from_reader(cursor, &clean, folder_id, None)
+        self.write_new_file(cursor, &clean, folder_id, None, false)
             .await
     }
 
@@ -4108,6 +4198,12 @@ impl VaultManager {
             .find(|f| f.id == file_id && f.deleted_at.is_none())
             .ok_or_else(|| VaultError::NotFound(file_id.to_string()))?;
 
+        names::check_available(
+            &unlocked.index,
+            file.folder_id.as_deref(),
+            &clean_name,
+            Some((EntryKind::File, file_id)),
+        )?;
         let sample_slice = sample_opt.as_deref();
         file.name = clean_name.clone();
         file.mime_type = detect_mime_with_sample(&clean_name, sample_slice);
@@ -4387,7 +4483,16 @@ impl VaultManager {
         file_ids: &[String],
         target_folder_id: Option<String>,
     ) -> VaultResult<usize> {
-        if file_ids.is_empty() {
+        self.batch_move_items(file_ids, &[], target_folder_id).await
+    }
+
+    pub async fn batch_move_items(
+        &self,
+        file_ids: &[String],
+        folder_ids: &[String],
+        target_folder_id: Option<String>,
+    ) -> VaultResult<usize> {
+        if file_ids.is_empty() && folder_ids.is_empty() {
             return Ok(0);
         }
         let _guard = self.io_mutex.lock().await;
@@ -4398,9 +4503,10 @@ impl VaultManager {
             VaultState::Uninitialized => return Err(VaultError::Uninitialized),
         };
 
-        let moved = match moves::plan_batch_file_move(
+        let moved = match moves::plan_batch_move(
             &unlocked.index,
             file_ids,
+            folder_ids,
             target_folder_id,
             Utc::now(),
         )? {
@@ -5553,6 +5659,32 @@ impl VaultManager {
     }
 }
 
+fn add_import_directory(
+    index: &mut VaultIndex,
+    names: &mut Names,
+    parent_id: Option<String>,
+    raw: &str,
+) -> VaultResult<String> {
+    let name = names.claim(
+        parent_id.as_deref(),
+        &sanitize_name(raw)?,
+        EntryKind::Folder,
+    );
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    index.folders.push(FolderEntry {
+        id: id.clone(),
+        parent_id,
+        name,
+        created_at: now,
+        updated_at: now,
+        deleted_at: None,
+        delete_batch_id: None,
+        pinned: false,
+    });
+    Ok(id)
+}
+
 fn file_stem_lower(name: &str) -> String {
     match name.rfind('.') {
         Some(idx) if idx > 0 => name[..idx].trim().to_ascii_lowercase(),
@@ -5652,29 +5784,6 @@ fn sanitize_hint(hint: Option<String>) -> VaultResult<Option<String>> {
             Ok(Some(trimmed.to_string()))
         }
     }
-}
-
-fn sanitize_name(name: &str) -> VaultResult<String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(VaultError::InvalidInput("名称不能为空".to_string()));
-    }
-    if trimmed.contains('/') || trimmed.contains('\\') || trimmed == "." || trimmed == ".." {
-        return Err(VaultError::InvalidInput(
-            "名称不能包含路径分隔符".to_string(),
-        ));
-    }
-    if trimmed.chars().any(|c| c.is_control()) {
-        return Err(VaultError::InvalidInput(
-            "名称不能包含非法控制字符".to_string(),
-        ));
-    }
-    if trimmed.chars().count() > 255 {
-        return Err(VaultError::InvalidInput(
-            "名称长度不能超过 255 个字符".to_string(),
-        ));
-    }
-    Ok(trimmed.to_string())
 }
 
 fn sniff_magic_extension(sample: &[u8]) -> (&'static str, &'static str) {
@@ -5927,6 +6036,64 @@ mod audit_internal_tests {
     use std::io::Cursor;
 
     #[tokio::test]
+    async fn legacy_name_repair_is_previewed_atomic_and_keeps_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = VaultManager::new(dir.path().to_owned()).unwrap();
+        vault.set_kdf_override(KdfParams {
+            m_cost_kib: 8192,
+            t_cost: 1,
+            p_cost: 1,
+            ..Default::default()
+        });
+        vault.init_vault("Temporary Test Vault 42").await.unwrap();
+        let oldest = vault
+            .create_text_file("album.txt", None, "keep")
+            .await
+            .unwrap();
+        vault
+            .create_text_file("album (1).txt", None, "reserved")
+            .await
+            .unwrap();
+        let other = vault
+            .create_text_file("different.txt", None, "another")
+            .await
+            .unwrap();
+        let folder = vault.create_folder("folder", None).await.unwrap();
+        {
+            let mut state = vault.state.write().unwrap();
+            let VaultState::Unlocked { unlocked, .. } = &mut *state else {
+                panic!()
+            };
+            let mut old = unlocked.index.clone();
+            old.folders[0].name = "Album.txt".into();
+            old.folders[0].created_at = oldest.created_at + chrono::Duration::seconds(2);
+            old.files[2].name = "ALBUM.txt".into();
+            old.files[2].created_at = oldest.created_at + chrono::Duration::seconds(1);
+            vault.commit_index_change(unlocked, old).unwrap();
+        }
+        let plan = vault.preview_name_repairs().unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].id, other.id);
+        assert_eq!(plan[0].new_name, "ALBUM (2).txt");
+        assert_eq!(plan[1].id, folder.id);
+        assert_eq!(plan[1].new_name, "Album.txt (1)");
+        assert_eq!(vault.get_file_entry(&other.id).unwrap().name, "ALBUM.txt");
+        vault
+            .create_text_file("album (2).txt", None, "new")
+            .await
+            .unwrap();
+        assert!(vault.batch_rename(&plan, true).await.is_err());
+        let plan = vault.preview_name_repairs().unwrap();
+        assert_eq!(plan[0].new_name, "ALBUM (3).txt");
+        assert_eq!(vault.batch_rename(&plan, true).await.unwrap(), 2);
+        vault.lock();
+        vault.unlock("Temporary Test Vault 42").await.unwrap();
+        assert!(vault.preview_name_repairs().unwrap().is_empty());
+        assert_eq!(vault.get_file_entry(&oldest.id).unwrap().name, "album.txt");
+        assert_eq!(vault.read_text_file(&other.id).await.unwrap(), "another");
+    }
+
+    #[tokio::test]
     async fn rv001_legacy_duplicate_blob_id_purge_preserves_surviving_entry() {
         let dir = tempfile::TempDir::new().unwrap();
         let vault = VaultManager::new(dir.path().to_path_buf()).unwrap();
@@ -6033,6 +6200,35 @@ mod audit_internal_tests {
                 println!(
                     "[PERF2-LEGACY] n={n} q={q:?} list_median_us={} ser_median_us={} json_bytes={json_bytes}",
                     list_times[5], ser_times[5]
+                );
+            }
+
+            // Check indexed jumps in the same synthetic vault, in the UI's default order.
+            for start in [0, n / 2, n - 100] {
+                let req = PagedListingQuery {
+                    sort_field: crate::models::ListSortField::Name,
+                    sort_dir: crate::models::ListSortDir::Asc,
+                    limit: Some(100),
+                    page_start: Some(start),
+                    ..Default::default()
+                };
+                let mut elapsed = Vec::new();
+                for iteration in 0..12 {
+                    let now = std::time::Instant::now();
+                    let out = v.list_contents_paged(&req).unwrap();
+                    let micros = now.elapsed().as_micros();
+                    assert_eq!(out.files.len(), 100);
+                    assert_eq!(out.files[0].name, format!("Item-{start:06}.txt"));
+                    assert_eq!(out.previous_cursor.is_some(), start > 0);
+                    assert_eq!(out.next_cursor.is_some(), start + 100 < n);
+                    if iteration != 0 {
+                        elapsed.push(micros);
+                    }
+                }
+                elapsed.sort_unstable();
+                println!(
+                    "[INDEXED-PAGE] n={n} start={start} limit=100 list_median_us={}",
+                    elapsed[5]
                 );
             }
 

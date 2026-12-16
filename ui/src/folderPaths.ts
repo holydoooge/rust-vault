@@ -46,75 +46,48 @@ export function buildFolderMoveOptions(
     byId.set(folder.id, folder);
   }
 
-  interface ResolvedPath {
-    segments: string[];
-    missingParent: boolean;
-  }
-
+  type ResolvedPath = Pick<FolderMoveOption, "fullPath" | "parentPath" | "missingParent">;
   const cache = new Map<string, ResolvedPath>();
 
-  const resolveChain = (folderId: string, visiting: Set<string>): ResolvedPath => {
-    const cached = cache.get(folderId);
+  // Descendants can appear before their parents. Walk each unresolved branch
+  // iteratively, so even a deeply nested import never consumes the call stack.
+  const resolveChain = (folder: FolderEntry): ResolvedPath => {
+    const cached = cache.get(folder.id);
     if (cached) return cached;
-
-    const folder = byId.get(folderId);
-    if (!folder) {
-      return { segments: [missingParentLabel], missingParent: true };
+    const chain: FolderEntry[] = [];
+    const seen = new Set<string>();
+    let id: string | null = folder.id;
+    while (id && !cache.has(id) && !seen.has(id)) {
+      const next = byId.get(id);
+      if (!next) break;
+      chain.push(next);
+      seen.add(id);
+      id = next.parent_id;
     }
-
-    if (!folder.parent_id) {
-      const res: ResolvedPath = { segments: [folder.name], missingParent: false };
-      cache.set(folderId, res);
-      return res;
+    const ancestor = id ? cache.get(id) : undefined;
+    const missingParent = ancestor?.missingParent ?? !!id;
+    let path = ancestor?.fullPath ?? (missingParent ? `/${missingParentLabel}` : "");
+    while (chain.length) {
+      const child = chain.pop()!;
+      const parentPath = path || "/";
+      path += "/" + child.name;
+      cache.set(child.id, { fullPath: path, parentPath, missingParent });
     }
-
-    if (visiting.has(folder.parent_id)) {
-      // Defensive cycle guard
-      const res: ResolvedPath = {
-        segments: [missingParentLabel, folder.name],
-        missingParent: true,
-      };
-      cache.set(folderId, res);
-      return res;
-    }
-
-    const parent = byId.get(folder.parent_id);
-    if (!parent) {
-      const res: ResolvedPath = {
-        segments: [missingParentLabel, folder.name],
-        missingParent: true,
-      };
-      cache.set(folderId, res);
-      return res;
-    }
-
-    visiting.add(folderId);
-    const parentResolved = resolveChain(parent.id, visiting);
-    visiting.delete(folderId);
-
-    const res: ResolvedPath = {
-      segments: [...parentResolved.segments, folder.name],
-      missingParent: parentResolved.missingParent,
-    };
-    cache.set(folderId, res);
-    return res;
+    return cache.get(folder.id)!;
   };
 
   // Identically named parents can produce duplicate paths for non-sibling children.
   const pathCounts = new Map<string, number>();
   const prefixCounts = new Map<string, number>();
   for (const folder of allFolders) {
-    const path = "/" + resolveChain(folder.id, new Set<string>()).segments.join("/");
+    const path = resolveChain(folder).fullPath;
     pathCounts.set(path, (pathCounts.get(path) ?? 0) + 1);
     const key = path + "\0" + folder.id.slice(0, 6);
     prefixCounts.set(key, (prefixCounts.get(key) ?? 0) + 1);
   }
 
   const options: FolderMoveOption[] = allFolders.map((folder) => {
-    const resolved = resolveChain(folder.id, new Set<string>());
-    const fullPath = `/${resolved.segments.join("/")}`;
-    const parentSegments = resolved.segments.slice(0, -1);
-    const parentPath = parentSegments.length > 0 ? `/${parentSegments.join("/")}` : "/";
+    const { fullPath, parentPath, missingParent } = resolveChain(folder);
     const prefix = folder.id.slice(0, 6);
     const prefixKey = fullPath + "\0" + prefix;
     const suffix = (prefixCounts.get(prefixKey) ?? 0) > 1 ? folder.id : prefix;
@@ -126,7 +99,7 @@ export function buildFolderMoveOptions(
       fullPath,
       parentPath,
       shortId,
-      missingParent: resolved.missingParent,
+      missingParent,
       searchText: `${folder.name} ${fullPath} ${shortId ?? ""}`.toLowerCase(),
     };
   });

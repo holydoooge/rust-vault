@@ -1207,10 +1207,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   e.stopPropagation();
                   navigate(-1);
                 }}
-                className="rv-image-step group absolute left-0 top-0 bottom-0 w-[16%] sm:w-[18%] min-w-[48px] sm:min-w-[96px] max-w-[220px] z-20 flex items-center justify-start pl-2 sm:pl-5 bg-gradient-to-r from-black/0 via-black/0 to-transparent hover:from-black/40 disabled:hover:from-black/0 transition-all duration-150 cursor-pointer disabled:cursor-not-allowed outline-none"
+                className="rv-image-step group absolute left-0 top-0 bottom-0 w-[16%] sm:w-[18%] min-w-[48px] sm:min-w-[96px] max-w-[220px] z-20 flex items-center justify-start pl-2 sm:pl-5 bg-transparent transition-all duration-150 cursor-pointer disabled:cursor-not-allowed outline-none"
                 title={t("preview.imagePrevZone")}
               >
-                <span className="w-10 h-10 sm:w-14 sm:h-14 rounded-full bg-zinc-900/65 group-hover:bg-zinc-800/95 group-disabled:opacity-15 backdrop-blur-md border border-zinc-700/60 group-hover:border-emerald-500/40 text-zinc-200 group-hover:text-zinc-100 flex items-center justify-center shadow-2xl group-hover:scale-105 transition-all duration-150">
+                <span className="w-10 h-10 sm:w-14 sm:h-14 rounded-full bg-zinc-900/65 group-hover:bg-zinc-800/95 group-disabled:opacity-15 backdrop-blur-md border border-zinc-700/60 group-hover:border-emerald-500/40 text-zinc-200 group-hover:text-zinc-100 flex items-center justify-center group-hover:scale-105 transition-all duration-150">
                   <ChevronLeft className="w-5 h-5 sm:w-7 sm:h-7" />
                 </span>
               </button>
@@ -1241,10 +1241,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   e.stopPropagation();
                   navigate(1);
                 }}
-                className="rv-image-step group absolute right-0 top-0 bottom-0 w-[16%] sm:w-[18%] min-w-[48px] sm:min-w-[96px] max-w-[220px] z-20 flex items-center justify-end pr-2 sm:pr-5 bg-gradient-to-l from-black/0 via-black/0 to-transparent hover:from-black/40 disabled:hover:from-black/0 transition-all duration-150 cursor-pointer disabled:cursor-not-allowed outline-none"
+                className="rv-image-step group absolute right-0 top-0 bottom-0 w-[16%] sm:w-[18%] min-w-[48px] sm:min-w-[96px] max-w-[220px] z-20 flex items-center justify-end pr-2 sm:pr-5 bg-transparent transition-all duration-150 cursor-pointer disabled:cursor-not-allowed outline-none"
                 title={t("preview.imageNextZone")}
               >
-                <span className="w-10 h-10 sm:w-14 sm:h-14 rounded-full bg-zinc-900/65 group-hover:bg-zinc-800/95 group-disabled:opacity-15 backdrop-blur-md border border-zinc-700/60 group-hover:border-emerald-500/40 text-zinc-200 group-hover:text-zinc-100 flex items-center justify-center shadow-2xl group-hover:scale-105 transition-all duration-150">
+                <span className="w-10 h-10 sm:w-14 sm:h-14 rounded-full bg-zinc-900/65 group-hover:bg-zinc-800/95 group-disabled:opacity-15 backdrop-blur-md border border-zinc-700/60 group-hover:border-emerald-500/40 text-zinc-200 group-hover:text-zinc-100 flex items-center justify-center group-hover:scale-105 transition-all duration-150">
                   <ChevronRight className="w-5 h-5 sm:w-7 sm:h-7" />
                 </span>
               </button>

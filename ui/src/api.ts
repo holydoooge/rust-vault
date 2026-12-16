@@ -5,6 +5,12 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { tGlobal } from "./i18n/core";
 import type {
   AppBehaviorSettings,
+  LibraryPreferences,
+  RenameChange,
+  RenameIssue,
+  DuplicateReport,
+  DuplicateCleanup,
+  DuplicateProgress,
   AudioPlaybackMeta,
   ClipboardImageInfo,
   ExportProgress,
@@ -119,6 +125,14 @@ export const vaultApi = {
   isDesktop: isTauriDesktop,
 
   // ---------------- Desktop Vault Status & Auth ----------------
+  async getLibraryPreferences(): Promise<LibraryPreferences> {
+    return invoke("get_library_preferences");
+  },
+
+  async setLibraryPreferences(library: LibraryPreferences): Promise<void> {
+    return invoke("set_library_preferences", { library });
+  },
+
   async getAppTheme(): Promise<string> {
     return invoke<string>("get_app_theme");
   },
@@ -390,6 +404,7 @@ export const vaultApi = {
     if (isTauriDesktop()) {
       raw = await invoke<RawPaged>("list_contents_paged", {
         query: {
+          ...(query.page_start != null && { page_start: query.page_start }),
           ...(query.preview_kind && { preview_kind: query.preview_kind }),
           folder_id: query.folder_id ?? null,
           kind: query.kind ?? null,
@@ -403,6 +418,7 @@ export const vaultApi = {
       });
     } else {
       const params = new URLSearchParams();
+      if (query.page_start != null) params.set("page_start", String(query.page_start));
       if (query.preview_kind) params.set("preview_kind", query.preview_kind);
       if (query.folder_id) params.set("folder_id", query.folder_id);
       if (query.kind) params.set("kind", query.kind);
@@ -754,15 +770,57 @@ export const vaultApi = {
     }
   },
 
-  async batchMoveFiles(fileIds: string[], targetFolderId: string | null): Promise<number> {
+  async batchMoveFiles(fileIds: string[], targetFolderId: string | null, folderIds: string[] = []): Promise<number> {
     if (isTauriDesktop()) {
-      return invoke<number>("batch_move_files", { fileIds, targetFolderId });
+      return invoke<number>("batch_move_files", {
+        fileIds, targetFolderId, ...(folderIds.length > 0 && { folderIds }),
+      });
     }
     const res = await fetchJson<{ moved: number }>("/api/batch/move", {
       method: "POST",
-      body: JSON.stringify({ file_ids: fileIds, folder_id: targetFolderId }),
+      body: JSON.stringify({
+        file_ids: fileIds, folder_id: targetFolderId, ...(folderIds.length > 0 && { folder_ids: folderIds }),
+      }),
     });
     return res.moved;
+  },
+
+  async previewRename(changes: RenameChange[]): Promise<RenameIssue[]> {
+    if (isTauriDesktop()) return invoke("preview_rename", { changes });
+    return fetchJson("/api/batch/rename/preview", { method: "POST", body: JSON.stringify({ changes }) });
+  },
+
+  async previewNameRepairs(): Promise<RenameChange[]> {
+    if (isTauriDesktop()) return invoke("preview_name_repairs");
+    return fetchJson("/api/names/repairs");
+  },
+
+  async batchRename(changes: RenameChange[], repair = false): Promise<number> {
+    if (isTauriDesktop()) return invoke("batch_rename", { changes, repair });
+    return fetchJson("/api/batch/rename", { method: "POST", body: JSON.stringify({ changes, repair }) });
+  },
+
+  async scanDuplicates(jobId: string): Promise<DuplicateReport> {
+    if (isTauriDesktop()) return invoke("scan_duplicates", { jobId });
+    return fetchJson(`/api/duplicates/${encodeURIComponent(jobId)}`, { method: "POST" });
+  },
+
+  async duplicateProgress(jobId: string): Promise<DuplicateProgress | null> {
+    if (isTauriDesktop()) return invoke("duplicate_progress", { jobId });
+    return fetchJson(`/api/duplicates/${encodeURIComponent(jobId)}`);
+  },
+
+  async cancelDuplicateJob(jobId: string): Promise<boolean> {
+    if (isTauriDesktop()) return invoke("cancel_duplicate_job", { jobId });
+    return fetchJson(`/api/duplicates/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+  },
+
+  async trashDuplicates(jobId: string, request: DuplicateCleanup): Promise<number> {
+    if (isTauriDesktop()) return invoke("trash_duplicates", { jobId, request });
+    return fetchJson(`/api/duplicates/${encodeURIComponent(jobId)}/trash`, {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
   },
 
   async batchDeleteItems(fileIds: string[], folderIds: string[]): Promise<number> {

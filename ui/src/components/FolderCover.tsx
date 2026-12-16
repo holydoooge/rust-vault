@@ -12,6 +12,7 @@ import {
 interface FolderCoverProps {
   summary?: FolderSummary | null;
   trashed?: boolean;
+  thumbnails?: boolean;
 }
 
 interface LoadedTile {
@@ -21,11 +22,11 @@ interface LoadedTile {
   url: string;
 }
 
-const FolderCoverInner: React.FC<FolderCoverProps> = ({ summary, trashed = false }) => {
+const FolderCoverInner: React.FC<FolderCoverProps> = ({ summary, trashed = false, thumbnails = true }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileCount = summary?.file_count ?? 0;
   const subfolderCount = summary?.subfolder_count ?? 0;
-  const previewFiles = summary?.preview_files ?? [];
+  const previewFiles = thumbnails ? summary?.preview_files ?? [] : [];
   const isEmpty = fileCount === 0 && subfolderCount === 0;
 
   const previewKey = useMemo(
@@ -89,8 +90,8 @@ const FolderCoverInner: React.FC<FolderCoverProps> = ({ summary, trashed = false
           const url = isSvg
             ? await vaultApi.getStreamUrl(item.id)
             : await vaultApi.getThumbUrl(item.id);
-          setCachedCover(item.id, url);
           if (!cancelled) {
+            setCachedCover(item.id, url);
             setTiles((prev) =>
               prev.some((t) => t.id === item.id)
                 ? prev

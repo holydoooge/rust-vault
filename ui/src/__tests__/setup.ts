@@ -28,12 +28,25 @@ if (typeof window.IntersectionObserver !== "function") {
     readonly root = null;
     readonly rootMargin = "";
     readonly thresholds = [];
-    disconnect() {}
-    observe() {}
+    private readonly targets = new Set<Element>();
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    private readonly intersect = (event: Event) => {
+      this.callback([{ isIntersecting: true, target: event.target } as IntersectionObserverEntry], this);
+    };
+    disconnect() {
+      for (const element of this.targets) this.unobserve(element);
+    }
+    observe(element: Element) {
+      this.targets.add(element);
+      element.addEventListener("test-visible", this.intersect);
+    }
     takeRecords(): IntersectionObserverEntry[] {
       return [];
     }
-    unobserve() {}
+    unobserve(element: Element) {
+      this.targets.delete(element);
+      element.removeEventListener("test-visible", this.intersect);
+    }
   }
   Object.defineProperty(window, "IntersectionObserver", {
     writable: true,

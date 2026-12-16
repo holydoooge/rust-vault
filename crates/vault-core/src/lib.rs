@@ -6,6 +6,7 @@ pub mod media_engine;
 pub mod media_info;
 pub mod models;
 pub mod moves;
+mod names;
 #[cfg(feature = "http-server")]
 pub mod server;
 pub mod text_codec;

@@ -269,6 +269,7 @@ interface MediaCoverProps {
   file: FileEntry;
   readOnly: boolean;
   compact?: boolean;
+  thumbnails?: boolean;
   onThumbnailPersisted?: (updated: FileEntry) => void;
 }
 
@@ -276,12 +277,13 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
   file,
   readOnly,
   compact = false,
+  thumbnails = true,
   onThumbnailPersisted,
 }) => {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(false);
-  const [coverUrl, setCoverUrl] = useState<string | null>(() => getCachedCover(file.id));
+  const [coverUrl, setCoverUrl] = useState<string | null>(() => thumbnails ? getCachedCover(file.id) : null);
   const [imgFailed, setImgFailed] = useState(false);
 
   const isSvg = file.kind === "image" && file.name.toLowerCase().endsWith(".svg");
@@ -289,22 +291,24 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
 
   useEffect(() => {
     setImgFailed(false);
-    setCoverUrl(getCachedCover(file.id));
-  }, [file.id, file.thumb_blob_id]);
+    setCoverUrl(thumbnails ? getCachedCover(file.id) : null);
+    if (!thumbnails) setVisible(false);
+  }, [file.id, file.thumb_blob_id, thumbnails]);
 
   // Observe visibility using single shared IntersectionObserver
   useEffect(() => {
+    if (!thumbnails) return;
     const canFetchAudioThumb = file.kind === "audio" && Boolean(file.thumb_blob_id);
     if (file.kind !== "image" && file.kind !== "video" && !canFetchAudioThumb) return;
     if (visible || coverUrl) return;
     const el = containerRef.current;
     if (!el) return;
     return observeElementOnce(el, () => setVisible(true));
-  }, [file.id, file.kind, file.thumb_blob_id, visible, coverUrl]);
+  }, [file.id, file.kind, file.thumb_blob_id, visible, coverUrl, thumbnails]);
 
   // Load encrypted thumbnail or extract video frame cover
   useEffect(() => {
-    if (!visible) return;
+    if (!thumbnails || !visible) return;
     if (coverUrl) return;
 
     let cancelled = false;
@@ -319,8 +323,9 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
         }
         try {
           const url = await vaultApi.getThumbUrl(file.id);
+          if (cancelled) return;
           setCachedCover(file.id, url);
-          if (!cancelled) setCoverUrl(url);
+          setCoverUrl(url);
         } catch {
           if (!cancelled) setImgFailed(true);
         }
@@ -342,10 +347,9 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
           const url = isSvg
             ? await vaultApi.getStreamUrl(file.id)
             : await vaultApi.getThumbUrl(file.id);
+          if (cancelled) return;
           setCachedCover(file.id, url);
-          if (!cancelled) {
-            setCoverUrl(url);
-          }
+          setCoverUrl(url);
         } catch {
           if (!cancelled) setImgFailed(true);
         }
@@ -366,10 +370,9 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
           }
           try {
             const url = await vaultApi.getThumbUrl(file.id);
+            if (cancelled) return;
             setCachedCover(file.id, url);
-            if (!cancelled) {
-              setCoverUrl(url);
-            }
+            setCoverUrl(url);
           } catch {
             if (!cancelled) setImgFailed(true);
           }
@@ -426,6 +429,7 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
     }
   }, [
     visible,
+    thumbnails,
     coverUrl,
     file.id,
     file.kind,
@@ -452,7 +456,7 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
   if (compact) {
     if (
       (file.kind === "image" || file.kind === "video" || file.kind === "audio") &&
-      coverUrl &&
+      thumbnails && coverUrl &&
       !imgFailed
     ) {
       return (
@@ -509,7 +513,7 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
       className="relative w-full aspect-[16/10] rounded-xl overflow-hidden bg-zinc-950 border border-zinc-800/80"
     >
       {(file.kind === "image" || file.kind === "video" || file.kind === "audio") &&
-      coverUrl &&
+      thumbnails && coverUrl &&
       !imgFailed ? (
         <>
           <img
@@ -600,5 +604,6 @@ export const MediaCover = React.memo(
     prev.file.name === next.file.name &&
     prev.file.kind === next.file.kind &&
     prev.readOnly === next.readOnly &&
+    prev.thumbnails === next.thumbnails &&
     prev.compact === next.compact
 );

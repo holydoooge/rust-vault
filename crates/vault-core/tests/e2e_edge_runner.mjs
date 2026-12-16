@@ -6,6 +6,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { checkOrganization } from "./e2e_organization.mjs";
 
 async function allocateFreePort() {
   return new Promise((resolve, reject) => {
@@ -547,7 +548,7 @@ try {
       const r = th.getBoundingClientRect();
       return { text: th.textContent.trim(), width: Math.round(r.width), height: Math.round(r.height) };
     });
-    const cbRect = document.querySelector('table tbody [role="checkbox"]').getBoundingClientRect();
+    const visibleCheckboxes = document.querySelectorAll('table [role="checkbox"]').length;
 
     const scroller = document.querySelector('[data-list-scroller]');
     scroller.scrollTop = 450;
@@ -562,8 +563,7 @@ try {
       sortPillH: Math.round(sp.height),
       viewPillH: Math.round(vp.height),
       thMetrics,
-      cbW: Math.round(cbRect.width),
-      cbH: Math.round(cbRect.height),
+      visibleCheckboxes,
       actualScrollTop: Math.round(actualScrollTop),
       stickyDelta: Math.round(Math.abs(theadTop - scrollerTop)),
     };
@@ -575,12 +575,12 @@ try {
       assert(th.height <= 49, `Table header "${th.text}" wrapped vertically! ${JSON.stringify(th)}`);
     }
   }
-  assert(uiGeom.cbW >= 32 && uiGeom.cbH >= 32, `Checkbox hit target too small: ${uiGeom.cbW}x${uiGeom.cbH}`);
+  assert(uiGeom.visibleCheckboxes === 0, "Selection checkboxes appeared outside explicit selection mode");
   assert(uiGeom.actualScrollTop > 100 && uiGeom.stickyDelta <= 2, `Sticky thead did NOT freeze on scroll! ${JSON.stringify(uiGeom)}`);
-  console.log("[E2E]    ✓ Verified Sort pill inset, single-line '类型' header, 32x32 checkbox target & sticky frozen thead on scroll:", JSON.stringify({
+  console.log("[E2E]    ✓ Verified Sort pill inset, single-line '类型' header, hidden checkboxes & sticky frozen thead on scroll:", JSON.stringify({
     sortInset: [uiGeom.sortInsetTop, uiGeom.sortInsetRight],
     pillHeights: [uiGeom.sortPillH, uiGeom.viewPillH],
-    cbSize: [uiGeom.cbW, uiGeom.cbH],
+    selectionControlsBeforeMode: uiGeom.visibleCheckboxes,
     stickyDelta: uiGeom.stickyDelta,
   }));
 
@@ -600,10 +600,13 @@ try {
     const rowTop = Math.round(document.querySelector('table tbody tr').getBoundingClientRect().top);
     const dock = document.querySelector('[role="toolbar"][aria-label="批量操作栏"]');
     const r = dock.getBoundingClientRect();
-    const wrapperPos = getComputedStyle(dock.parentElement).position;
+    const pager = document.querySelector('nav[aria-label="翻页"]').getBoundingClientRect();
+    const cb = document.querySelector('table tbody [role="checkbox"]').getBoundingClientRect();
     return {
       rowTop,
-      wrapperPos,
+      pagerBottom: Math.round(pager.bottom),
+      cbW: Math.round(cb.width),
+      cbH: Math.round(cb.height),
       dockTop: Math.round(r.top),
       dockBottom: Math.round(r.bottom),
       vh: window.innerHeight,
@@ -614,9 +617,10 @@ try {
     `Layout shift detected when opening multi-select! before=${firstRowTopBefore}, after=${dockGeom.rowTop}`
   );
   assert(
-    dockGeom.wrapperPos === "absolute" && dockGeom.dockTop > dockGeom.vh - 140 && dockGeom.dockBottom <= dockGeom.vh,
+    dockGeom.pagerBottom <= dockGeom.dockTop && dockGeom.dockTop > dockGeom.vh - 140 && dockGeom.dockBottom <= dockGeom.vh,
     `Batch toolbar is not floating at bottom edge! ${JSON.stringify(dockGeom)}`
   );
+  assert(dockGeom.cbW >= 32 && dockGeom.cbH >= 32, `Checkbox hit target too small: ${JSON.stringify(dockGeom)}`);
   // Plain-click first row directly (no checkbox needed!) -> selects 1 file with STILL 0px layout shift
   await cdp.eval(`document.querySelector('table tbody tr').click()`);
   await cdp.waitFor(
@@ -699,6 +703,8 @@ try {
   console.log("[E2E]    ✓ Verified Recycle Bin List View single-line buttons & sticky frozen thead:", JSON.stringify(trashGeom.btnMetrics.slice(0, 2)));
 
   // Select All in Recycle Bin table header -> click Batch Purge -> verify live backend keeps all 20 files while modal open!
+  await cdp.eval(`[...document.querySelectorAll('header button')].find(b => b.textContent.trim() === '多选').click()`);
+  await cdp.waitFor(`() => !!document.querySelector('[role="checkbox"][aria-label="全选回收站"]')`, "Selection mode in trash");
   await cdp.eval(`document.querySelector('[role="checkbox"][aria-label="全选回收站"]').click()`);
   await cdp.waitFor(`() => document.body.innerText.includes('批量彻底删除')`, "Trash batch toolbar open");
   await cdp.eval(`(() => {
@@ -923,7 +929,7 @@ try {
       const vw = window.innerWidth;
       const mainW = Math.round(document.querySelector('main').getBoundingClientRect().width);
       const searchInput = document.querySelector('header input[placeholder="搜索文件名..."]');
-      const sortSelect = document.querySelector('header select');
+      const sortSelect = document.querySelector('header [role="combobox"][aria-label="排序依据"]');
       const sortDirBtn = document.querySelector('header button[title*="当前："]');
       const gridBtn = document.querySelector('header button[aria-label="网格视图"]');
       const listBtn = document.querySelector('header button[aria-label="列表视图"]');
@@ -970,7 +976,7 @@ try {
       const searchPill = searchBtn.parentElement;
       const newFolderBtn = document.querySelector('header button[aria-label="新建目录"]');
       const newFolderLabel = newFolderBtn.querySelector('span');
-      const sortSelect = document.querySelector('header select');
+      const sortSelect = document.querySelector('header [role="combobox"][aria-label="排序依据"]');
       const sortDirBtn = document.querySelector('header button[title*="当前："]');
       const gridBtn = document.querySelector('header button[aria-label="网格视图"]');
       const listBtn = document.querySelector('header button[aria-label="列表视图"]');
@@ -1063,7 +1069,7 @@ try {
     const menuBtn = document.querySelector('[data-mobile-menu-btn]');
     const searchBtn = document.querySelector('[data-compact-search-btn]');
     const createBtn = document.querySelector('[data-mobile-create-btn]');
-    const sortSelect = document.querySelector('header select');
+    const sortSelect = document.querySelector('header [role="combobox"][aria-label="排序依据"]');
     const viewToggle = document.querySelector('header button[aria-label*="切换"]');
     const rectOf = (el) => {
       if (!el) return null;
@@ -1154,6 +1160,8 @@ try {
     viewToggleRight: mobileGeom.viewToggle.right,
     pwaDisplay: manifestCheck.display,
   }));
+
+  await runScenario("file-organization", () => checkOrganization(cdp));
 
   // 7. Logout & verify session revoked (401 on /api/list)
   console.log("[E2E] 7. Verifying logout & immediate session revocation...");

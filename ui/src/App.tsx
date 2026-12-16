@@ -20,6 +20,7 @@ import {
   Trash2,
   Pencil,
   FolderInput,
+  FolderSearch,
   Download,
   Clock,
   LogOut,
@@ -35,7 +36,6 @@ import {
   CheckSquare,
   Check,
   RotateCcw,
-  ArrowUpDown,
   ArrowUpNarrowWide,
   ArrowDownWideNarrow,
   ArrowLeft,
@@ -110,13 +110,21 @@ import { tGlobal, useI18n } from "./i18n";
 import { LanguageSelector } from "./components/LanguageSelector";
 import { MoveFilesModal } from "./components/MoveFilesModal";
 import { dedupeFilesById } from "./folderPaths";
+import { renameSelection, splitFilename } from "./rename";
+import type { FileToolsRequest } from "./components/organization/FileToolsModal";
 import type { SortDirection, SortField } from "./sorting";
+import { ListingDetails, ListingHeaders, SortSelector } from "./components/ListingColumns";
+import { PageBar } from "./components/BrowsingPreferences";
+import { useLibraryPreferences } from "./hooks/useLibraryPreferences";
 import { useVaultListing } from "./hooks/useVaultListing";
 import { useVaultSelection } from "./hooks/useVaultSelection";
 
 const loadPreviewModal = () =>
   import("./components/PreviewModal").then((m) => ({ default: m.PreviewModal }));
 const LazyPreviewModal = React.lazy(loadPreviewModal);
+const loadFileTools = () =>
+  import("./components/organization/FileToolsModal").then((m) => ({ default: m.FileToolsModal }));
+const LazyFileTools = React.lazy(loadFileTools);
 
 function formatShredOutcome(shred?: ShredReport | null): { suffix: string; hasIssue: boolean } {
   if (!shred || !shred.requested) {
@@ -145,6 +153,16 @@ function formatShredOutcome(shred?: ShredReport | null): { suffix: string; hasIs
   };
 }
 
+type DestinationRequest =
+  | { type: "move"; files: FileEntry[]; folders: FolderEntry[] }
+  | { type: "desktop"; paths: string[] }
+  | { type: "web"; drop: ExtractedDropResult };
+
+function nameError(err: unknown) {
+  const text = err instanceof Error ? err.message : String(err);
+  return text.includes("此目录中已存在同名") ? tGlobal("toast.nameConflict") : text;
+}
+
 export default function App() {
   const { t } = useI18n();
   const isDesktop = vaultApi.isDesktop();
@@ -165,8 +183,12 @@ export default function App() {
   const compactSearchInputRef = useRef<HTMLInputElement | null>(null);
   const deferredSearch = useDeferredValue(search);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
-  const [sortField, setSortField] = useState<SortField>("updated_at");
-  const [sortDir, setSortDir] = useState<SortDirection>("desc");
+  const [normalField, setNormalField] = useState<SortField>("name");
+  const [normalDir, setNormalDir] = useState<SortDirection>("asc");
+  const [trashField, setTrashField] = useState<SortField>("deleted_at");
+  const [trashDir, setTrashDir] = useState<SortDirection>("desc");
+  const [sortField, setSortField] = trashMode ? [trashField, setTrashField] as const : [normalField, setNormalField] as const;
+  const [sortDir, setSortDir] = trashMode ? [trashDir, setTrashDir] as const : [normalDir, setNormalDir] as const;
 
   const [previewFile, setPreviewFile] = useState<FileEntry | null>(null);
   const [previewInfoOpen, setPreviewInfoOpen] = useState(false);
@@ -209,7 +231,11 @@ export default function App() {
   settingsTabRef.current = settingsTab;
   const healthCheckEpochRef = useRef(0);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const [movingFiles, setMovingFiles] = useState<FileEntry[] | null>(null);
+  const [fileTools, setFileTools] = useState<FileToolsRequest | null>(null);
+  const [destination, setDestination] = useState<DestinationRequest | null>(null);
+  const dropEpoch = useRef(0);
+  const moveFile = (file: FileEntry) => setDestination({ type: "move", files: [file], folders: [] });
+  const moveFolder = (folder: FolderEntry) => setDestination({ type: "move", files: [], folders: [folder] });
   const [movingBusy, setMovingBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -276,6 +302,8 @@ export default function App() {
     []
   );
 
+  const { library, updateLibrary, libraryReady } = useLibraryPreferences(isDesktop, showToast);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const isAuthenticated = isDesktop
     ? desktopStatus?.state === "unlocked"
     : Boolean(lanAuth?.unlocked && lanAuth?.authenticated);
@@ -292,6 +320,11 @@ export default function App() {
     listing,
     listingRef,
     previewSiblings,
+    page,
+    pages,
+    setPage,
+    pageScope,
+    totalItems,
     trashListing,
     trashListingRef,
     listLoading,
@@ -315,6 +348,8 @@ export default function App() {
     markPendingTrashMetaRefresh,
     handleThumbnailPersisted,
   } = useVaultListing({
+    continuous: library.continuous,
+    pageSize: library.pageSize,
     previewFile,
     isAuthenticated,
     isDesktop,
@@ -345,7 +380,8 @@ export default function App() {
       showNewFolder ||
       showNewText ||
       showImportOptions ||
-      movingFiles ||
+      destination ||
+      fileTools ||
       isDialogOpen ||
       contextMenu
   );
@@ -381,6 +417,14 @@ export default function App() {
     t,
   });
 
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (workspace) workspace.scrollTop = 0;
+    const table = workspace?.querySelector("table")?.parentElement;
+    if (table) table.scrollTop = 0;
+    clearSelection();
+  }, [page, pageScope, clearSelection]);
+
   const scrubAllSessionState = useCallback(() => {
     resetListingState();
     clearSessionCoverCache();
@@ -400,7 +444,9 @@ export default function App() {
     setNewTextName("");
     setNewTextContent("");
     setShowImportOptions(false);
-    setMovingFiles(null);
+    dropEpoch.current++;
+    setDestination(null);
+    setFileTools(null);
     clearSelection();
     setContextMenu(null);
     setMobileNavOpen(false);
@@ -555,10 +601,10 @@ export default function App() {
   }, [isDesktop, isAuthenticated, webRouteHydrated]);
 
   useEffect(() => {
-    if (isAuthenticated && (isDesktop || webRouteHydrated)) {
+    if (libraryReady && isAuthenticated && (isDesktop || webRouteHydrated)) {
       refreshListing();
     }
-  }, [isAuthenticated, isDesktop, webRouteHydrated, refreshListing]);
+  }, [isAuthenticated, isDesktop, webRouteHydrated, refreshListing, libraryReady]);
 
   useEffect(() => {
     if (!previewFile) {
@@ -1066,6 +1112,14 @@ export default function App() {
     }
   };
 
+  const sortControl = {
+    field: effectiveSortField,
+    dir: sortDir,
+    trash: trashMode,
+    showKind: trashMode || !kindFilter,
+    onSort: handleSortHeaderClick,
+  };
+
   const handleLock = async () => {
     try {
       await vaultApi.lockVault();
@@ -1096,7 +1150,7 @@ export default function App() {
       await refreshListing();
       showToast(t("toast.folderCreated"));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
+      showToast(nameError(err), "err");
     }
   };
 
@@ -1117,7 +1171,7 @@ export default function App() {
       setPreviewFile(created);
       showToast(t("toast.textCreated"));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
+      showToast(nameError(err), "err");
     }
   };
 
@@ -1312,7 +1366,8 @@ export default function App() {
       showNewFolder ||
       showNewText ||
       showImportOptions ||
-      movingFiles ||
+      destination ||
+      fileTools ||
       isDialogOpen ||
       mobileNavOpen ||
       mobileCreateOpen
@@ -1321,7 +1376,7 @@ export default function App() {
   const dropStateRef = useRef({
     isAuthenticated,
     hasOpenModal,
-    canImportInCurrentView,
+    chooseDestination: kindFilter !== null || Boolean(search.trim()),
     readOnly,
     trashMode,
     kindFilter,
@@ -1334,7 +1389,7 @@ export default function App() {
   dropStateRef.current = {
     isAuthenticated,
     hasOpenModal,
-    canImportInCurrentView,
+    chooseDestination: kindFilter !== null || Boolean(search.trim()),
     readOnly,
     trashMode,
     kindFilter,
@@ -1356,15 +1411,6 @@ export default function App() {
     }
     if (st.trashMode) {
       return { allowed: false, reason: tGlobal("drag.errTrash") };
-    }
-    if (st.kindFilter !== null) {
-      return {
-        allowed: false,
-        reason: tGlobal("drag.errCategory", { kind: kindLabel(st.kindFilter) }),
-      };
-    }
-    if (!st.canImportInCurrentView) {
-      return { allowed: false, reason: tGlobal("drag.errGeneral") };
     }
     return { allowed: true };
   }, []);
@@ -1413,10 +1459,9 @@ export default function App() {
             return;
           }
           if (ev.paths.length > 0) {
-            void dropStateRef.current.handleDesktopDropPaths(
-              ev.paths,
-              dropStateRef.current.currentFolderId
-            );
+            const state = dropStateRef.current;
+            if (state.chooseDestination) setDestination({ type: "desktop", paths: ev.paths });
+            else void state.handleDesktopDropPaths(ev.paths, state.currentFolderId);
           }
         }
       })
@@ -1491,12 +1536,19 @@ export default function App() {
         if (policy.reason) dropStateRef.current.showToast(policy.reason, "err");
         return;
       }
-      const targetFolderId = dropStateRef.current.currentFolderId;
-      // Synchronously snapshot DataTransfer entries before yielding
-      const extractedPromise = extractDroppedEntries(e.dataTransfer);
-      void extractedPromise.then((res) =>
-        dropStateRef.current.handleWebDropUpload(res, targetFolderId)
-      );
+      const { currentFolderId: target, chooseDestination } = dropStateRef.current;
+      const epoch = dropEpoch.current;
+      // Browser drag data can only be read synchronously in this event.
+      void extractDroppedEntries(e.dataTransfer).then((drop) => {
+        if (epoch !== dropEpoch.current || !evaluateDropPolicy()?.allowed) return;
+        if (chooseDestination && (drop.files.length || drop.emptyDirs.length)) {
+          setDestination({ type: "web", drop });
+        } else {
+          void dropStateRef.current.handleWebDropUpload(drop, target);
+        }
+      }).catch((err) => {
+        if (epoch === dropEpoch.current) dropStateRef.current.showToast(String(err), "err");
+      });
     };
 
     window.addEventListener("dragenter", onDragEnter);
@@ -1529,7 +1581,7 @@ export default function App() {
       await vaultApi.renameFolder(folder.id, next.trim());
       await refreshListing();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
+      showToast(nameError(err), "err");
     }
   };
 
@@ -1572,6 +1624,7 @@ export default function App() {
       title: t("dialog.renameFileTitle"),
       label: t("dialog.renameFileLabel"),
       defaultValue: file.name,
+      selectionEnd: splitFilename(file.name)[0].length,
       placeholder: t("dialog.renameFilePlaceholder"),
       confirmText: t("common.rename"),
     });
@@ -1580,7 +1633,7 @@ export default function App() {
       await vaultApi.renameFile(file.id, next.trim());
       await refreshListing();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
+      showToast(nameError(err), "err");
     }
   };
 
@@ -1770,14 +1823,22 @@ export default function App() {
   };
 
   const handleMoveFiles = async (targetFolderId: string | null) => {
-    if (!movingFiles || movingFiles.length === 0 || movingBusy) return;
-    const uniqueFiles = dedupeFilesById(movingFiles);
-    if (uniqueFiles.length === 0) return;
+    if (!destination || movingBusy || readOnly) return;
+    if (destination.type !== "move") {
+      setDestination(null);
+      if (destination.type === "desktop") await handleDesktopDropPaths(destination.paths, targetFolderId);
+      else await handleWebDropUpload(destination.drop, targetFolderId);
+      return;
+    }
+    const uniqueFiles = dedupeFilesById(destination.files);
+    const folderIds = destination.folders.map((folder) => folder.id);
+    const total = uniqueFiles.length + folderIds.length;
+    if (total === 0) return;
 
     setMovingBusy(true);
     let movedCount = 0;
     try {
-      if (uniqueFiles.length === 1) {
+      if (total === 1 && !folderIds.length) {
         const single = uniqueFiles[0];
         const updated = await vaultApi.moveFile(single.id, targetFolderId);
         if (updated && (updated.folder_id ?? null) !== (targetFolderId ?? null)) {
@@ -1788,13 +1849,13 @@ export default function App() {
           (!updated || updated.updated_at === single.updated_at);
         movedCount = sameTargetUnchanged ? 0 : 1;
       } else {
-        const rawMoved = await vaultApi.batchMoveFiles(
-          uniqueFiles.map((f) => f.id),
-          targetFolderId
-        );
+        const ids = uniqueFiles.map((f) => f.id);
+        const rawMoved = folderIds.length
+          ? await vaultApi.batchMoveFiles(ids, targetFolderId, folderIds)
+          : await vaultApi.batchMoveFiles(ids, targetFolderId);
         movedCount =
           typeof rawMoved === "number" && Number.isFinite(rawMoved)
-            ? Math.max(0, Math.min(uniqueFiles.length, Math.trunc(rawMoved)))
+            ? Math.max(0, Math.min(total, Math.trunc(rawMoved)))
             : 0;
       }
     } catch (err) {
@@ -1803,7 +1864,6 @@ export default function App() {
       return;
     }
 
-    const total = uniqueFiles.length;
     const skipped = Math.max(0, total - movedCount);
     const resultMsg =
       movedCount === 0
@@ -1814,7 +1874,7 @@ export default function App() {
             ? t("toast.fileMovedOne")
             : t("toast.fileMovedMany", { count: movedCount });
 
-    setMovingFiles(null);
+    setDestination(null);
     clearSelection();
     try {
       const refreshRes = await refreshListing({ suppressErrorToast: true });
@@ -1835,10 +1895,30 @@ export default function App() {
   };
 
   const handleBatchMoveOpen = () => {
-    if (!listing || selectedFileIds.size === 0) return;
-    const filesToMove = sortedFiles.filter((f) => selectedFileIds.has(f.id));
-    if (filesToMove.length === 0) return;
-    setMovingFiles(filesToMove);
+    if (!listing || !selectedCount || readOnly) return;
+    setDestination({
+      type: "move",
+      files: sortedFiles.filter((f) => selectedFileIds.has(f.id)),
+      folders: sortedFolders.filter((f) => selectedFolderIds.has(f.id)),
+    });
+  };
+
+  const handleBatchRenameOpen = () => {
+    if (!listing || !selectedCount || readOnly || trashMode) return;
+    const entries = renameSelection(
+      sortedFolders.filter((f) => selectedFolderIds.has(f.id)),
+      sortedFiles.filter((f) => selectedFileIds.has(f.id))
+    );
+    if (entries.length) setFileTools({ type: "rename", entries });
+  };
+
+  const finishFileTools = async (result: string) => {
+    setFileTools(null);
+    clearSelection();
+    const refreshed = await refreshListing({ includeMetaInTrash: true, suppressErrorToast: true });
+    await refreshStatus();
+    if (refreshed.ok) showToast(result);
+    else showToast(t("toast.moveRefreshFailed", { result, reason: refreshed.error ?? "" }), "err");
   };
 
   const finishTrashBatch = async (
@@ -1976,12 +2056,17 @@ export default function App() {
 
   const openBatchWorkspaceContextMenu = (e: React.MouseEvent) => {
     const items: ContextMenuItem[] = [];
-    if (!readOnly && selectedFileIds.size > 0) {
+    if (!readOnly && selectedCount > 0) {
       items.push({
         id: "batch-move",
-        label: t("menu.batchMoveFiles", { count: selectedFileIds.size }),
+        label: t("menu.batchMoveFiles", { count: selectedCount }),
         icon: <FolderInput className="w-3.5 h-3.5 text-emerald-400" />,
         onSelect: () => handleBatchMoveOpen(),
+      }, {
+        id: "batch-rename",
+        label: t("rename.batch"),
+        icon: <Pencil className="w-3.5 h-3.5 text-emerald-400" />,
+        onSelect: handleBatchRenameOpen,
       });
     }
     if (isDesktop && selectedCount > 0) {
@@ -2107,7 +2192,7 @@ export default function App() {
           id: "move",
           label: t("menu.moveToDirDots"),
           icon: <FolderInput className="w-3.5 h-3.5" />,
-          onSelect: () => setMovingFiles([file]),
+          onSelect: () => moveFile(file),
         }
       );
     }
@@ -2276,6 +2361,12 @@ export default function App() {
             <Pin className="w-3.5 h-3.5 text-emerald-400" />
           ),
           onSelect: () => void handleTogglePinFolder(folder),
+        },
+        {
+          id: "move-folder",
+          label: t("menu.moveToDirDots"),
+          icon: <FolderInput className="w-3.5 h-3.5" />,
+          onSelect: () => { setMobileNavOpen(false); moveFolder(folder); },
         },
         {
           id: "rename-folder",
@@ -2449,9 +2540,11 @@ export default function App() {
         id: "ctx-trash-select-all",
         label: isAllSelected
           ? t("batch.unselectAll")
-          : trashFolderId
-            ? t("menu.selectAllTrashDir", { count: totalSelectableCount })
-            : t("menu.selectAllTrashRoot", { count: totalSelectableCount }),
+          : partialSelection
+            ? selectLoadedLabel
+            : trashFolderId
+              ? t("menu.selectAllTrashDir", { count: totalSelectableCount })
+              : t("menu.selectAllTrashRoot", { count: totalSelectableCount }),
         icon: <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />,
         shortcut: "Ctrl+A",
         onSelect: () => toggleSelectAllCurrent(),
@@ -2559,8 +2652,8 @@ export default function App() {
     Boolean(listing && (listing.folders.length > 0 || listing.files.length > 0));
   const isListTableScroll = isTrashListView || isMainListView;
 
-  const partialSelection = !trashMode && totalDisplayedFiles < totalKnownFiles;
-  const selectLoadedLabel = t("batch.selectLoaded", { count: totalSelectableCount });
+  const partialSelection = !library.continuous ? pages > 1 : totalSelectableCount < totalItems;
+  const selectLoadedLabel = t(library.continuous ? "batch.selectLoaded" : "pages.select", { count: totalSelectableCount });
 
   const loadMoreSentinel = hasMoreFiles ? (
     <div
@@ -2677,8 +2770,8 @@ export default function App() {
                   onSelect: () => {
                     setTrashMode(true);
                     setTrashFolderId(null);
-                    setSortField("deleted_at");
-                    setSortDir("desc");
+                    setTrashField("deleted_at");
+                    setTrashDir("desc");
                     setKindFilter(null);
                     setSearch("");
                     setSearchExpanded(false);
@@ -2724,8 +2817,8 @@ export default function App() {
             onClick={() => {
               setTrashMode(true);
               setTrashFolderId(null);
-              setSortField("deleted_at");
-              setSortDir("desc");
+              setTrashField("deleted_at");
+              setTrashDir("desc");
               setKindFilter(null);
               setSearch("");
               setSearchExpanded(false);
@@ -2752,6 +2845,12 @@ export default function App() {
                 {stats.trash_items_count}
               </span>
             )}
+          </button>
+          <button type="button"
+            onClick={() => { setMobileNavOpen(false); setFileTools({ type: "tools" }); }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent transition cursor-pointer">
+            <FolderSearch className="w-4 h-4" />
+            {t("tools.title")}
           </button>
         </div>
 
@@ -3228,29 +3327,7 @@ export default function App() {
                     </button>
                   )}
                   <div className="flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-xl p-0.5">
-                    <select
-                      value={sortField}
-                      onChange={(e) => {
-                        const next = e.target.value as SortField;
-                        setSortField(next);
-                        setSortDir(next === "name" || next === "kind" ? "asc" : "desc");
-                      }}
-                      className="bg-transparent text-xs text-zinc-200 max-w-[74px] @min-[420px]:max-w-none pl-1.5 pr-1 @min-[700px]:pl-2.5 @min-[700px]:pr-1.5 py-1 rounded-lg hover:bg-zinc-800/60 outline-none cursor-pointer transition-[padding,background-color] duration-200 ease-out"
-                      title={t("toolbar.sortBy")}
-                    >
-                      <option value="deleted_at" className="bg-zinc-900">
-                        {t("toolbar.sortDeletedAt")}
-                      </option>
-                      <option value="name" className="bg-zinc-900">
-                        {t("toolbar.sortName")}
-                      </option>
-                      <option value="size" className="bg-zinc-900">
-                        {t("toolbar.sortSize")}
-                      </option>
-                      <option value="kind" className="bg-zinc-900">
-                        {t("toolbar.sortKind")}
-                      </option>
-                    </select>
+                    <SortSelector {...sortControl} />
                     <span className="w-px h-4 bg-zinc-800 shrink-0" />
                     <button
                       type="button"
@@ -3534,34 +3611,7 @@ export default function App() {
 
                   {/* Sort Selector */}
                   <div className="flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-xl p-0.5">
-                    <select
-                      value={effectiveSortField}
-                      onChange={(e) => {
-                        const next = e.target.value as SortField;
-                        setSortField(next);
-                        setSortDir(next === "name" || next === "kind" ? "asc" : "desc");
-                      }}
-                      className="bg-transparent text-xs text-zinc-200 max-w-[74px] @min-[420px]:max-w-none pl-1.5 pr-1 @min-[700px]:pl-2.5 @min-[700px]:pr-1.5 py-1 rounded-lg hover:bg-zinc-800/60 outline-none cursor-pointer transition-[padding,background-color] duration-200 ease-out"
-                      title={t("toolbar.sortBasis")}
-                    >
-                      <option value="updated_at" className="bg-zinc-900">
-                        {t("toolbar.sortUpdatedAt")}
-                      </option>
-                      <option value="created_at" className="bg-zinc-900">
-                        {t("toolbar.sortCreatedAt")}
-                      </option>
-                      <option value="name" className="bg-zinc-900">
-                        {t("toolbar.sortName")}
-                      </option>
-                      <option value="size" className="bg-zinc-900">
-                        {t("toolbar.sortSize")}
-                      </option>
-                      {kindFilter === null && (
-                        <option value="kind" className="bg-zinc-900">
-                          {t("toolbar.sortKind")}
-                        </option>
-                      )}
-                    </select>
+                    <SortSelector {...sortControl} />
                     <span className="w-px h-4 bg-zinc-800 shrink-0" />
                     <button
                       type="button"
@@ -3882,6 +3932,7 @@ export default function App() {
 
         {/* File & Folder Workspace */}
         <div
+          ref={workspaceRef}
           className={`flex-1 min-h-0 p-3 sm:p-5 ${
             isListTableScroll ? "flex flex-col overflow-hidden" : "overflow-y-auto"
           }`}
@@ -3993,8 +4044,8 @@ export default function App() {
                           title={t("trash.openFolderTitle")}
                         >
                           <div className="relative">
-                            <FolderCover summary={trashFolderSummary} trashed />
-                            {!readOnly && (
+                            <FolderCover thumbnails={library.folderThumbnails} summary={trashFolderSummary} trashed />
+                            {isSelecting && !readOnly && (
                               <button
                                 type="button"
                                 role="checkbox"
@@ -4004,11 +4055,7 @@ export default function App() {
                                   e.stopPropagation();
                                   toggleSelectItem("folder", info.folder.id, e.shiftKey);
                                 }}
-                                className={`absolute top-1 left-1 z-10 w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer ${
-                                  isSel || isSelecting
-                                    ? "opacity-100"
-                                    : "opacity-0 group-hover:opacity-100"
-                                } hover:bg-black/30`}
+                                className="absolute top-1 left-1 z-10 w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer hover:bg-black/30"
                               >
                                 <span
                                   className={`w-[22px] h-[22px] rounded-md border-2 flex items-center justify-center shadow-md transition ${
@@ -4103,8 +4150,8 @@ export default function App() {
                           }`}
                         >
                           <div className="relative">
-                            <MediaCover file={file} readOnly />
-                            {!readOnly && (
+                            <MediaCover thumbnails={library.fileThumbnails} file={file} readOnly />
+                            {isSelecting && !readOnly && (
                               <button
                                 type="button"
                                 role="checkbox"
@@ -4114,11 +4161,7 @@ export default function App() {
                                   e.stopPropagation();
                                   toggleSelectItem("file", file.id, e.shiftKey);
                                 }}
-                                className={`absolute top-1 left-1 z-10 w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer ${
-                                  isSel || isSelecting
-                                    ? "opacity-100"
-                                    : "opacity-0 group-hover:opacity-100"
-                                } hover:bg-black/30`}
+                                className="absolute top-1 left-1 z-10 w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer hover:bg-black/30"
                               >
                                 <span
                                   className={`w-[22px] h-[22px] rounded-md border-2 flex items-center justify-center shadow-md transition ${
@@ -4184,16 +4227,16 @@ export default function App() {
                     <table className="w-full text-left text-xs border-separate border-spacing-0">
                       <thead className="sticky top-0 z-20 bg-zinc-900 text-zinc-400 select-none">
                         <tr>
-                          {!readOnly && (
+                          {isSelecting && !readOnly && (
                             <th
                               onClick={toggleSelectAllCurrent}
-                              className="py-2 pl-3 pr-1 w-12 bg-zinc-900 border-b border-zinc-800 cursor-pointer"
+                              className="py-1 pl-0.5 pr-0.5 @min-[720px]:pl-3 @min-[720px]:w-12 bg-zinc-900 border-b border-zinc-800 cursor-pointer"
                             >
                               <button
                                 type="button"
                                 role="checkbox"
                                 aria-checked={isAllSelected}
-                                aria-label={t("list.selectAllTrash")}
+                                aria-label={partialSelection ? selectLoadedLabel : t("list.selectAllTrash")}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   toggleSelectAllCurrent();
@@ -4212,61 +4255,7 @@ export default function App() {
                               </button>
                             </th>
                           )}
-                          <th
-                            onClick={() => handleSortHeaderClick("name")}
-                            className="py-2.5 px-4 font-medium w-full min-w-[140px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap cursor-pointer hover:text-zinc-100 transition"
-                          >
-                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                              {t("list.colName")}
-                              <ArrowUpDown
-                                className={`w-3 h-3 shrink-0 ${
-                                  sortField === "name" ? "text-emerald-400" : "text-zinc-600"
-                                }`}
-                              />
-                            </span>
-                          </th>
-                          <th
-                            onClick={() => handleSortHeaderClick("kind")}
-                            className="hidden sm:table-cell py-2.5 px-4 font-medium min-w-[96px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap cursor-pointer hover:text-zinc-100 transition"
-                          >
-                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                              {t("list.colType")}
-                              <ArrowUpDown
-                                className={`w-3 h-3 shrink-0 ${
-                                  sortField === "kind" ? "text-emerald-400" : "text-zinc-600"
-                                }`}
-                              />
-                            </span>
-                          </th>
-                          <th
-                            onClick={() => handleSortHeaderClick("size")}
-                            className="py-2.5 px-2.5 sm:px-4 font-medium min-w-[76px] sm:min-w-[104px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap cursor-pointer hover:text-zinc-100 transition"
-                          >
-                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                              {t("list.colSize")}
-                              <ArrowUpDown
-                                className={`w-3 h-3 shrink-0 ${
-                                  sortField === "size" ? "text-emerald-400" : "text-zinc-600"
-                                }`}
-                              />
-                            </span>
-                          </th>
-                          <th
-                            onClick={() => handleSortHeaderClick("deleted_at")}
-                            className="hidden md:table-cell py-2.5 px-4 font-medium min-w-[164px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap cursor-pointer hover:text-zinc-100 transition"
-                          >
-                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                              {t("list.colDeletedAt")}
-                              <ArrowUpDown
-                                className={`w-3 h-3 shrink-0 ${
-                                  sortField === "deleted_at" ? "text-emerald-400" : "text-zinc-600"
-                                }`}
-                              />
-                            </span>
-                          </th>
-                          <th className="py-2.5 px-2.5 sm:px-4 font-medium text-right sm:min-w-[196px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap">
-                            {t("list.colActions")}
-                          </th>
+                          <ListingHeaders {...sortControl} />
                         </tr>
                       </thead>
                       <tbody>
@@ -4290,9 +4279,9 @@ export default function App() {
                                 isSel ? "bg-emerald-500/10" : "hover:bg-zinc-800/40"
                               }`}
                             >
-                              {!readOnly && (
+                              {isSelecting && !readOnly && (
                                 <td
-                                  className="py-1.5 pl-3 pr-1 border-b border-zinc-800/60 cursor-pointer"
+                                  className="py-1.5 pl-0.5 @min-[720px]:pl-3 pr-0.5 border-b border-zinc-800/60 cursor-pointer"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     toggleSelectItem("folder", info.folder.id, e.shiftKey);
@@ -4321,32 +4310,34 @@ export default function App() {
                                   </button>
                                 </td>
                               )}
-                              <td className="py-3 px-4 max-w-0 w-full border-b border-zinc-800/60">
+                              <td className="py-3 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
                                 <div className="flex items-center gap-2.5 min-w-0 text-zinc-100 font-medium">
                                   <Folder className="w-4 h-4 text-amber-400 shrink-0" />
                                   <span className="truncate" title={info.folder.name}>
                                     {info.folder.name}
                                   </span>
-                                  <span className="text-[11px] text-zinc-500 font-normal shrink-0 whitespace-nowrap">
+                                  <span className="hidden @min-[480px]:inline text-[11px] text-zinc-500 font-normal shrink-0 whitespace-nowrap">
                                     {t("trash.folderNestedParen", { count: info.nested_files })}
                                   </span>
                                 </div>
                               </td>
-                              <td className="hidden sm:table-cell py-3 px-4 text-zinc-500 whitespace-nowrap border-b border-zinc-800/60">
-                                {t("common.folder")}
-                              </td>
-                              <td className="py-3 px-2.5 sm:px-4 font-mono text-zinc-400 whitespace-nowrap border-b border-zinc-800/60">
-                                {formatBytes(info.nested_bytes)}
-                              </td>
-                              <td className="hidden md:table-cell py-3 px-4 text-zinc-500 whitespace-nowrap border-b border-zinc-800/60">
-                                {info.folder.deleted_at ? formatDate(info.folder.deleted_at) : "—"}
-                              </td>
+                              <ListingDetails
+                                column={effectiveSortField} showKind={sortControl.showKind}
+                                kind={t("common.folder")} size={info.nested_bytes}
+                                date={info.folder.deleted_at}
+                              />
                               <td
-                                className="py-3 px-4 text-right whitespace-nowrap border-b border-zinc-800/60"
+                                className="py-3 px-1.5 @min-[720px]:px-4 text-right whitespace-nowrap border-b border-zinc-800/60"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 {!readOnly && (
-                                  <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap">
+                                  <>
+                                    <button type="button" className="@min-[720px]:hidden p-1.5 rounded-lg hover:bg-zinc-800 cursor-pointer"
+                                      aria-label={t("common.moreActionsTarget", { name: info.folder.name })}
+                                      onClick={(e) => openMenuAtButton(e, (ev) => openTrashFolderContextMenu(ev, info))}>
+                                      <MoreVertical className="w-4 h-4" />
+                                    </button>
+                                    <div className="hidden @min-[720px]:inline-flex items-center justify-end gap-1.5 flex-nowrap">
                                     <button
                                       type="button"
                                       onClick={() => handleRestoreFolder(info)}
@@ -4363,7 +4354,8 @@ export default function App() {
                                       <Trash2 className="w-3 h-3 shrink-0" />
                                       {t("common.deletePermanently")}
                                     </button>
-                                  </div>
+                                    </div>
+                                  </>
                                 )}
                               </td>
                             </tr>
@@ -4389,9 +4381,9 @@ export default function App() {
                                 isSel ? "bg-emerald-500/10" : "hover:bg-zinc-800/40"
                               }`}
                             >
-                              {!readOnly && (
+                              {isSelecting && !readOnly && (
                                 <td
-                                  className="py-1.5 pl-3 pr-1 border-b border-zinc-800/60 cursor-pointer"
+                                  className="py-1.5 pl-0.5 @min-[720px]:pl-3 pr-0.5 border-b border-zinc-800/60 cursor-pointer"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     toggleSelectItem("file", file.id, e.shiftKey);
@@ -4420,29 +4412,31 @@ export default function App() {
                                   </button>
                                 </td>
                               )}
-                              <td className="py-2.5 px-4 max-w-0 w-full border-b border-zinc-800/60">
-                                <div className="flex items-center gap-3 min-w-0 text-zinc-100">
-                                  <MediaCover file={file} readOnly compact />
+                              <td className="py-2.5 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
+                                <div className="flex items-center gap-1.5 @min-[480px]:gap-3 min-w-0 text-zinc-100">
+                                  <MediaCover thumbnails={library.fileThumbnails} file={file} readOnly compact />
                                   <span className="truncate" title={file.name}>
                                     {file.name}
                                   </span>
                                 </div>
                               </td>
-                              <td className="hidden sm:table-cell py-3 px-4 text-zinc-400 whitespace-nowrap border-b border-zinc-800/60">
-                                {kindLabel(file.kind)}
-                              </td>
-                              <td className="py-3 px-2.5 sm:px-4 font-mono text-zinc-400 whitespace-nowrap border-b border-zinc-800/60">
-                                {formatBytes(file.size)}
-                              </td>
-                              <td className="hidden md:table-cell py-3 px-4 text-zinc-500 whitespace-nowrap border-b border-zinc-800/60">
-                                {file.deleted_at ? formatDate(file.deleted_at) : "—"}
-                              </td>
+                              <ListingDetails
+                                column={effectiveSortField} showKind={sortControl.showKind}
+                                kind={kindLabel(file.kind)} size={file.size}
+                                date={file.deleted_at}
+                              />
                               <td
-                                className="py-3 px-4 text-right whitespace-nowrap border-b border-zinc-800/60"
+                                className="py-3 px-1.5 @min-[720px]:px-4 text-right whitespace-nowrap border-b border-zinc-800/60"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 {!readOnly && (
-                                  <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap">
+                                  <>
+                                    <button type="button" className="@min-[720px]:hidden p-1.5 rounded-lg hover:bg-zinc-800 cursor-pointer"
+                                      aria-label={t("common.moreActionsTarget", { name: file.name })}
+                                      onClick={(e) => openMenuAtButton(e, (ev) => openTrashFileContextMenu(ev, file))}>
+                                      <MoreVertical className="w-4 h-4" />
+                                    </button>
+                                    <div className="hidden @min-[720px]:inline-flex items-center justify-end gap-1.5 flex-nowrap">
                                     <button
                                       type="button"
                                       onClick={() => handleRestoreFile(file)}
@@ -4459,7 +4453,8 @@ export default function App() {
                                       <Trash2 className="w-3 h-3 shrink-0" />
                                       {t("common.deletePermanently")}
                                     </button>
-                                  </div>
+                                    </div>
+                                  </>
                                 )}
                               </td>
                             </tr>
@@ -4468,7 +4463,6 @@ export default function App() {
                       </tbody>
                     </table>
                     {loadMoreSentinel}
-                    {isSelecting && <div className="h-20 shrink-0" aria-hidden="true" />}
                   </div>
                 )}
               </div>
@@ -4581,8 +4575,8 @@ export default function App() {
                     }`}
                   >
                     <div className="relative">
-                      <FolderCover summary={summary} />
-                      {!readOnly && (
+                      <FolderCover thumbnails={library.folderThumbnails} summary={summary} />
+                      {isSelecting && !readOnly && (
                         <button
                           type="button"
                           role="checkbox"
@@ -4592,11 +4586,7 @@ export default function App() {
                             e.stopPropagation();
                             toggleSelectItem("folder", folder.id, e.shiftKey);
                           }}
-                          className={`absolute top-1 left-1 z-10 w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer hover:bg-black/30 ${
-                            isSel || isSelecting
-                              ? "opacity-100"
-                              : "opacity-0 group-hover:opacity-100"
-                          }`}
+                          className="absolute top-1 left-1 z-10 w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer hover:bg-black/30"
                         >
                           <span
                             className={`w-[22px] h-[22px] rounded-md border-2 flex items-center justify-center shadow-md transition ${
@@ -4649,6 +4639,14 @@ export default function App() {
                               ) : (
                                 <Pin className="w-3.5 h-3.5" />
                               )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveFolder(folder)}
+                              title={t("list.moveToFolder")}
+                              className="p-1 rounded-md hover:bg-zinc-700 text-zinc-300 hover:text-emerald-300 cursor-pointer"
+                            >
+                              <FolderInput className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
@@ -4733,11 +4731,12 @@ export default function App() {
                   >
                     <div className="relative">
                       <MediaCover
+                        thumbnails={library.fileThumbnails}
                         file={file}
                         readOnly={readOnly}
                         onThumbnailPersisted={handleThumbnailPersisted}
                       />
-                      {(!readOnly || isDesktop) && (
+                      {isSelecting && (!readOnly || isDesktop) && (
                         <button
                           type="button"
                           role="checkbox"
@@ -4747,11 +4746,7 @@ export default function App() {
                             e.stopPropagation();
                             toggleSelectItem("file", file.id, e.shiftKey);
                           }}
-                          className={`absolute top-1 left-1 z-10 w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer hover:bg-black/30 ${
-                            isSel || isSelecting
-                              ? "opacity-100"
-                              : "opacity-0 group-hover:opacity-100"
-                          }`}
+                          className="absolute top-1 left-1 z-10 w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer hover:bg-black/30"
                         >
                           <span
                             className={`w-[22px] h-[22px] rounded-md border-2 flex items-center justify-center shadow-md transition ${
@@ -4790,7 +4785,7 @@ export default function App() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setMovingFiles([file])}
+                              onClick={() => moveFile(file)}
                               className="p-1 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-zinc-100 cursor-pointer"
                               title={t("list.moveToFolder")}
                             >
@@ -4855,10 +4850,10 @@ export default function App() {
                 <table className="w-full text-left text-xs border-separate border-spacing-0">
                   <thead className="sticky top-0 z-20 bg-zinc-900 text-zinc-400 select-none">
                     <tr>
-                      {(!readOnly || isDesktop) && (
+                      {isSelecting && (!readOnly || isDesktop) && (
                         <th
                           onClick={toggleSelectAllCurrent}
-                          className="py-2 pl-3 pr-1 w-12 bg-zinc-900 border-b border-zinc-800 cursor-pointer"
+                          className="py-1 pl-0.5 pr-0.5 @min-[720px]:pl-3 @min-[720px]:w-12 bg-zinc-900 border-b border-zinc-800 cursor-pointer"
                         >
                           <button
                             type="button"
@@ -4883,70 +4878,7 @@ export default function App() {
                           </button>
                         </th>
                       )}
-                      <th
-                        onClick={() => handleSortHeaderClick("name")}
-                        className="py-2.5 px-4 font-medium w-full min-w-[140px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap cursor-pointer hover:text-zinc-100 transition"
-                      >
-                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                          {t("list.colName")}
-                          <ArrowUpDown
-                            className={`w-3 h-3 shrink-0 ${
-                              effectiveSortField === "name" ? "text-emerald-400" : "text-zinc-600"
-                            }`}
-                          />
-                        </span>
-                      </th>
-                      <th
-                        onClick={() => handleSortHeaderClick("kind")}
-                        className="hidden sm:table-cell py-2.5 px-4 font-medium min-w-[96px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap cursor-pointer hover:text-zinc-100 transition"
-                      >
-                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                          {t("list.colType")}
-                          <ArrowUpDown
-                            className={`w-3 h-3 shrink-0 ${
-                              effectiveSortField === "kind" ? "text-emerald-400" : "text-zinc-600"
-                            }`}
-                          />
-                        </span>
-                      </th>
-                      <th
-                        onClick={() => handleSortHeaderClick("size")}
-                        className="py-2.5 px-2.5 sm:px-4 font-medium min-w-[76px] sm:min-w-[104px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap cursor-pointer hover:text-zinc-100 transition"
-                      >
-                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                          {t("list.colSize")}
-                          <ArrowUpDown
-                            className={`w-3 h-3 shrink-0 ${
-                              effectiveSortField === "size" ? "text-emerald-400" : "text-zinc-600"
-                            }`}
-                          />
-                        </span>
-                      </th>
-                      <th
-                        onClick={() =>
-                          handleSortHeaderClick(
-                            effectiveSortField === "created_at" ? "created_at" : "updated_at"
-                          )
-                        }
-                        className="hidden md:table-cell py-2.5 px-4 font-medium min-w-[164px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap cursor-pointer hover:text-zinc-100 transition"
-                      >
-                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                          {effectiveSortField === "created_at"
-                            ? t("list.colCreatedAt")
-                            : t("list.colUpdatedAt")}
-                          <ArrowUpDown
-                            className={`w-3 h-3 shrink-0 ${
-                              effectiveSortField === "updated_at" ||
-                              effectiveSortField === "created_at"
-                                ? "text-emerald-400"
-                                : "text-zinc-600"
-                            }`}
-                          />
-                        </span>
-                      </th>
-                      <th className="py-2.5 px-2.5 sm:px-4 font-medium text-right sm:min-w-[144px] bg-zinc-900 border-b border-zinc-800 whitespace-nowrap">
-                        {t("list.colActions")}
-                      </th>
+                      <ListingHeaders {...sortControl} />
                     </tr>
                   </thead>
                   <tbody>
@@ -4984,9 +4916,9 @@ export default function App() {
                             isSel ? "bg-emerald-500/10" : "hover:bg-zinc-800/40"
                           }`}
                         >
-                          {(!readOnly || isDesktop) && (
+                          {isSelecting && (!readOnly || isDesktop) && (
                             <td
-                              className={`py-1.5 pl-3 pr-1 border-b border-zinc-800/60 ${
+                              className={`py-1.5 pl-0.5 @min-[720px]:pl-3 pr-0.5 border-b border-zinc-800/60 ${
                                 !readOnly ? "cursor-pointer" : ""
                               }`}
                               onClick={(e) => {
@@ -5019,7 +4951,7 @@ export default function App() {
                               )}
                             </td>
                           )}
-                          <td className="py-3 px-4 max-w-0 w-full border-b border-zinc-800/60">
+                          <td className="py-3 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
                             <div className="flex items-center gap-2.5 min-w-0 text-zinc-100 font-medium">
                               {hasItems ? (
                                 <FolderOpen className="w-4 h-4 text-amber-400 fill-amber-400/20 shrink-0" />
@@ -5036,7 +4968,7 @@ export default function App() {
                                 />
                               )}
                               <span
-                                className={`text-[11px] font-normal shrink-0 whitespace-nowrap ${
+                                className={`hidden @min-[480px]:inline text-[11px] font-normal shrink-0 whitespace-nowrap ${
                                   hasItems ? "text-amber-400/80" : "text-zinc-500"
                                 }`}
                               >
@@ -5044,21 +4976,13 @@ export default function App() {
                               </span>
                             </div>
                           </td>
-                          <td className="hidden sm:table-cell py-3 px-4 text-zinc-500 whitespace-nowrap border-b border-zinc-800/60">
-                            {hasItems ? t("common.folder") : t("common.emptyFolder")}
-                          </td>
-                          <td className="py-3 px-2.5 sm:px-4 font-mono text-zinc-400 whitespace-nowrap border-b border-zinc-800/60">
-                            {totalBytes > 0 ? formatBytes(totalBytes) : "—"}
-                          </td>
-                          <td className="hidden md:table-cell py-3 px-4 text-zinc-500 whitespace-nowrap border-b border-zinc-800/60">
-                            {formatDate(
-                              effectiveSortField === "created_at"
-                                ? folder.created_at
-                                : folder.updated_at
-                            )}
-                          </td>
+                          <ListingDetails
+                            column={effectiveSortField} showKind={sortControl.showKind}
+                            kind={hasItems ? t("common.folder") : t("common.emptyFolder")} size={totalBytes || null}
+                            date={effectiveSortField === "created_at" ? folder.created_at : folder.updated_at}
+                          />
                           <td
-                            className="py-3 px-2.5 sm:px-4 text-right whitespace-nowrap border-b border-zinc-800/60"
+                            className="py-3 px-1.5 @min-[720px]:px-4 text-right whitespace-nowrap border-b border-zinc-800/60"
                             onClick={(e) => e.stopPropagation()}
                           >
                             {!readOnly && (
@@ -5069,11 +4993,11 @@ export default function App() {
                                   onClick={(e) =>
                                     openMenuAtButton(e, (ev) => openFolderContextMenu(ev, folder))
                                   }
-                                  className="sm:hidden p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                                  className="@min-[720px]:hidden p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
                                 >
                                   <MoreVertical className="w-4 h-4" />
                                 </button>
-                                <div className="hidden sm:inline-flex items-center gap-1">
+                                <div className="hidden @min-[720px]:inline-flex items-center gap-1">
                                   <button
                                     type="button"
                                     onClick={() => void handleTogglePinFolder(folder)}
@@ -5089,6 +5013,14 @@ export default function App() {
                                     ) : (
                                       <Pin className="w-3.5 h-3.5" />
                                     )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => moveFolder(folder)}
+                                    title={t("list.moveToFolder")}
+                                    className="p-1 rounded-md hover:bg-zinc-700 text-zinc-300 hover:text-emerald-300 cursor-pointer"
+                                  >
+                                    <FolderInput className="w-3.5 h-3.5" />
                                   </button>
                                   <button
                                     type="button"
@@ -5143,9 +5075,9 @@ export default function App() {
                             isSel ? "bg-emerald-500/10" : "hover:bg-zinc-800/40"
                           }`}
                         >
-                          {(!readOnly || isDesktop) && (
+                          {isSelecting && (!readOnly || isDesktop) && (
                             <td
-                              className="py-1.5 pl-3 pr-1 border-b border-zinc-800/60 cursor-pointer"
+                              className="py-1.5 pl-0.5 @min-[720px]:pl-3 pr-0.5 border-b border-zinc-800/60 cursor-pointer"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 toggleSelectItem("file", file.id, e.shiftKey);
@@ -5174,38 +5106,32 @@ export default function App() {
                               </button>
                             </td>
                           )}
-                          <td className="py-2.5 px-4 max-w-0 w-full border-b border-zinc-800/60">
-                            <div className="flex items-center gap-3 min-w-0 text-zinc-100">
-                              <MediaCover file={file} readOnly={readOnly} compact />
+                          <td className="py-2.5 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
+                            <div className="flex items-center gap-1.5 @min-[480px]:gap-3 min-w-0 text-zinc-100">
+                              <MediaCover thumbnails={library.fileThumbnails} file={file} readOnly={readOnly} compact />
                               <span className="truncate" title={file.name}>
                                 {file.name}
                               </span>
                             </div>
                           </td>
-                          <td className="hidden sm:table-cell py-3 px-4 text-zinc-400 whitespace-nowrap border-b border-zinc-800/60">
-                            {kindLabel(file.kind)}
-                          </td>
-                          <td className="py-3 px-2.5 sm:px-4 font-mono text-zinc-400 whitespace-nowrap border-b border-zinc-800/60">
-                            {formatBytes(file.size)}
-                          </td>
-                          <td className="hidden md:table-cell py-3 px-4 text-zinc-500 whitespace-nowrap border-b border-zinc-800/60">
-                            {formatDate(
-                              effectiveSortField === "created_at" ? file.created_at : file.updated_at
-                            )}
-                          </td>
+                          <ListingDetails
+                            column={effectiveSortField} showKind={sortControl.showKind}
+                            kind={kindLabel(file.kind)} size={file.size}
+                            date={effectiveSortField === "created_at" ? file.created_at : file.updated_at}
+                          />
                           <td
-                            className="py-3 px-2.5 sm:px-4 text-right whitespace-nowrap border-b border-zinc-800/60"
+                            className="py-3 px-1.5 @min-[720px]:px-4 text-right whitespace-nowrap border-b border-zinc-800/60"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
                               type="button"
                               aria-label={t("common.moreActionsTarget", { name: file.name })}
                               onClick={(e) => openMenuAtButton(e, (ev) => openFileContextMenu(ev, file))}
-                              className="sm:hidden p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                              className="@min-[720px]:hidden p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
                             >
                               <MoreVertical className="w-4 h-4" />
                             </button>
-                            <div className="hidden sm:inline-flex items-center gap-1">
+                            <div className="hidden @min-[720px]:inline-flex items-center gap-1">
                               {!readOnly && (
                                 <>
                                   <button
@@ -5218,7 +5144,7 @@ export default function App() {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => setMovingFiles([file])}
+                                    onClick={() => moveFile(file)}
                                     className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-zinc-100 cursor-pointer"
                                     title={t("common.move")}
                                   >
@@ -5264,21 +5190,20 @@ export default function App() {
                   </tbody>
                 </table>
                 {loadMoreSentinel}
-                {isSelecting && <div className="h-20 shrink-0" aria-hidden="true" />}
               </div>
             )
           )}
 
           {/* Progressive infinite-scroll sentinel for Grid views (1,000+ files) */}
           {!isListTableScroll && loadMoreSentinel}
-          {!isListTableScroll && isSelecting && (
-            <div className="h-20 shrink-0" aria-hidden="true" />
-          )}
         </div>
 
-        {/* Floating Bottom Multi-Select Capsule Dock (zero layout shift!) */}
+        <PageBar library={library} updateLibrary={updateLibrary} busy={listLoading}
+          page={page} pages={pages} total={totalItems} onPage={setPage} />
+
+        {/* Keep the selection actions clear of the pager, including wrapped rows on phones. */}
         {isSelecting && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-[max(1rem,env(safe-area-inset-bottom))] z-30 flex justify-center px-2.5 sm:px-4">
+          <div className="pointer-events-none shrink-0 z-30 flex justify-center px-2.5 sm:px-4 pb-[max(.5rem,env(safe-area-inset-bottom))]">
             <div
               role="toolbar"
               aria-label={t("batch.ariaBar")}
@@ -5333,7 +5258,7 @@ export default function App() {
                       )
                     ) : (
                       <>
-                        {!readOnly && selectedFileIds.size > 0 && (
+                        {!readOnly && selectedCount > 0 && (
                           <button
                             type="button"
                             disabled={batchBusy}
@@ -5342,6 +5267,13 @@ export default function App() {
                           >
                             <FolderInput className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             {t("list.moveToFolder")}
+                          </button>
+                        )}
+                        {!readOnly && (
+                          <button type="button" disabled={batchBusy} onClick={handleBatchRenameOpen}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700 text-zinc-100 font-medium whitespace-nowrap transition cursor-pointer disabled:opacity-50">
+                            <Pencil className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            {t("rename.batch")}
                           </button>
                         )}
                         {isDesktop && selectedCount > 0 && (
@@ -5402,7 +5334,9 @@ export default function App() {
                   <Upload className="w-7 h-7" />
                 </div>
                 <div className="text-base font-semibold">
-                  {t("drag.dropToImport", { folder: currentFolderDisplayName })}
+                  {kindFilter || search.trim()
+                    ? t("drag.pickFolder")
+                    : t("drag.dropToImport", { folder: currentFolderDisplayName })}
                 </div>
                 {typeof dragOverlay.itemCount === "number" && dragOverlay.itemCount > 0 && (
                   <div className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-xs font-medium text-emerald-200">
@@ -5484,6 +5418,7 @@ export default function App() {
 
       {settingsTab !== null && desktopStatus && (
         <SettingsModal
+          preferences={{ library, updateLibrary }}
           status={desktopStatus}
           themeMode={themeMode}
           initialTab={settingsTab}
@@ -5644,14 +5579,33 @@ export default function App() {
         </div>
       )}
 
+      {fileTools && (fileTools.type === "tools" || !readOnly) && (
+        <LazyBoundary initialComponent={LazyFileTools} loader={loadFileTools}
+          variant="modal" loadingText={t("tools.loading")} onClose={() => setFileTools(null)}>
+          {(FileToolsModal) => (
+            <FileToolsModal
+              request={fileTools}
+              allFolders={listing?.all_folders ?? []}
+              readOnly={readOnly}
+              library={library}
+              updateLibrary={updateLibrary}
+              onClose={() => setFileTools(null)}
+              onChanged={finishFileTools}
+            />
+          )}
+        </LazyBoundary>
+      )}
+
       {/* Move File(s) Dialog */}
-      {movingFiles && movingFiles.length > 0 && listing && (
+      {destination && listing && !readOnly && (
         <MoveFilesModal
-          files={movingFiles}
+          files={destination.type === "move" ? destination.files : []}
+          folders={destination.type === "move" ? destination.folders : undefined}
+          importing={destination.type !== "move"}
           allFolders={listing.all_folders}
           submitting={movingBusy}
           onSelectTarget={handleMoveFiles}
-          onClose={() => setMovingFiles(null)}
+          onClose={() => setDestination(null)}
         />
       )}
 
@@ -5762,7 +5716,9 @@ export default function App() {
         <div
           role="status"
           className={`fixed right-5 z-[60] px-3.5 py-2.5 rounded-xl text-xs font-medium shadow-2xl border transition-all flex items-center gap-2.5 max-w-[min(92vw,34rem)] ${
-            isSelecting ? "bottom-20" : "bottom-5"
+            isSelecting ? "bottom-32" : totalItems > 0 ? "bottom-14" : "bottom-5"
+          } ${
+            toast.action ? "" : "pointer-events-none"
           } ${
             toast.tone === "err"
               ? "bg-rose-950/90 border-rose-500/40 text-rose-200"

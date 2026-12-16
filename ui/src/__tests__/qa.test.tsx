@@ -19,6 +19,15 @@ import type {
 // Mock vaultApi before importing components
 const mockVaultApi = vi.hoisted(() => ({
   isDesktop: vi.fn(() => true),
+  getLibraryPreferences: vi.fn(),
+  setLibraryPreferences: vi.fn(),
+  previewRename: vi.fn(),
+  previewNameRepairs: vi.fn(),
+  batchRename: vi.fn(),
+  scanDuplicates: vi.fn(),
+  duplicateProgress: vi.fn(),
+  cancelDuplicateJob: vi.fn(),
+  trashDuplicates: vi.fn(),
   getDesktopStatus: vi.fn(),
   getLanAuthStatus: vi.fn(),
   clearLanSessionMemory: vi.fn(),
@@ -276,9 +285,26 @@ function renderWithDialog(ui: React.ReactElement) {
   return render(<DialogProvider>{ui}</DialogProvider>);
 }
 
+const standardPrefs = { fileThumbnails: true, folderThumbnails: true, continuous: false, pageSize: 100 };
+function useContinuousPages() {
+  mockVaultApi.getLibraryPreferences.mockResolvedValue({ ...standardPrefs, continuous: true });
+}
+
+async function enterSelection(user: ReturnType<typeof userEvent.setup>, label = "多选") {
+  await user.click(await screen.findByRole("button", { name: label }));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockVaultApi.isDesktop.mockReturnValue(true);
+  mockVaultApi.getLibraryPreferences.mockResolvedValue(standardPrefs);
+  mockVaultApi.setLibraryPreferences.mockResolvedValue(undefined);
+  mockVaultApi.previewRename.mockResolvedValue([]);
+  mockVaultApi.previewNameRepairs.mockResolvedValue([]);
+  mockVaultApi.batchRename.mockResolvedValue(1);
+  mockVaultApi.duplicateProgress.mockResolvedValue(null);
+  mockVaultApi.cancelDuplicateJob.mockResolvedValue(true);
+  mockVaultApi.trashDuplicates.mockResolvedValue(1);
   mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus());
   mockVaultApi.getLanStatus.mockResolvedValue(defaultLanStatus);
   mockVaultApi.list.mockResolvedValue(makeListing());
@@ -598,6 +624,9 @@ describe("2. Recycle Bin & Destructive Action Confirmation Safety", () => {
     const promptDlg = await screen.findByRole("dialog");
     const input = within(promptDlg).getByRole("textbox");
     expect(input).toHaveValue("notes.md");
+    await waitFor(() => expect(input).toHaveFocus());
+    expect((input as HTMLInputElement).selectionStart).toBe(0);
+    expect((input as HTMLInputElement).selectionEnd).toBe("notes".length);
 
     await user.click(within(promptDlg).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -1037,6 +1066,8 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
     await screen.findByTitle("notes.md");
 
     // Select both files via checkboxes
+    expect(screen.queryByRole("checkbox", { name: "选择 notes.md" })).toBeNull();
+    await enterSelection(user);
     await user.click(screen.getByRole("checkbox", { name: "选择 notes.md" }));
     await user.click(screen.getByRole("checkbox", { name: "选择 report.md" }));
 
@@ -1061,9 +1092,10 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
 
     // 2. Batch Move to folder
     await user.click(within(toolbar).getByRole("button", { name: /移动到目录/ }));
-    expect(await screen.findByText(/批量移动已选 2 个文件到/)).toBeInTheDocument();
-    const moveDlg = screen.getByText(/批量移动已选 2 个文件到/).closest(".rounded-2xl") as HTMLElement;
+    expect(await screen.findByText(/批量移动已选 2 项到/)).toBeInTheDocument();
+    const moveDlg = screen.getByText(/批量移动已选 2 项到/).closest(".rounded-2xl") as HTMLElement;
     await user.click(within(moveDlg).getByRole("button", { name: /WorkDocs/ }));
+    await user.click(within(moveDlg).getByRole("button", { name: "移动到这里" }));
     await waitFor(() => {
       expect(mockVaultApi.batchMoveFiles).toHaveBeenCalledWith(
         expect.arrayContaining(["file-1", "file-2"]),
@@ -1113,6 +1145,8 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
     expect(within(table).getByText("secret_diary.md")).toBeInTheDocument();
 
     // Select All in Recycle Bin table header
+    expect(within(table).queryByRole("checkbox")).toBeNull();
+    await enterSelection(user);
     await user.click(within(table).getByRole("checkbox", { name: "全选回收站" }));
     const toolbar = await screen.findByRole("toolbar", { name: "批量操作栏" });
     expect(within(toolbar).getByText(/已选 1 个目录、1 个文件/)).toBeInTheDocument();
@@ -1140,6 +1174,7 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
     });
 
     // Re-select and verify Batch Restore
+    await enterSelection(user);
     await user.click(within(table).getByRole("checkbox", { name: "全选回收站" }));
     const toolbar2 = await screen.findByRole("toolbar", { name: "批量操作栏" });
     await user.click(within(toolbar2).getByRole("button", { name: /批量还原/ }));
@@ -1164,11 +1199,11 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
     renderWithDialog(<App />);
     await screen.findByTitle("notes.md");
 
-    // Click top-bar '多选' button -> enters selection mode with floating bottom dock (out of flow -> 0 layout shift)
+    // The pager stays accessible when the batch bar wraps on small screens.
     await user.click(screen.getByRole("button", { name: /^多选$/ }));
     const tb = await screen.findByRole("toolbar", { name: "批量操作栏" });
-    expect(tb.parentElement?.className).toContain("absolute");
-    expect(tb.parentElement?.className).toContain("bottom-");
+    expect(tb.parentElement?.className).toContain("shrink-0");
+    expect(screen.getByRole("navigation", { name: "翻页" })).toBeInTheDocument();
     expect(within(tb).getByText(/多选模式/)).toBeInTheDocument();
     expect(within(tb).getByText(/点击任意卡片或整行即可勾选/)).toBeInTheDocument();
 
@@ -2296,7 +2331,7 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     mockVaultApi.listTrash.mockResolvedValue(makeTrashListing());
   });
 
-  it("imports mixed dropped files & folders into current subfolder on Desktop and blocks drop in category/trash views", async () => {
+  it("imports mixed dropped files & folders into current subfolder on Desktop and chooses a target in categories while blocking trash drops", async () => {
     const user = userEvent.setup();
     let dragCb: ((ev: { type: string; paths?: string[] }) => void) | null = null;
     mockVaultApi.isDesktop.mockReturnValue(true);
@@ -2363,7 +2398,7 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     expect(await screen.findByText(/已拖入加密导入 3 个文件、2 个目录/)).toBeInTheDocument();
     expect(document.querySelector("[data-drop-overlay]")).toBeNull();
 
-    // Switch to "视频" category -> drag enter shows blocked overlay, drop MUST NOT call importLocalPaths
+    // A category has no current directory. Delay the import until the target is confirmed.
     mockVaultApi.importLocalPaths.mockClear();
     const sidebar = document.querySelector("aside")!;
     await user.click(within(sidebar).getByRole("button", { name: /视频/ }));
@@ -2372,18 +2407,27 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     act(() => {
       dragCb!({ type: "enter", paths: ["C:\\temp\\clip.mp4"] });
     });
-    const blockedOverlay = await waitFor(() => {
+    const categoryOverlay = await waitFor(() => {
       const el = document.querySelector("[data-drop-overlay]") as HTMLElement | null;
       expect(el).toBeTruthy();
       return el!;
     });
-    expect(blockedOverlay.getAttribute("data-drop-allowed")).toBe("false");
-    expect(blockedOverlay.textContent).toContain("全部文件");
+    expect(categoryOverlay.getAttribute("data-drop-allowed")).toBe("true");
+    expect(categoryOverlay.textContent).toContain("松开后选择导入目录");
 
     act(() => {
       dragCb!({ type: "drop", paths: ["C:\\temp\\clip.mp4"] });
     });
     expect(mockVaultApi.importLocalPaths).not.toHaveBeenCalled();
+
+    const picker = within(await screen.findByRole("dialog", { name: "选择导入目录" }));
+    await user.click(picker.getByRole("button", { name: "/工作文档" }));
+    expect(mockVaultApi.importLocalPaths).not.toHaveBeenCalled();
+    await user.click(picker.getByRole("button", { name: "导入到这里" }));
+    await waitFor(() => expect(mockVaultApi.importLocalPaths).toHaveBeenCalledWith(
+      ["C:\\temp\\clip.mp4"], "dir-work", false
+    ));
+    mockVaultApi.importLocalPaths.mockClear();
 
     // Switch to Recycle Bin -> drop MUST NOT call importLocalPaths
     await user.click(within(sidebar).getByRole("button", { name: /回收站/ }));
@@ -2415,6 +2459,19 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
       },
     });
 
+    const repeated = await extractDroppedEntries({
+      items: [
+        makeDirEntry("Album", [[makeFileEntry("a.jpg")]]),
+        makeDirEntry("Album", [[makeFileEntry("b.jpg"), makeDirEntry("Empty", [])]]),
+        makeDirEntry("album (1)", []),
+        makeDirEntry("ALBUM", []),
+      ].map((entry) => ({ kind: "file", webkitGetAsEntry: () => entry })),
+      files: [],
+    } as unknown as DataTransfer);
+    expect(repeated.folderCount).toBe(4);
+    expect(repeated.files.map((f) => f.relativePath)).toEqual(["Album/a.jpg", "Album (2)/b.jpg"]);
+    expect(repeated.emptyDirs).toEqual(["Album (2)/Empty", "album (1)", "ALBUM (3)"]);
+
     const emptySub = makeDirEntry("EmptySub", []);
     const nestedDir = makeDirEntry("Sub", [[makeFileEntry("deep.md")]]);
     // Simulate Chrome's 100-item pagination across two batches + OS junk file Thumbs.db
@@ -2443,7 +2500,7 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     ]);
   });
 
-  it("uploads dropped files/folders in LAN WebUI All Files and blocks drops in read-only or category views", async () => {
+  it("uploads dropped files/folders in LAN WebUI All Files and prompts for a destination in category views", async () => {
     const user = userEvent.setup();
     mockVaultApi.isDesktop.mockReturnValue(false);
     mockVaultApi.getLanAuthStatus.mockResolvedValue({
@@ -2485,14 +2542,23 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     );
     expect(await screen.findByText(/已拖入流式加密上传 1 个文件/)).toBeInTheDocument();
 
-    // Category view in WebUI blocks HTML5 drop
+    // In category views, cancellation must discard the pending files.
     mockVaultApi.uploadWebFiles.mockClear();
     await user.click(screen.getByRole("button", { name: /图片/ }));
     await waitFor(() => expect(mockVaultApi.list).toHaveBeenCalledWith(null, "image", ""));
 
     fireEvent.drop(window, { dataTransfer: dt });
     expect(mockVaultApi.uploadWebFiles).not.toHaveBeenCalled();
-    expect(await screen.findByText(/请先切换到「全部文件」后再拖入导入/)).toBeInTheDocument();
+    const picker = await screen.findByRole("dialog", { name: "选择导入目录" });
+    await user.click(within(picker).getByRole("button", { name: "取消" }));
+    expect(mockVaultApi.uploadWebFiles).not.toHaveBeenCalled();
+    fireEvent.drop(window, { dataTransfer: dt });
+    const next = within(await screen.findByRole("dialog", { name: "选择导入目录" }));
+    expect(next.getByRole("treeitem", { name: "根目录 (/)" })).toHaveAttribute("aria-selected", "true");
+    await user.click(next.getByRole("button", { name: "导入到这里" }));
+    await waitFor(() => expect(mockVaultApi.uploadWebFiles).toHaveBeenCalledWith(
+      [{ file: droppedFile, relativePath: null }], null, expect.any(Function), []
+    ));
   });
 });
 
@@ -2902,6 +2968,7 @@ describe("18. Folder Export, Mixed Batch Export, Open-Folder Toast & In-Memory I
     await screen.findByTitle("WorkDocs");
 
     // Selecting ONLY a folder still enables 批量导出
+    await enterSelection(user);
     await user.click(screen.getByRole("checkbox", { name: "选择 WorkDocs" }));
     const toolbar = await screen.findByRole("toolbar", { name: "批量操作栏" });
     expect(within(toolbar).getByRole("button", { name: /批量导出/ })).toBeInTheDocument();
@@ -4807,14 +4874,16 @@ describe("24. Stage 1 Regressions: F1 Accurate Move Feedback & F2 Disambiguated 
     renderWithDialog(<App />);
     await screen.findByTitle("notes.md");
 
+    await enterSelection(user);
     await user.click(screen.getByRole("checkbox", { name: "选择 notes.md" }));
     await user.click(screen.getByRole("checkbox", { name: "选择 report.md" }));
     const toolbar = await screen.findByRole("toolbar", { name: "批量操作栏" });
     await user.click(within(toolbar).getByRole("button", { name: /移动到目录/ }));
-    const moveDlg = (await screen.findByText(/批量移动已选 2 个文件到/)).closest(
+    const moveDlg = (await screen.findByText(/批量移动已选 2 项到/)).closest(
       ".rounded-2xl"
     ) as HTMLElement;
     await user.click(within(moveDlg).getByRole("button", { name: /WorkDocs/ }));
+    await user.click(within(moveDlg).getByRole("button", { name: "移动到这里" }));
 
     await waitFor(() => {
       expect(mockVaultApi.batchMoveFiles).toHaveBeenCalledWith(
@@ -4823,46 +4892,50 @@ describe("24. Stage 1 Regressions: F1 Accurate Move Feedback & F2 Disambiguated 
       );
     });
     await waitFor(() => {
-      expect(screen.queryByText(/批量移动已选 2 个文件到/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/批量移动已选 2 项到/)).not.toBeInTheDocument();
     });
     expect(await screen.findByText("已移动 1 项，另 1 项未移动")).toBeInTheDocument();
-    expect(screen.queryByText("已移动 2 个文件")).not.toBeInTheDocument();
+    expect(screen.queryByText("已移动 2 项")).not.toBeInTheDocument();
 
     // 2) Zero moved (2 selected -> API returns 0) in English & Japanese
     act(() => {
       setGlobalLanguage("en", { persistStorage: false, syncDesktop: false });
     });
     mockVaultApi.batchMoveFiles.mockResolvedValueOnce(0);
+    await enterSelection(user, "Select");
     await user.click(screen.getByRole("checkbox", { name: "Select notes.md" }));
     await user.click(screen.getByRole("checkbox", { name: "Select report.md" }));
     const toolbarEn = await screen.findByRole("toolbar", { name: "Batch actions toolbar" });
     await user.click(within(toolbarEn).getByRole("button", { name: /Move to Folder/ }));
-    const moveDlgEn = (await screen.findByText(/Move 2 selected files to/)).closest(
+    const moveDlgEn = (await screen.findByText(/Move 2 items to/)).closest(
       ".rounded-2xl"
     ) as HTMLElement;
-    await user.click(within(moveDlgEn).getByRole("button", { name: /Root/ }));
+    await user.click(within(moveDlgEn).getByRole("button", { name: "Root (/)" }));
+    await user.click(within(moveDlgEn).getByRole("button", { name: "Move here" }));
     await waitFor(() => {
       expect(mockVaultApi.batchMoveFiles).toHaveBeenLastCalledWith(
         expect.arrayContaining(["file-1", "file-2"]),
         null
       );
     });
-    expect(await screen.findByText("No files were moved; list refreshed")).toBeInTheDocument();
-    expect(screen.queryByText("Moved 2 files")).not.toBeInTheDocument();
+    expect(await screen.findByText("No items needed moving. List refreshed.")).toBeInTheDocument();
+    expect(screen.queryByText("Moved 2 items")).not.toBeInTheDocument();
 
     // 3) Partial success in Japanese via WebUI adapter (isDesktop = false)
     act(() => {
       setGlobalLanguage("ja", { persistStorage: false, syncDesktop: false });
     });
     mockVaultApi.batchMoveFiles.mockResolvedValueOnce(1);
+    await enterSelection(user, "複数選択");
     await user.click(screen.getByRole("checkbox", { name: "notes.md を選択" }));
     await user.click(screen.getByRole("checkbox", { name: "report.md を選択" }));
     const toolbarJa = await screen.findByRole("toolbar", { name: "一括操作バー" });
     await user.click(within(toolbarJa).getByRole("button", { name: /フォルダへ移動/ }));
-    const moveDlgJa = (await screen.findByText(/選択した 2 件のファイルの移動先/)).closest(
+    const moveDlgJa = (await screen.findByText(/選択した 2 件の移動先/)).closest(
       ".rounded-2xl"
     ) as HTMLElement;
     await user.click(within(moveDlgJa).getByRole("button", { name: /WorkDocs/ }));
+    await user.click(within(moveDlgJa).getByRole("button", { name: "ここに移動" }));
     expect(
       await screen.findByText("1 件を移動しました（残り 1 件は移動されませんでした）")
     ).toBeInTheDocument();
@@ -4891,29 +4964,32 @@ describe("24. Stage 1 Regressions: F1 Accurate Move Feedback & F2 Disambiguated 
 
     // 1) Move request rejects -> shows move error toast and keeps dialog open for retry
     mockVaultApi.batchMoveFiles.mockRejectedValueOnce(new Error("目标目录不存在"));
+    await enterSelection(user);
     await user.click(screen.getByRole("checkbox", { name: "选择 notes.md" }));
     await user.click(screen.getByRole("checkbox", { name: "选择 report.md" }));
     const toolbar = await screen.findByRole("toolbar", { name: "批量操作栏" });
     await user.click(within(toolbar).getByRole("button", { name: /移动到目录/ }));
-    const moveDlg = (await screen.findByText(/批量移动已选 2 个文件到/)).closest(
+    const moveDlg = (await screen.findByText(/批量移动已选 2 项到/)).closest(
       ".rounded-2xl"
     ) as HTMLElement;
     await user.click(within(moveDlg).getByRole("button", { name: /WorkDocs/ }));
+    await user.click(within(moveDlg).getByRole("button", { name: "移动到这里" }));
 
     expect(await screen.findByText("目标目录不存在")).toBeInTheDocument();
-    expect(screen.getByText(/批量移动已选 2 个文件到/)).toBeInTheDocument();
-    expect(screen.queryByText("已移动 2 个文件")).not.toBeInTheDocument();
+    expect(screen.getByText(/批量移动已选 2 项到/)).toBeInTheDocument();
+    expect(screen.queryByText("已移动 2 项")).not.toBeInTheDocument();
 
     // 2) Move succeeds (2/2), BUT subsequent refreshListing() fails -> distinct notice, not overwritten by generic success
     mockVaultApi.batchMoveFiles.mockResolvedValueOnce(2);
     mockVaultApi.list.mockRejectedValueOnce(new Error("网络波动"));
     await user.click(within(moveDlg).getByRole("button", { name: /WorkDocs/ }));
+    await user.click(within(moveDlg).getByRole("button", { name: "移动到这里" }));
 
     await waitFor(() => {
-      expect(screen.queryByText(/批量移动已选 2 个文件到/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/批量移动已选 2 项到/)).not.toBeInTheDocument();
     });
     const statusToast = await screen.findByRole("status");
-    expect(statusToast.textContent).toContain("已移动 2 个文件");
+    expect(statusToast.textContent).toContain("已移动 2 项");
     expect(statusToast.textContent).toContain("刷新列表失败");
     expect(statusToast.textContent).toContain("网络波动");
   });
@@ -4931,6 +5007,7 @@ describe("24. Stage 1 Regressions: F1 Accurate Move Feedback & F2 Disambiguated 
     renderWithDialog(<App />);
     await screen.findByTitle("notes.md");
 
+    await enterSelection(user);
     await user.click(screen.getByRole("checkbox", { name: "选择 notes.md" }));
     const toolbar = await screen.findByRole("toolbar", { name: "批量操作栏" });
     await user.click(within(toolbar).getByRole("button", { name: /批量移入回收站/ }));
@@ -5004,6 +5081,9 @@ describe("24. Stage 1 Regressions: F1 Accurate Move Feedback & F2 Disambiguated 
     const dlg = await screen.findByRole("dialog", { name: /移动“notes\.md”到/ });
 
     // 1. Both 家庭/照片 and 工作/照片 expose distinct full paths in accessible names
+    expect(within(dlg).queryByRole("button", { name: /照片/ })).toBeNull();
+    await user.click(within(dlg).getByRole("button", { name: "展开 家庭" }));
+    await user.click(within(dlg).getByRole("button", { name: "展开 工作" }));
     const homePhotoBtn = within(dlg).getByRole("button", { name: /\/家庭\/照片/ });
     const workPhoto1Btn = within(dlg).getByRole("button", {
       name: /\/工作\/照片.*#bbbb22/,
@@ -5034,7 +5114,9 @@ describe("24. Stage 1 Regressions: F1 Accurate Move Feedback & F2 Disambiguated 
     fireEvent.contextMenu(screen.getByTitle("notes.md").closest("[data-flip-key]") as HTMLElement);
     await user.click(await screen.findByRole("button", { name: "移动到目录..." }));
     const dlg2 = await screen.findByRole("dialog", { name: /移动“notes\.md”到/ });
+    await user.click(within(dlg2).getByRole("button", { name: "展开 工作" }));
     await user.click(within(dlg2).getByRole("button", { name: /\/工作\/照片.*#cccc33/ }));
+    await user.click(within(dlg2).getByRole("button", { name: "移动到这里" }));
     await waitFor(() => {
       expect(mockVaultApi.moveFile).toHaveBeenLastCalledWith("file-1", "cccc3333-work-photo");
     });
@@ -5097,9 +5179,10 @@ describe("24. Stage 1 Regressions: F1 Accurate Move Feedback & F2 Disambiguated 
     fireEvent.contextMenu(screen.getByTitle("notes.md").closest("[data-flip-key]") as HTMLElement);
     await user.click(await screen.findByRole("button", { name: "移动到目录..." }));
     const dlg = await screen.findByRole("dialog", { name: /移动“notes\.md”到/ });
-    await user.click(within(dlg).getByRole("button", { name: /根目录/ }));
+    await user.click(within(dlg).getByRole("button", { name: "根目录 (/)" }));
+    await user.click(within(dlg).getByRole("button", { name: "移动到这里" }));
 
-    expect(await screen.findByText("未移动任何文件，已刷新列表")).toBeInTheDocument();
+    expect(await screen.findByText("没有项目需要移动，已刷新列表")).toBeInTheDocument();
     expect(screen.queryByText("文件已移动")).not.toBeInTheDocument();
   });
 });
@@ -5174,7 +5257,7 @@ describe("25. Stage 2: Edge Password CSS Guard, PERF-1 Lazy Retry Boundary & Q1 
       );
 
       const errCard = await screen.findByTestId("lazy-load-error");
-      expect(errCard).toHaveTextContent("预览组件加载失败");
+      expect(errCard).toHaveTextContent("组件加载失败");
       expect(errCard).toHaveTextContent("Failed to fetch dynamically imported module");
       expect(flakyLoader).toHaveBeenCalledTimes(1);
 
@@ -5345,6 +5428,7 @@ describe("26. Stage 3: PERF-2 Paged Listing, Sorting Module & Trash Fetch Optimi
   });
 
   it("PERF-2: paginates via keyset cursor, supports cross-page Shift/Ctrl+A selection, and recovers on revision_changed", async () => {
+    useContinuousPages();
     const user = userEvent.setup();
     const f1 = makePageFile("p1-1", "alpha.txt", "2026-02-04T10:00:00Z");
     const f2 = makePageFile("p1-2", "beta.txt", "2026-02-03T10:00:00Z");
@@ -5413,6 +5497,7 @@ describe("26. Stage 3: PERF-2 Paged Listing, Sorting Module & Trash Fetch Optimi
     );
 
     // Cross-page Shift range selection (page 1 first item -> page 2 last item selects all 4)
+    await enterSelection(user);
     await user.click(screen.getByRole("checkbox", { name: "选择 alpha.txt" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "选择 delta.txt" }), { shiftKey: true });
     const toolbar = await screen.findByRole("toolbar", { name: "批量操作栏" });
@@ -5447,6 +5532,7 @@ describe("26. Stage 3: PERF-2 Paged Listing, Sorting Module & Trash Fetch Optimi
   });
 
   it("RV-020: drops stale in-flight loadNextPage response when search changes before page 2 resolves", async () => {
+    useContinuousPages();
     const user = userEvent.setup();
     const f1 = makePageFile("rv-p1", "initial-doc.txt");
     const fStale = makePageFile("rv-stale", "stale-page2.txt");
@@ -5599,6 +5685,7 @@ describe("Paging across changes to the underlying list", () => {
   };
 
   function install(fn: (q: PagedListingQuery) => Promise<PagedListingResponse>) {
+    useContinuousPages();
     (mockVaultApi as Record<string, unknown>).listPaged = fn;
   }
 
@@ -5613,11 +5700,12 @@ describe("Paging across changes to the underlying list", () => {
       total_files: 1, has_more: false, next_cursor: null,
     } : firstPage);
     renderWithDialog(<App />);
-    await user.click(await screen.findByRole("checkbox", { name: "选择 one.md" }));
+    fireEvent.click(await screen.findByTitle("one.md"), { ctrlKey: true });
+    expect(screen.getByRole("checkbox", { name: "选择 one.md" })).toHaveAttribute("aria-checked", "true");
     await user.click(screen.getByRole("button", { name: "加载更多" }));
     await screen.findByTitle("two.md");
     expect(screen.queryByTitle("one.md")).toBeNull();
-    expect(screen.getByRole("checkbox", { name: "选择 two.md" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByRole("checkbox", { name: "选择 two.md" })).toBeNull();
     expect(screen.queryByRole("toolbar", { name: "批量操作栏" })).toBeNull();
   });
 
@@ -5706,6 +5794,43 @@ describe("Paginated preview navigation", () => {
     delete (mockVaultApi as Record<string, unknown>).listPaged;
   });
 
+  it("restores neighbours on a Web preview link when the first page contains only folders", async () => {
+    const user = userEvent.setup();
+    const images: FileEntry[] = [1, 2, 3].map((n) => ({
+      ...sampleActiveFile, folder_id: null, id: "image_" + n, kind: "image", mime_type: "image/png", name: n + ".png",
+    }));
+    const folders = Array.from({ length: 100 }, (_, i) => ({
+      ...sampleFolder, id: "root_" + i, name: "Folder " + i,
+    }));
+    const pages = vi.fn(async (q: PagedListingQuery) => ({
+      revision: 11, files: q.preview_kind ? images : [], total_files: 3,
+      has_more: !q.preview_kind, next_cursor: null, previous_cursor: null,
+      folders, all_folders: folders, stats: makeUnlockedStatus().stats!,
+    }));
+    (mockVaultApi as Record<string, unknown>).listPaged = pages;
+    mockVaultApi.isDesktop.mockReturnValue(false);
+    mockVaultApi.getLanAuthStatus.mockResolvedValue({
+      unlocked: true, authenticated: true, allow_lan_unlock: false, read_only: false,
+      idle_remaining_secs: 900, state: "unlocked",
+    });
+    mockVaultApi.getFileDetails.mockResolvedValue({ entry: images[1] });
+    mockVaultApi.getStreamUrl.mockImplementation(async (id: string) => "/sample/" + id);
+    window.history.replaceState(null, "", "/#/?p=image_2");
+    try {
+      renderWithDialog(<App />);
+      expect(await screen.findByAltText("2.png")).toBeInTheDocument();
+      const prev = await screen.findByTitle("上一个");
+      await waitFor(() => expect(prev).toBeEnabled());
+      expect(screen.getByTitle("下一个")).toBeEnabled();
+      await user.click(prev);
+      expect(await screen.findByAltText("1.png")).toBeInTheDocument();
+      expect(pages.mock.calls.filter(([q]) => !!q.preview_kind)).toHaveLength(1);
+      expect(document.querySelector('[data-flip-key="file-image_1"]')).toBeNull();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("advances from image 200 to 201 without appending to the grid", async () => {
     const user = userEvent.setup();
     const image = (n: number): FileEntry => ({
@@ -5730,4 +5855,257 @@ describe("Paginated preview navigation", () => {
     expect(await screen.findByAltText("201.png")).toBeInTheDocument();
     expect(document.querySelector('[data-flip-key="file-img201"]')).toBeNull();
   }, 10000);
+});
+
+describe("Library controls and organization tools", () => {
+  afterEach(() => {
+    delete (mockVaultApi as Record<string, unknown>).listPaged;
+  });
+
+  it("moves a single folder from its menu and excludes it and all descendants, even during search", async () => {
+    const user = userEvent.setup();
+    const sub = { ...sampleFolder, id: "sub", name: "Nested", parent_id: sampleFolder.id };
+    const target = { ...sampleFolder, id: "target", name: "Target" };
+    const leaf = { ...sub, id: "leaf", parent_id: target.id, name: "Destination" };
+    mockVaultApi.list.mockResolvedValue({ ...makeListing(), folders: [sampleFolder, target],
+      all_folders: [sampleFolder, sub, target, leaf] });
+    mockVaultApi.batchMoveFiles.mockResolvedValue(1);
+    renderWithDialog(<App />);
+    fireEvent.contextMenu((await screen.findByTitle("WorkDocs")).closest("[data-flip-key]")!);
+    await user.click(await screen.findByRole("button", { name: "移动到目录..." }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.queryByRole("treeitem", { name: "/WorkDocs" })).toBeNull();
+    const query = dialog.getByRole("searchbox");
+    await user.type(query, "Nested");
+    expect(dialog.queryByRole("treeitem")).toBeNull();
+    expect(dialog.getByRole("button", { name: "移动到这里" })).toBeDisabled();
+    await user.clear(query);
+    await user.click(dialog.getByRole("button", { name: "展开 Target" }));
+    await user.click(dialog.getByRole("button", { name: "/Target/Destination" }));
+    expect(mockVaultApi.batchMoveFiles).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole("button", { name: "移动到这里" }));
+    await waitFor(() => expect(mockVaultApi.batchMoveFiles).toHaveBeenCalledWith([], "leaf", [sampleFolder.id]));
+    expect(await screen.findByText("已移动 1 项")).toBeInTheDocument();
+  });
+
+  it("supports a folder-only move and snapshots folder and file selection in display order for rename", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await enterSelection(user);
+    await user.click(screen.getByTitle("WorkDocs"));
+    const bar = within(await screen.findByRole("toolbar", { name: "批量操作栏" }));
+    await user.click(bar.getByRole("button", { name: "移动到目录" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "取消" }));
+    await user.click(screen.getByTitle("WorkDocs"));
+    await user.click(screen.getByTitle("notes.md"));
+    await user.click(screen.getByTitle("WorkDocs"));
+    await user.click(bar.getByRole("button", { name: "批量重命名" }));
+    const modal = within(await screen.findByRole("dialog", { name: "批量重命名" }));
+    await user.click(modal.getByRole("button", { name: "名称加序号" }));
+    await user.type(modal.getByLabelText("统一名称（可留空）"), "Project");
+    expect(modal.getByText("Project-001")).toBeInTheDocument();
+    expect(modal.getByText("Project-002.md")).toBeInTheDocument();
+    const apply = modal.getByRole("button", { name: "应用改名" });
+    await waitFor(() => expect(apply).toBeEnabled());
+    await user.click(apply);
+    expect(mockVaultApi.batchRename).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "确认改名" }));
+    await waitFor(() => expect(mockVaultApi.batchRename).toHaveBeenCalledWith([
+      { id: sampleFolder.id, parent_id: null, kind: "folder", old_name: "WorkDocs", new_name: "Project-001" },
+      { id: sampleActiveFile.id, parent_id: null, kind: "file", old_name: "notes.md", new_name: "Project-002.md" },
+    ], false));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("persists separate thumbnail settings without changing the selected directory", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await user.click(screen.getByRole("button", { name: "文件工具" }));
+    const tools = within(await screen.findByRole("dialog", { name: "文件工具" }));
+    expect(mockVaultApi.scanDuplicates).not.toHaveBeenCalled();
+    await user.click(tools.getByRole("button", { name: "浏览设置" }));
+    await user.click(tools.getByLabelText("显示文件缩略图"));
+    await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenCalledWith({
+      ...standardPrefs, fileThumbnails: false,
+    }));
+    expect(tools.getByLabelText("显示文件夹缩略图")).toBeChecked();
+    await user.click(tools.getByLabelText("显示文件夹缩略图"));
+    await user.click(tools.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenLastCalledWith({
+      ...standardPrefs, fileThumbnails: false, folderThumbnails: false,
+    }));
+    expect(screen.getByTitle("notes.md")).toBeInTheDocument();
+  });
+
+  it("hides cached thumbnails and stops new thumbnail requests independently for folders and files", async () => {
+    const user = userEvent.setup();
+    clearSessionCoverCache();
+    setCachedCover("inside", "/sample/cached");
+    mockVaultApi.getLibraryPreferences.mockResolvedValue({
+      ...standardPrefs, fileThumbnails: false, folderThumbnails: false,
+    });
+    mockVaultApi.getThumbUrl.mockImplementation(async (id: string) => "/sample/thumb/" + id);
+    mockVaultApi.list.mockResolvedValue({
+      ...makeListing(),
+      files: [{ ...sampleActiveFile, id: "outside", name: "test.jpg", kind: "image", mime_type: "image/jpeg" }],
+      folder_summaries: {
+        [sampleFolder.id]: { file_count: 2, subfolder_count: 0, total_bytes: 1000, preview_files: [
+          { id: "inside", name: "a.jpg", kind: "image", thumb_blob_id: "a" },
+          { id: "other", name: "b.jpg", kind: "image", thumb_blob_id: "b" },
+        ] },
+      },
+    });
+    renderWithDialog(<App />);
+    await screen.findByTitle("test.jpg");
+    const getFile = () => document.querySelector("[data-media-cover] img");
+    const getFolder = () => document.querySelectorAll("[data-folder-cover] img");
+    const showCovers = () => act(() => {
+      document.querySelectorAll("[data-folder-cover],[data-media-cover]").forEach((el) =>
+        el.dispatchEvent(new Event("test-visible")));
+    });
+    showCovers();
+    expect(getFile()).toBeNull();
+    expect(getFolder()).toHaveLength(0);
+    expect(mockVaultApi.getThumbUrl).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "文件工具" }));
+    const tools = within(await screen.findByRole("dialog", { name: "文件工具" }));
+    await user.click(tools.getByRole("button", { name: "浏览设置" }));
+    await user.click(tools.getByLabelText("显示文件缩略图"));
+    showCovers();
+    await waitFor(() => expect(getFile()).toBeTruthy());
+    expect(getFolder()).toHaveLength(0);
+    expect(mockVaultApi.getThumbUrl).toHaveBeenCalledTimes(1);
+    await user.click(tools.getByLabelText("显示文件夹缩略图"));
+    showCovers();
+    await waitFor(() => expect(getFolder()).toHaveLength(2));
+    expect(mockVaultApi.getThumbUrl).toHaveBeenCalledTimes(2);
+    await user.click(tools.getByLabelText("显示文件缩略图"));
+    expect(getFile()).toBeNull();
+    expect(getFolder()).toHaveLength(2);
+    clearSessionCoverCache();
+  });
+
+  it("finishing a long import refreshes the active category without changing its original target", async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    type Drag = (event: { type: "drop"; paths: string[] }) => void;
+    let drop!: Drag;
+    mockVaultApi.onDesktopDragDrop.mockImplementation(async (cb: Drag) => {
+      drop = cb;
+      return () => {};
+    });
+    mockVaultApi.importLocalPaths.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ files_imported: 1, folders_created: 0, skipped: 0 });
+    }));
+    mockVaultApi.list.mockImplementation(async (_folder, kind) => ({
+      ...makeListing(), files: [{ ...sampleActiveFile, name: kind === "video" ? "only-video.mp4" : "root.md" }],
+    }));
+    renderWithDialog(<App />);
+    await screen.findByTitle("root.md");
+    act(() => drop({ type: "drop", paths: ["new.txt"] }));
+    await waitFor(() => expect(mockVaultApi.importLocalPaths).toHaveBeenCalledWith(["new.txt"], null, false));
+    await user.click(within(document.querySelector("aside")!).getByRole("button", { name: /视频/ }));
+    await screen.findByTitle("only-video.mp4");
+    await act(async () => finish());
+    await screen.findByText(/已拖入加密导入/);
+    expect(mockVaultApi.list).toHaveBeenLastCalledWith(null, "video", "");
+    expect(screen.queryByTitle("root.md")).toBeNull();
+  });
+
+  it("locally pages the recycle bin and clears the page selection on navigation", async () => {
+    const user = userEvent.setup();
+    const listing = makeTrashListing();
+    mockVaultApi.listTrash.mockResolvedValue({
+      ...listing, folders: [], files: Array.from({ length: 101 }, (_, i) => ({
+        ...listing.files[0], id: "deleted-" + i, name: "deleted-" + i + ".txt",
+      })),
+    });
+    const pages = vi.fn(async () => ({
+      revision: 30, files: [sampleActiveFile], total_files: 1, has_more: false,
+      folders: [], all_folders: [], stats: makeUnlockedStatus().stats!,
+    }));
+    (mockVaultApi as Record<string, unknown>).listPaged = pages;
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await user.click(screen.getByRole("button", { name: /^回收站/ }));
+    const next = await screen.findByRole("button", { name: "下一页" });
+    await enterSelection(user);
+    await user.click(screen.getByRole("button", { name: "全选本页 (100)" }));
+    expect(screen.getByRole("toolbar", { name: "批量操作栏" })).toHaveTextContent("100 个文件");
+    await user.click(next);
+    expect(screen.getByLabelText("跳转到指定页")).toHaveValue("2");
+    expect(screen.queryByRole("toolbar", { name: "批量操作栏" })).toBeNull();
+    expect(document.querySelectorAll('[data-flip-key]')).toHaveLength(1);
+    expect(mockVaultApi.listTrash).toHaveBeenCalledTimes(1);
+  });
+
+  it("jumps to an indexed page, resets selection, switches page size and restores keyset scrolling", async () => {
+    const user = userEvent.setup();
+    const pages = vi.fn(async (q: PagedListingQuery) => ({
+      revision: 10, files: [{ ...sampleActiveFile, name: `item-${q.page_start ?? "scroll"}.md` }],
+      total_files: 320, has_more: true, next_cursor: "more",
+      folders: [], all_folders: [], stats: makeUnlockedStatus().stats!,
+    }));
+    (mockVaultApi as Record<string, unknown>).listPaged = pages;
+    renderWithDialog(<App />);
+    await screen.findByTitle("item-0.md");
+    expect(pages).toHaveBeenCalledWith(expect.objectContaining({
+      sort_field: "name", sort_dir: "asc", page_start: 0, limit: 100,
+    }));
+    await enterSelection(user);
+    await user.click(screen.getByTitle("item-0.md"));
+    const pager = within(screen.getByRole("navigation", { name: "翻页" }));
+    const jump = pager.getByLabelText("跳转到指定页");
+    fireEvent.change(jump, { target: { value: "3" } });
+    fireEvent.blur(jump);
+    await screen.findByTitle("item-200.md");
+    expect(screen.queryByRole("toolbar", { name: "批量操作栏" })).toBeNull();
+    expect(pages).toHaveBeenCalledTimes(2);
+    await user.click(pager.getByRole("button", { name: "下一页" }));
+    await screen.findByTitle("item-300.md");
+    expect(pager.getByRole("button", { name: "下一页" })).toBeDisabled();
+    const change = async (name: string) => {
+      await user.click(pager.getByRole("combobox", { name: "浏览方式" }));
+      await user.click(screen.getByRole("option", { name }));
+    };
+    await change("每页 50 项");
+    await screen.findByTitle("item-0.md");
+    expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 50, page_start: 0 }));
+    await change("每页 200 项");
+    await waitFor(() => expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 200, page_start: 0 })));
+    await change("连续滚动");
+    await screen.findByTitle("item-scroll.md");
+    expect(pages.mock.calls.at(-1)?.[0]).not.toHaveProperty("page_start");
+    expect(screen.getByRole("button", { name: "加载更多" })).toBeInTheDocument();
+  });
+
+  it("loads the previous image from the last numbered page without replacing the grid", async () => {
+    const user = userEvent.setup();
+    const image = (n: number): FileEntry => ({
+      ...sampleActiveFile, id: "img" + n, kind: "image", mime_type: "image/png", name: n + ".png",
+    });
+    const pages = vi.fn(async (q: PagedListingQuery) => ({
+      revision: 12, files: q.cursor ? [image(99), image(100)] : [image(q.page_start ? 101 : 1)],
+      total_files: 101, has_more: false, previous_cursor: q.page_start ? "before101" : null,
+      folders: [], all_folders: [], stats: makeUnlockedStatus().stats!,
+    }));
+    (mockVaultApi as Record<string, unknown>).listPaged = pages;
+    mockVaultApi.getStreamUrl.mockImplementation(async (id: string) => "/sample/" + id);
+    renderWithDialog(<App />);
+    await screen.findByTitle("1.png");
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    await user.click(await screen.findByTitle("101.png"));
+    const prev = await screen.findByTitle("上一个");
+    await waitFor(() => expect(prev).toBeEnabled());
+    await user.click(prev);
+    expect(await screen.findByAltText("100.png")).toBeInTheDocument();
+    expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({
+      cursor: "before101", preview_kind: "image", include_meta: false,
+    }));
+    expect(document.querySelector('[data-flip-key="file-img100"]')).toBeNull();
+    expect(screen.getByLabelText("跳转到指定页")).toHaveValue("2");
+  });
 });

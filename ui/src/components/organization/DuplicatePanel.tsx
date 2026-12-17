@@ -4,15 +4,17 @@ import { vaultApi } from "../../api";
 import { useI18n } from "../../i18n";
 import { formatBytes, formatDate } from "../../utils";
 import type { DuplicateCleanup, DuplicateProgress, DuplicateReport } from "../../types";
+import { MediaCover } from "../MediaCover";
 import { useAppDialog } from "../AppDialog";
 import { actionClass, footerClass, listClass, secondaryClass, type PanelProps } from "./panel";
 
-function DuplicateGroup({ group, folderPath, selected, toggle, readOnly }: {
+function DuplicateGroup({ group, folderPath, selected, toggle, readOnly, thumbnails }: {
   group: DuplicateReport["groups"][number];
   folderPath: PanelProps["folderPath"];
   selected: Set<string>;
   toggle: (id: string) => void;
   readOnly: boolean;
+  thumbnails: boolean;
 }) {
   const { t } = useI18n();
   const [limit, setLimit] = useState(50);
@@ -30,11 +32,12 @@ function DuplicateGroup({ group, folderPath, selected, toggle, readOnly }: {
         const checked = selected.has(file.id);
         const keep = !checked && last;
         return (
-          <label key={file.id} className={`flex items-center gap-2.5 rounded-lg p-2 ${
+          <label key={file.id} className={`flex items-center gap-2.5 rounded-lg p-2 [&>[data-media-cover]]:w-14 [&>[data-media-cover]]:h-10 sm:[&>[data-media-cover]]:w-[72px] sm:[&>[data-media-cover]]:h-12 ${
             checked ? "bg-rose-500/10" : keep ? "bg-emerald-500/5" : "hover:bg-zinc-800"
           } ${readOnly || keep ? "" : "cursor-pointer"}`}>
             {!readOnly && <input type="checkbox" checked={checked} disabled={keep}
               aria-label={path} onChange={() => toggle(file.id)} className="size-4 shrink-0 accent-rose-500" />}
+            <MediaCover file={file} compact readOnly thumbnails={thumbnails} />
             <span className="min-w-0 flex-1 space-y-1">
               <bdi className="block break-all text-zinc-200">{path}</bdi>
               <span className="flex flex-wrap gap-x-2 text-[11px] text-zinc-400">
@@ -56,7 +59,7 @@ function DuplicateGroup({ group, folderPath, selected, toggle, readOnly }: {
 type Job = { id: string; cancelling: boolean };
 const requestStop = (id: string) => vaultApi.cancelDuplicateJob(id).catch(() => false);
 
-export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged }: PanelProps) {
+export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged, thumbnails }: PanelProps & { thumbnails: boolean }) {
   const { t } = useI18n();
   const { confirm } = useAppDialog();
   const [report, setReport] = useState<DuplicateReport>();
@@ -215,7 +218,7 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged 
               <div className={listClass} style={{ flexBasis: "min(45dvh, 480px)" }}>
                 {report!.groups.slice(0, limit).map((group) => (
                   <DuplicateGroup key={group.files[0].id} group={group} selected={selected}
-                    toggle={toggle} folderPath={folderPath} readOnly={readOnly} />
+                    toggle={toggle} folderPath={folderPath} readOnly={readOnly} thumbnails={thumbnails} />
                 ))}
                 {count > limit && <button className={`w-full ${secondaryClass}`} onClick={() => setLimit(limit + 50)}>
                   {t("tools.more", { count: count - limit })}

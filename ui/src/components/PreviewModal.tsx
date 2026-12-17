@@ -246,12 +246,13 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    // Keep MusicPlayer continuously mounted when switching audio -> audio so track transitions animate smoothly without flashing a loader!
-    const seamlessAudioSwitch =
-      prevLoadedKindRef.current === "audio" && file.kind === "audio" && streamUrl !== null;
+    // Keep the music transition and the video player's fullscreen element alive.
+    const samePlayer = prevLoadedKindRef.current === file.kind && streamUrl !== null;
+    const switchingVideo = samePlayer && file.kind === "video";
     prevLoadedKindRef.current = file.kind;
 
-    if (!seamlessAudioSwitch) {
+    if (switchingVideo) artPlayerRef.current?.pause();
+    if (!switchingVideo && !(samePlayer && file.kind === "audio")) {
       setLoading(true);
       setStreamUrl(null);
       setPlaybackRate(1);
@@ -266,8 +267,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     setRotation(0);
     setPan({ x: 0, y: 0 });
     setIsDragging(false);
-    setWebFullscreen(false);
-    onWebFullscreenChange?.(false);
+    if (!switchingVideo) {
+      setWebFullscreen(false);
+      onWebFullscreenChange?.(false);
+    }
     setVideoDims(undefined);
     setVideoQualities(null);
     setSelectedQuality("original");
@@ -308,9 +311,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           file.kind === "pdf"
         ) {
           const url = await vaultApi.getStreamUrl(file.id);
-          if (!cancelled) {
-            setStreamUrl(url);
-          }
+          if (cancelled) return;
+          setStreamUrl(url);
           if (file.kind === "video") {
             void vaultApi
               .getVideoQualities?.(file.id)
@@ -885,7 +887,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           )}
 
           {sameKindList.length > 1 && (
-            <div className="hidden sm:flex items-center gap-1">
+            <div className={`hidden sm:flex items-center gap-1 ${
+              !isDesktop && file.kind === "video" ? "[@media(pointer:coarse)]:hidden" : ""
+            }`}>
               <button
                 type="button"
                 disabled={!hasPrev}
@@ -1055,6 +1059,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   {(VideoPlayer) => (
                     <VideoPlayer
                       ref={artPlayerRef}
+                      onPrevious={hasPrev ? () => void navigate(-1) : undefined}
+                      onNext={hasNext ? () => void navigate(1) : undefined}
                       url={streamUrl}
                       isDesktop={isDesktop}
                       fileName={file.name}

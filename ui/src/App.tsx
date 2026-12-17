@@ -153,10 +153,11 @@ function formatShredOutcome(shred?: ShredReport | null): { suffix: string; hasIs
   };
 }
 
+type CurrentDropFolder = { id: string | null; path: string };
 type DestinationRequest =
   | { type: "move"; files: FileEntry[]; folders: FolderEntry[] }
-  | { type: "desktop"; paths: string[] }
-  | { type: "web"; drop: ExtractedDropResult };
+  | { type: "desktop"; paths: string[]; current?: CurrentDropFolder }
+  | { type: "web"; drop: ExtractedDropResult; current?: CurrentDropFolder };
 
 function nameError(err: unknown) {
   const text = err instanceof Error ? err.message : String(err);
@@ -181,7 +182,8 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [searchExpanded, setSearchExpanded] = useState(false);
   const compactSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const deferredSearch = useDeferredValue(search);
+  const deferredValue = useDeferredValue(search);
+  const deferredSearch = search ? deferredValue : "";
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [normalField, setNormalField] = useState<SortField>("name");
   const [normalDir, setNormalDir] = useState<SortDirection>("asc");
@@ -324,6 +326,9 @@ export default function App() {
     pages,
     setPage,
     pageScope,
+    revealInFolder,
+    revealedFileId,
+    loadNextPage,
     totalItems,
     trashListing,
     trashListingRef,
@@ -424,6 +429,30 @@ export default function App() {
     if (table) table.scrollTop = 0;
     clearSelection();
   }, [page, pageScope, clearSelection]);
+
+  useEffect(() => {
+    if (revealedFileId === undefined) return;
+    if (revealedFileId === null) {
+      showToast(tGlobal("list.locateMissing"), "err");
+      return;
+    }
+    let target: HTMLElement | undefined;
+    let timer: number | undefined;
+    const frame = requestAnimationFrame(() => {
+      const rows = workspaceRef.current?.querySelectorAll<HTMLElement>("[data-file-id]");
+      target = Array.from(rows ?? []).find((row) => row.dataset.fileId === revealedFileId);
+      if (!target) return;
+      target.dataset.located = "true";
+      target.focus({ preventScroll: true });
+      target.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" });
+      timer = window.setTimeout(() => { if (target) delete target.dataset.located; }, 3500);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      if (target) delete target.dataset.located;
+    };
+  }, [revealedFileId, showToast]);
 
   const scrubAllSessionState = useCallback(() => {
     resetListingState();
@@ -1373,32 +1402,19 @@ export default function App() {
       mobileCreateOpen
   );
 
-  const dropStateRef = useRef({
+  const dropState = {
     isAuthenticated,
     hasOpenModal,
-    chooseDestination: kindFilter !== null || Boolean(search.trim()),
+    current: kindFilter === null && !search.trim()
+      ? { id: currentFolderId, path: breadcrumbs.length ? "/" + breadcrumbs.map((f) => f.name).join("/") : currentFolderDisplayName }
+      : undefined,
     readOnly,
     trashMode,
-    kindFilter,
-    currentFolderId,
     busy: importing || uploadProgress !== null,
-    handleDesktopDropPaths,
-    handleWebDropUpload,
-    showToast,
-  });
-  dropStateRef.current = {
-    isAuthenticated,
-    hasOpenModal,
-    chooseDestination: kindFilter !== null || Boolean(search.trim()),
-    readOnly,
-    trashMode,
-    kindFilter,
-    currentFolderId,
-    busy: importing || uploadProgress !== null,
-    handleDesktopDropPaths,
-    handleWebDropUpload,
     showToast,
   };
+  const dropStateRef = useRef(dropState);
+  dropStateRef.current = dropState;
 
   const evaluateDropPolicy = useCallback((): { allowed: boolean; reason?: string } | null => {
     const st = dropStateRef.current;
@@ -1459,9 +1475,7 @@ export default function App() {
             return;
           }
           if (ev.paths.length > 0) {
-            const state = dropStateRef.current;
-            if (state.chooseDestination) setDestination({ type: "desktop", paths: ev.paths });
-            else void state.handleDesktopDropPaths(ev.paths, state.currentFolderId);
+            setDestination({ type: "desktop", paths: ev.paths, current: dropStateRef.current.current });
           }
         }
       })
@@ -1536,15 +1550,15 @@ export default function App() {
         if (policy.reason) dropStateRef.current.showToast(policy.reason, "err");
         return;
       }
-      const { currentFolderId: target, chooseDestination } = dropStateRef.current;
+      const { current } = dropStateRef.current;
       const epoch = dropEpoch.current;
       // Browser drag data can only be read synchronously in this event.
       void extractDroppedEntries(e.dataTransfer).then((drop) => {
         if (epoch !== dropEpoch.current || !evaluateDropPolicy()?.allowed) return;
-        if (chooseDestination && (drop.files.length || drop.emptyDirs.length)) {
-          setDestination({ type: "web", drop });
+        if (drop.files.length || drop.emptyDirs.length) {
+          setDestination({ type: "web", drop, current });
         } else {
-          void dropStateRef.current.handleWebDropUpload(drop, target);
+          dropStateRef.current.showToast(tGlobal("drag.empty"), "err");
         }
       }).catch((err) => {
         if (epoch === dropEpoch.current) dropStateRef.current.showToast(String(err), "err");
@@ -2168,6 +2182,7 @@ export default function App() {
           setKindFilter(null);
           setSearch("");
           setSearchExpanded(false);
+          revealInFolder(file);
           setCurrentFolderId(file.folder_id);
         },
       });
@@ -3938,6 +3953,16 @@ export default function App() {
           }`}
           onContextMenu={trashMode ? openTrashWorkspaceContextMenu : openWorkspaceContextMenu}
         >
+          {library.continuous && !trashMode && pagedMeta.previousCursor && (
+            <button
+              type="button"
+              className="block shrink-0 mx-auto mb-3 rounded-xl px-4 py-2 text-xs text-emerald-300 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-60 cursor-pointer"
+              disabled={listLoading || pagedMeta.loadingMore}
+              onClick={() => void loadNextPage(true)}
+            >
+              {t("list.loadPrevious")}
+            </button>
+          )}
           {trashMode ? (
             !trashListing ||
             (trashListing.folders.length === 0 && trashListing.files.length === 0) ? (
@@ -4712,6 +4737,8 @@ export default function App() {
                   <div
                     key={file.id}
                     data-flip-key={`file-${file.id}`}
+                    data-file-id={file.id}
+                    tabIndex={-1}
                     onContextMenu={(e) => openFileContextMenu(e, file)}
                     onClick={(e) => {
                       if ((!readOnly || isDesktop) && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -5060,6 +5087,8 @@ export default function App() {
                       return (
                         <tr
                           key={file.id}
+                          data-file-id={file.id}
+                          tabIndex={-1}
                           onContextMenu={(e) => openFileContextMenu(e, file)}
                           onClick={(e) => {
                             if ((!readOnly || isDesktop) && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -5602,6 +5631,7 @@ export default function App() {
           files={destination.type === "move" ? destination.files : []}
           folders={destination.type === "move" ? destination.folders : undefined}
           importing={destination.type !== "move"}
+          current={destination.type === "move" ? undefined : destination.current}
           allFolders={listing.all_folders}
           submitting={movingBusy}
           onSelectTarget={handleMoveFiles}

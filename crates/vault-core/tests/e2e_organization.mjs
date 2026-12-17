@@ -56,6 +56,24 @@ export async function checkOrganization(cdp) {
   await click(by('nav button[aria-label="第一页"]'));
   await wait(named("proof_001.txt"));
 
+  // Reveal an off-screen result in a later page, accounting for the two folder rows.
+  await cdp.eval(`(() => {
+    const field = [...document.querySelectorAll('header input[placeholder="搜索文件名..."]')].find(el => el.offsetWidth);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "proof_095.txt");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await wait(`document.querySelectorAll("tbody tr").length === 1 && ${named("proof_095.txt")}`, "single search result");
+  await cdp.eval(`${named("proof_095.txt")}.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true, cancelable:true, clientX:400, clientY:180}))`);
+  await click(button("button", "定位到所在目录（Organization）"));
+  await wait(`(() => {
+    const row = ${named("proof_095.txt")}?.closest("tr[data-located]");
+    if (!row || row !== document.activeElement || document.querySelector("nav input")?.value !== "2") return false;
+    const box = row.getBoundingClientRect(), viewport = row.closest("table").parentElement.getBoundingClientRect();
+    return box.top >= viewport.top && box.bottom <= viewport.bottom;
+  })()`, "visible, focused file on page 2");
+  await click(by('nav button[aria-label="第一页"]'));
+  await wait(named("proof_001.txt"));
+
   await click(button("header button", "多选"));
   for (const name of ["proof_002.txt", "proof_001.txt"]) await click(named(name));
   await click(button('[role="toolbar"] button', "批量重命名"));

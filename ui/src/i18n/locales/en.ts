@@ -349,7 +349,7 @@ export const en: Record<TranslationKey, string> = {
   "batch.clearSelection": "Clear Selection",
 
   // === Drag & Drop Overlay ===
-  "drag.dropToImport": "Drop to encrypt and import into \"{folder}\"",
+  "drag.dropToImport": "Drop to use “{folder}” or choose another folder",
   "drag.itemCount": "{count} file(s) / folder(s) ready to drop",
   "drag.hint": "Supports single or multiple files and full folders (preserves subfolder structure · 256KB chunked encryption · originals kept intact)",
   "drag.unsupportedTitle": "Drag-and-drop import is not available here",
@@ -1128,4 +1128,11 @@ export const en: Record<TranslationKey, string> = {
   "duplicates.confirm": "Move {count} selected copies ({size}) to the recycle bin? At least one copy in each group will remain.",
   "duplicates.done": "Moved {count} duplicates to the recycle bin",
   "tools.loading": "Loading file tools…",
+  "drag.useCurrent": "Import into current folder",
+  "drag.chooseOther": "Choose another folder",
+  "drag.empty": "No files or folders to import",
+  "video.previousEpisode": "Previous video",
+  "video.nextEpisode": "Next video",
+  "list.loadPrevious": "Load earlier files",
+  "list.locateMissing": "The file may have been moved or deleted.",
 };

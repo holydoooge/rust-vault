@@ -577,6 +577,9 @@ pub struct PagedListingQuery {
     /// Omit to keep the existing file-cursor API for continuous scrolling.
     #[serde(default)]
     pub page_start: Option<usize>,
+    /// Open the page containing this visible file, or center a cursor window on it.
+    #[serde(default)]
+    pub locate_file_id: Option<String>,
     /// Narrow a continuation to this media type without changing the original folder scope.
     #[serde(default)]
     pub preview_kind: Option<FileKind>,
@@ -602,6 +605,7 @@ impl Default for PagedListingQuery {
     fn default() -> Self {
         Self {
             page_start: None,
+            locate_file_id: None,
             preview_kind: None,
             folder_id: None,
             kind: None,
@@ -617,6 +621,9 @@ impl Default for PagedListingQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PagedListingResponse {
+    /// Zero-based offset including the folders displayed before files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub located_index: Option<usize>,
     pub revision: u64,
     pub files: Vec<ListingFileItem>,
     pub total_files: usize,
@@ -978,6 +985,9 @@ pub struct RenameIssue {
 pub struct DuplicateMember {
     pub id: String,
     pub name: String,
+    pub kind: FileKind,
+    pub mime_type: String,
+    pub thumb_blob_id: Option<String>,
     pub folder_id: Option<String>,
     pub created_at: DateTime<Utc>,
 }

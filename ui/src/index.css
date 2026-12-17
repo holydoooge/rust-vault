@@ -279,6 +279,55 @@
 
 /* Separate the transport controls from the picture. A portrait frame can be
    much narrower than the controls, especially in a short desktop window. */
+/* Keep episode actions beside the play icon, clear of the lock and bottom bar. */
+.rv-episode-controls {
+  display: none;
+  position: absolute;
+  top: clamp(24px, 50%, calc(100% - var(--art-control-height, 46px) - 44px));
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(100%, clamp(170px, 100% - 104px, 300px));
+  justify-content: space-between;
+  z-index: 55;
+  pointer-events: none;
+}
+
+.art-control-show:not(.art-lock, .art-setting-show) > .rv-episode-controls[data-mobile] {
+  display: flex;
+}
+
+@media (width < 640px) {
+  .art-control-show:not(.art-lock, .art-setting-show) > .rv-episode-controls {
+    display: flex;
+  }
+}
+
+.rv-episode-controls button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 58%);
+  color: white;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.rv-episode-controls button:disabled {
+  opacity: .4;
+}
+
+.rv-episode-controls button:enabled:active {
+  background: rgb(5 150 105 / 90%);
+}
+
+@container (width < 274px) {
+  .art-video-player:has(.rv-episode-controls):not(.art-fullscreen, .art-fullscreen-web) .art-layer-lock {
+    top: 22%;
+  }
+}
+
 .rv-art-player .art-video-player .art-controls {
   container-type: inline-size;
 }
@@ -855,4 +904,11 @@
   .rv-icon-pop {
     animation: none !important;
   }
+}
+
+/* Reveal a search/category result without changing multi-selection. */
+[data-file-id][data-located] {
+  background-color: rgb(16 185 129 / 22%);
+  outline: 2px solid rgb(52 211 153 / 85%);
+  outline-offset: -2px;
 }

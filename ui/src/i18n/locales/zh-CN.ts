@@ -347,7 +347,7 @@ export const zhCN = {
   "batch.clearSelection": "取消选择",
 
   // === Drag & Drop Overlay ===
-  "drag.dropToImport": "松开即可加密导入到「{folder}」",
+  "drag.dropToImport": "松开后可导入「{folder}」或选择其他目录",
   "drag.itemCount": "已拖入 {count} 个文件 / 文件夹",
   "drag.hint": "支持单个或多个文件、整个文件夹混合拖入（自动保留子目录结构 · 256KB 分块流式加密 · 保留外部原文件）",
   "drag.unsupportedTitle": "当前区域不支持拖入导入",
@@ -1126,6 +1126,13 @@ export const zhCN = {
   "duplicates.confirm": "确认将勾选的 {count} 份文件（{size}）移入回收站？每组将保留至少一份。",
   "duplicates.done": "已将 {count} 份重复文件移入回收站",
   "tools.loading": "正在加载文件工具…",
+  "drag.useCurrent": "导入当前目录",
+  "drag.chooseOther": "选择其他目录",
+  "drag.empty": "未找到可导入的文件或文件夹",
+  "video.previousEpisode": "上一集",
+  "video.nextEpisode": "下一集",
+  "list.loadPrevious": "加载前面的文件",
+  "list.locateMissing": "没有找到此文件，可能已被移动或删除",
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

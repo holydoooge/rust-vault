@@ -88,7 +88,7 @@ export function FileToolsModal({ request, allFolders, readOnly, onClose, onChang
                 </button>
               ))}
             </div>
-            {tab === 0 && <DuplicatePanel {...props} />}
+            {tab === 0 && <DuplicatePanel {...props} thumbnails={prefs.library.fileThumbnails} />}
             {tab === 1 && <RenamePanel {...props} />}
             {tab === 2 && <BrowsingPreferences {...prefs} />}
           </>

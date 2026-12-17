@@ -2,7 +2,7 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Artplayer from "artplayer";
 import type Hls from "hls.js";
-import { Activity, Check, Repeat1 } from "lucide-react";
+import { Activity, Check, Repeat1, SkipBack, SkipForward } from "lucide-react";
 import type { VideoQualitiesResponse, VideoQualityOption } from "../types";
 import { vaultApi } from "../api";
 import { tGlobal, translate, useI18n, type AppLocale } from "../i18n";
@@ -29,6 +29,8 @@ export interface ArtVideoPlayerHandle {
 
 interface ArtVideoPlayerProps {
   url: string;
+  onPrevious?: () => void;
+  onNext?: () => void;
   playbackRate: number;
   isDesktop?: boolean;
   loop?: boolean;
@@ -226,10 +228,36 @@ function reorderPlayerSettings(art: Artplayer): void {
   }
 }
 
+function newTelemetry() {
+  return {
+    mode: "original" as const,
+    sessionTransferredBytes: 0,
+    connectionSpeedMbps: null,
+    realtimeBitrateMbps: null,
+    lastSegmentName: null,
+    lastSegmentMs: null,
+    lastSegmentBytes: null,
+    lastSegmentCache: null,
+    hlsEncoderHeader: null,
+    hlsVideoCodec: null,
+    hlsAudioCodec: null,
+    speedHistory: [],
+    bufferHistory: [],
+    prevFrames: 0,
+    prevFrameAtMs: 0,
+    smoothedFps: null,
+    prevBufferedEnd: 0,
+    prevBufferedAtMs: 0,
+    seenPerfEntries: 0,
+  };
+}
+
 export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPlayerProps>(
   (
     {
       url,
+      onPrevious,
+      onNext,
       playbackRate,
       isDesktop: isDesktopProp,
       loop = false,
@@ -255,6 +283,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
     const artRef = useRef<Artplayer | null>(null);
     const hlsRef = useRef<Hls | null>(null);
     const switchSeqRef = useRef(0);
+    const changeSource = useRef<((source: string) => void) | null>(null);
     const pausedByWindowRef = useRef(false);
     const activeQualityRef = useRef(selectedQuality);
     activeQualityRef.current = selectedQuality;
@@ -299,27 +328,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       prevBufferedEnd: number;
       prevBufferedAtMs: number;
       seenPerfEntries: number;
-    }>({
-      mode: "original",
-      sessionTransferredBytes: 0,
-      connectionSpeedMbps: null,
-      realtimeBitrateMbps: null,
-      lastSegmentName: null,
-      lastSegmentMs: null,
-      lastSegmentBytes: null,
-      lastSegmentCache: null,
-      hlsEncoderHeader: null,
-      hlsVideoCodec: null,
-      hlsAudioCodec: null,
-      speedHistory: [],
-      bufferHistory: [],
-      prevFrames: 0,
-      prevFrameAtMs: 0,
-      smoothedFps: null,
-      prevBufferedEnd: 0,
-      prevBufferedAtMs: 0,
-      seenPerfEntries: 0,
-    });
+    }>(newTelemetry());
     const nativeFsControlsRef = useRef<{
       toggle: () => void;
       exit: () => void;
@@ -581,28 +590,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
           });
       }
 
-      // Reset per-video telemetry cleanly whenever a new video URL mounts
-      telemetryRef.current = {
-        mode: "original",
-        sessionTransferredBytes: 0,
-        connectionSpeedMbps: null,
-        realtimeBitrateMbps: null,
-        lastSegmentName: null,
-        lastSegmentMs: null,
-        lastSegmentBytes: null,
-        lastSegmentCache: null,
-        hlsEncoderHeader: null,
-        hlsVideoCodec: null,
-        hlsAudioCodec: null,
-        speedHistory: [],
-        bufferHistory: [],
-        prevFrames: 0,
-        prevFrameAtMs: 0,
-        smoothedFps: null,
-        prevBufferedEnd: 0,
-        prevBufferedAtMs: 0,
-        seenPerfEntries: 0,
-      };
+      telemetryRef.current = newTelemetry();
 
       const applyStatsOpen = (next: boolean, opts?: { fromSetting?: boolean }) => {
         statsOpenRef.current = next;
@@ -1185,6 +1173,27 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       });
 
       let lastReportedDims = "";
+      let currentSource = url;
+      changeSource.current = (source) => {
+        if (source === currentSource || art.isDestroy) return;
+        currentSource = source;
+        // Invalidate pending quality probes before replacing the previous stream.
+        ++switchSeqRef.current;
+        destroyHlsInstance();
+        activeQualityRef.current = "original";
+        lastReportedDims = "";
+        telemetryRef.current = newTelemetry();
+        setLiveStats(null);
+        setCtxMenu(null);
+        art.setting.show = false;
+        art.notice.show = "";
+        const video = art.template.$video;
+        video.defaultPlaybackRate = playbackRateRef.current;
+        art.url = source;
+        video.loop = loopEnabled;
+        video.playbackRate = playbackRateRef.current;
+        if (!document.hidden) void video.play()?.catch(() => {});
+      };
       const reportVideoDimensions = () => {
         const { $video } = art.template;
         const w = $video.videoWidth;
@@ -1378,6 +1387,8 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         orientationApi?.removeEventListener?.("change", syncOrientationWithViewport);
         syncLoopRef.current = null;
         toggleLoopFromMenuRef.current = null;
+        changeSource.current = null;
+        ++switchSeqRef.current;
         switchQualityRef.current = null;
         toggleStatsRef.current = null;
         nativeFsControlsRef.current = null;
@@ -1420,7 +1431,11 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
           // ignore cleanup errors on unmount
         }
       };
-    }, [url, locale, isDesktop]);
+    }, [locale, isDesktop]);
+
+    useEffect(() => {
+      changeSource.current?.(url);
+    }, [url]);
 
     useEffect(() => {
       const art = artRef.current;
@@ -1435,7 +1450,11 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
 
     useEffect(() => {
       const art = artRef.current;
-      if (!art || art.isDestroy || !qualities || qualities.length === 0) return;
+      if (!art || art.isDestroy) return;
+      if (!qualities?.length) {
+        if (art.setting.find("rvQualitySetting")) art.setting.remove("rvQualitySetting");
+        return;
+      }
 
       const activeOpt =
         qualities.find((q) => q.id === selectedQuality) ?? qualities[0];
@@ -1693,6 +1712,25 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
           data-art-player-host=""
           className={`rv-art-player w-full h-full ${className}`}
         />
+        {playerHostEl && !isDesktop && (onPrevious || onNext) && createPortal(
+          <div
+            className="rv-episode-controls"
+            data-mobile={detectMobileDevice() || undefined}
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            <button type="button" aria-label={t("video.previousEpisode")} disabled={!onPrevious}
+              onClick={(e) => { e.stopPropagation(); onPrevious?.(); }}>
+              <SkipBack size={21} fill="currentColor" />
+            </button>
+            <button type="button" aria-label={t("video.nextEpisode")} disabled={!onNext}
+              onClick={(e) => { e.stopPropagation(); onNext?.(); }}>
+              <SkipForward size={21} fill="currentColor" />
+            </button>
+          </div>,
+          playerHostEl
+        )}
         {playerHostEl &&
           statsOpen &&
           liveStats &&

@@ -142,23 +142,37 @@ export function useVaultListing({
   const hasPagedApi = typeof vaultApi.listPaged === "function";
   const serverSortKey = hasPagedApi && !trashMode ? `${apiSortField}:${sortDir}` : "";
 
-  const pageScope = JSON.stringify([
-    currentFolderId, kindFilter, deferredSearch, trashMode, trashFolderId,
-    effectiveSortField, sortDir, continuous, pageSize, isAuthenticated,
-  ]);
-  const [position, setPosition] = useState({ scope: pageScope, number: 1 });
+  const scopeFor = (folder: string | null, kind: FileKind | null, search: string,
+    trash: boolean, trashId: string | null, sort: SortField) =>
+    JSON.stringify([folder, kind, search, trash, trashId, sort, sortDir, continuous, pageSize, isAuthenticated]);
+  const pageScope = scopeFor(currentFolderId, kindFilter, deferredSearch, trashMode, trashFolderId, effectiveSortField);
+  type Position = { scope: string; number: number; locate?: string; found?: boolean };
+  const [position, setPosition] = useState<Position>({ scope: pageScope, number: 1 });
+  const currentPosition = useRef(position);
+  currentPosition.current = position;
+  const locate = position.scope === pageScope ? position.locate : undefined;
   const page = position.scope === pageScope && !continuous ? position.number : 1;
   const pageStart = (page - 1) * pageSize;
-  const remoteStart = !continuous && !trashMode && hasPagedApi ? pageStart : undefined;
+  // A reveal resolves the page and returns its contents in one response. Keep the
+  // request key stable when its page number arrives, so we don't fetch it again.
+  const remoteStart = !continuous && !trashMode && hasPagedApi ? (locate ? 0 : pageStart) : undefined;
   const setPage = useCallback((number: number) => {
     setPosition({ scope: pageScope, number: Math.max(1, number) });
   }, [pageScope]);
-  useEffect(() => { setPage(1); }, [setPage]);
+  const revealInFolder = (file: FileEntry) => {
+    setPosition({
+      scope: scopeFor(file.folder_id, null, "", false, null, sortField === "deleted_at" ? "name" : sortField),
+      number: 1, locate: file.id,
+    });
+  };
+  useEffect(() => {
+    setPosition((prev) => prev.scope === pageScope ? prev : { scope: pageScope, number: 1 });
+  }, [pageScope]);
   const lastSuccess = useRef({ scope: "", number: 1 });
   // Trash and legacy listings are paged locally. Flipping their pages, or
   // sorting them, should not trigger a second network request.
   const remoteScope = remoteStart == null ? "" : pageScope;
-  const remotePage = remoteStart == null ? 1 : page;
+  const remotePage = remoteStart == null || locate ? 1 : page;
   const remoteLimit = remoteStart == null ? PAGE_SIZE : pageSize;
 
   const resetListingState = useCallback(() => {
@@ -168,6 +182,7 @@ export function useVaultListing({
     pendingTrashMetaRefreshRef.current = false;
     setListLoading(false);
     setListing(null);
+    setPosition({ scope: "", number: 1 });
     setPagedMeta(INITIAL_PAGED_META);
     setTrashListing(null);
   }, []);
@@ -270,7 +285,9 @@ export function useVaultListing({
           return { ok: true };
         }
 
+        const initialReveal = locate && currentPosition.current.found === undefined;
         if (usePaged && !trashMode) {
+          const requestedPage = locate ? currentPosition.current.number : remotePage;
           const [reqSortField, reqSortDir] = (
             serverSortKey ? serverSortKey.split(":") : ["updated_at", "desc"]
           ) as [ListSortField, SortDirection];
@@ -283,7 +300,8 @@ export function useVaultListing({
               sort_field: reqSortField,
               sort_dir: reqSortDir,
               limit: remoteLimit,
-              ...(remoteStart != null && { page_start: remoteStart }),
+              ...(remoteStart != null && { page_start: (requestedPage - 1) * remoteLimit }),
+              ...(initialReveal && { locate_file_id: locate }),
               cursor: null,
               include_meta: true,
             });
@@ -315,7 +333,13 @@ export function useVaultListing({
             folder_summaries: pageRes.folder_summaries ?? prevListing?.folder_summaries,
             stats: pageRes.stats ?? prevListing?.stats ?? EMPTY_VAULT_STATS,
           };
-          lastSuccess.current = { scope: remoteScope, number: remotePage };
+          const index = pageRes.located_index;
+          const number = initialReveal && index != null && remoteStart != null
+            ? Math.floor(index / remoteLimit) + 1 : requestedPage;
+          if (initialReveal) {
+            setPosition((prev) => prev.locate === locate ? { ...prev, number, found: index != null } : prev);
+          }
+          lastSuccess.current = { scope: remoteScope, number };
           readyPageSeqRef.current = reqSeq;
           setListing(nextListing);
           setPagedMeta({
@@ -383,6 +407,12 @@ export function useVaultListing({
         ]);
         if (reqSeq !== listingReqSeqRef.current) return { ok: true };
         setListing(data);
+        if (initialReveal) {
+          const rank = sortFiles(data.files, effectiveSortField, sortDir).findIndex((f) => f.id === locate);
+          const number = rank < 0 ? 1 : Math.floor((rank + data.folders.length) / pageSize) + 1;
+          setPosition((prev) => prev.locate === locate ? { ...prev, number, found: rank >= 0 } : prev);
+          if (continuous && rank >= PAGE_SIZE) setVisibleLimit(rank + 1);
+        }
         setPagedMeta(INITIAL_PAGED_META);
         if (trash) setTrashListing(trash);
         if (
@@ -431,6 +461,7 @@ export function useVaultListing({
       trashFolderId,
       setTrashFolderId,
       serverSortKey,
+      locate,
       remoteStart,
       remoteScope,
       remotePage,
@@ -455,13 +486,14 @@ export function useVaultListing({
     [fetchListing]
   );
 
-  const loadNextPage = useCallback(async () => {
+  const loadNextPage = useCallback(async (before = false) => {
     if (!continuous || !isAuthenticated || trashMode) return;
     if (typeof vaultApi.listPaged !== "function") return;
     // A cursor belongs to the most recent successfully loaded first page.
     if (readyPageSeqRef.current !== listingReqSeqRef.current) return;
     const meta = pagedMetaRef.current;
-    if (!meta.serverSorted || !meta.hasMore || !meta.nextCursor) return;
+    const cursor = before ? meta.previousCursor : meta.nextCursor;
+    if (!meta.serverSorted || !cursor || (!before && !meta.hasMore)) return;
     if (loadingMoreRef.current) return;
 
     const baseSeq = listingReqSeqRef.current;
@@ -481,7 +513,7 @@ export function useVaultListing({
         sort_field: reqSortField,
         sort_dir: reqSortDir,
         limit: PAGE_SIZE,
-        cursor: meta.nextCursor,
+        cursor,
         include_meta: false,
       });
 
@@ -528,7 +560,8 @@ export function useVaultListing({
         }
         const seen = new Set(prev.files.map((f) => f.id));
         const appended = res.files.filter((f) => !seen.has(f.id));
-        const mergedFiles = appended.length > 0 ? [...prev.files, ...appended] : prev.files;
+        if (!appended.length) return prev;
+        const mergedFiles = before ? [...appended, ...prev.files] : [...prev.files, ...appended];
         return {
           ...prev,
           files: mergedFiles,
@@ -537,8 +570,9 @@ export function useVaultListing({
       setVisibleLimit((v) => Math.max(v, previousCount + res.files.length));
       setPagedMeta({
         totalFiles: res.total_files,
-        hasMore: res.has_more,
-        nextCursor: res.next_cursor ?? null,
+        hasMore: before ? meta.hasMore : res.has_more,
+        previousCursor: before ? res.previous_cursor ?? null : meta.previousCursor,
+        nextCursor: before ? meta.nextCursor : res.next_cursor ?? null,
         loadingMore: false,
         serverSorted: true,
         revision: res.revision,
@@ -628,8 +662,9 @@ export function useVaultListing({
   const localStart = Math.max(0, pageStart - folderCount);
   const localEnd = Math.max(0, pageStart + pageSize - folderCount);
   const visibleFolders = useMemo(
-    () => continuous ? sortedFolders : sortedFolders.slice(pageStart, pageStart + pageSize),
-    [sortedFolders, continuous, pageStart, pageSize]
+    () => continuous ? (pagedMeta.previousCursor ? [] : sortedFolders)
+      : sortedFolders.slice(pageStart, pageStart + pageSize),
+    [sortedFolders, continuous, pagedMeta.previousCursor, pageStart, pageSize]
   );
   const visibleTrashFolders = useMemo(
     () => continuous ? sortedTrashFolders : sortedTrashFolders.slice(pageStart, pageStart + pageSize),
@@ -731,6 +766,8 @@ export function useVaultListing({
     pages,
     setPage,
     pageScope,
+    revealInFolder,
+    revealedFileId: locate && position.found !== undefined ? (position.found ? locate : null) : undefined,
     totalItems,
     sortedFolders: visibleFolders,
     sortedFiles: visibleFiles,

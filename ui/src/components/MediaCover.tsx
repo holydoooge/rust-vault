@@ -266,7 +266,7 @@ async function captureVideoFrameJpeg(
 }
 
 interface MediaCoverProps {
-  file: FileEntry;
+  file: Pick<FileEntry, "id" | "name" | "kind" | "mime_type" | "thumb_blob_id">;
   readOnly: boolean;
   compact?: boolean;
   thumbnails?: boolean;
@@ -462,6 +462,7 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
       return (
         <div
           ref={containerRef}
+          data-media-cover=""
           className="relative w-10 h-7 rounded-md overflow-hidden bg-zinc-950 border border-zinc-800 shrink-0"
         >
           <img
@@ -490,6 +491,7 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
     return (
       <div
         ref={containerRef}
+        data-media-cover=""
         className="w-10 h-7 rounded-md bg-zinc-950 border border-zinc-800 flex items-center justify-center shrink-0"
       >
         {file.kind === "video" && <Film className="w-4 h-4 text-violet-400" />}

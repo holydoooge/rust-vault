@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { clearSessionCoverCache } from "../components/MediaCover";
 import { DialogProvider } from "../components/AppDialog";
 import { FileToolsModal, type FileToolsRequest } from "../components/organization/FileToolsModal";
 import { DEFAULT_LIBRARY } from "../hooks/useLibraryPreferences";
@@ -12,6 +13,7 @@ const api = vi.hoisted(() => ({
   previewNameRepairs: vi.fn(),
   previewRename: vi.fn(),
   batchRename: vi.fn(),
+  getThumbUrl: vi.fn(),
   scanDuplicates: vi.fn(),
   duplicateProgress: vi.fn(),
   trashDuplicates: vi.fn(),
@@ -29,22 +31,23 @@ const file: RenameChange = {
 const dir: RenameChange = {
   kind: "folder", id: "dir", parent_id: null, old_name: "A.B", new_name: "A.B",
 };
+const photo = { kind: "image" as const, mime_type: "image/png", thumb_blob_id: "thumb" };
 const report: DuplicateReport = {
   revision: 42, total_files: 10, checked_files: 5, unreadable_files: 1,
   groups: [{ size: 1024, files: [
-    { id: "original", name: "Photo.png", folder_id: folder.id, created_at: timestamp },
-    { id: "second", name: "Other.jpeg", folder_id: null, created_at: timestamp },
-    { id: "third", name: "New.png", folder_id: folder.id, created_at: timestamp },
+    { ...photo, id: "original", name: "Photo.png", folder_id: folder.id, created_at: timestamp },
+    { ...photo, id: "second", name: "Other.jpeg", folder_id: null, created_at: timestamp },
+    { ...photo, id: "third", name: "New.png", folder_id: folder.id, created_at: timestamp },
   ] }],
 };
 
-function setup(request: FileToolsRequest = { type: "tools" }, readOnly = false) {
+function setup(request: FileToolsRequest = { type: "tools" }, readOnly = false, fileThumbnails = true) {
   const user = userEvent.setup();
   const onChanged = vi.fn();
   const onClose = vi.fn();
   const { unmount } = render(
     <DialogProvider>
-      <FileToolsModal request={request} library={DEFAULT_LIBRARY} updateLibrary={vi.fn()}
+      <FileToolsModal request={request} library={{ ...DEFAULT_LIBRARY, fileThumbnails }} updateLibrary={vi.fn()}
         readOnly={readOnly} allFolders={[folder]} onClose={onClose} onChanged={onChanged} />
     </DialogProvider>
   );
@@ -54,10 +57,12 @@ function setup(request: FileToolsRequest = { type: "tools" }, readOnly = false) 
 
 beforeEach(() => {
   vi.resetAllMocks();
+  clearSessionCoverCache();
   setGlobalLanguage("zh-CN", { persistStorage: false, syncDesktop: false });
   api.previewNameRepairs.mockResolvedValue([]);
   api.previewRename.mockResolvedValue([]);
   api.batchRename.mockResolvedValue(1);
+  api.getThumbUrl.mockImplementation((id: string) => Promise.resolve(`/thumb/${id}`));
   api.scanDuplicates.mockResolvedValue(report);
   api.duplicateProgress.mockResolvedValue(null);
   api.cancelDuplicateJob.mockResolvedValue(true);
@@ -135,6 +140,21 @@ describe("Filename rules", () => {
 });
 
 describe("Duplicate cleanup", () => {
+  it.each([true, false])("loads duplicate thumbnails only on demand with thumbnails=%s", async (enabled) => {
+    const { user, tools } = setup({ type: "tools" }, false, enabled);
+    await user.click(tools.getByRole("button", { name: "开始扫描" }));
+    const row = (await tools.findByLabelText("/Photos/Photo.png")).closest("label")!;
+    expect(api.getThumbUrl).not.toHaveBeenCalled();
+    act(() => { row.querySelector("[data-media-cover]")!.dispatchEvent(new Event("test-visible")); });
+    if (enabled) {
+      expect(await within(row).findByAltText("Photo.png")).toHaveAttribute("src", "/thumb/original");
+      expect(api.getThumbUrl).toHaveBeenCalledTimes(1);
+    } else {
+      expect(api.getThumbUrl).not.toHaveBeenCalled();
+      expect(row.querySelector("img")).toBeNull();
+    }
+  });
+
   it("reports recoverable space and paths, reserves a keeper and asks before sending the checked subset", async () => {
     const { user, tools, onChanged } = setup();
     expect(api.scanDuplicates).not.toHaveBeenCalled();

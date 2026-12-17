@@ -1147,7 +1147,7 @@ async fn e2e_real_edge_lazy_preview_and_playback_smoke() {
 
     // Two real MP4 videos (8s each), two real MP3 audio tracks, and one Markdown document
     let mp4_1 = vault_core::transcoder::generate_test_mp4_bytes(640, 360, 8).unwrap();
-    let mp4_2 = vault_core::transcoder::generate_test_mp4_bytes(640, 360, 8).unwrap();
+    let mp4_2 = vault_core::transcoder::generate_test_mp4_bytes(360, 640, 8).unwrap();
     vault
         .import_from_reader(
             std::io::Cursor::new(mp4_1),
@@ -1395,6 +1395,10 @@ try {
   }));
 
   // 3. Direct-entry reload straight into preview URL hash -> lazy PreviewModal + ArtVideoPlayer hydrate directly!
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: 360, height: 800, deviceScaleFactor: 2, mobile: true
+  });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   const directStartMs = Date.now();
   await send("Page.navigate", { url: directPreviewUrl });
   await waitFor(`() => window.location.hash.includes('p=')`, "direct preview hash applied before reload");
@@ -1406,8 +1410,70 @@ try {
     return v.currentTime > 0.2 ? { t: Number(v.currentTime.toFixed(2)), hash: window.location.hash } : null;
   }`, "direct-entry preview reload & playback");
   const directPreviewMs = Date.now() - directStartMs;
+
+  // Use actual touch input in a portrait viewport, including the rotated fullscreen player.
+  const touchEpisode = async (label) => {
+    const point = await waitFor(`() => {
+      const p = document.querySelector('.art-video-player');
+      const b = p?.querySelector('button[aria-label="${label}"]');
+      if (!b || b.disabled) return null;
+      if (!p.classList.contains('art-control-show')) {
+        p.querySelector('video').pause();
+        p.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+        return null;
+      }
+      const r = b.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      if (r.width < 43 || r.height < 43 || r.left < 0 || r.top < 0 ||
+          r.right > innerWidth || r.bottom > innerHeight || !b.contains(document.elementFromPoint(x, y))) return null;
+      return { x, y };
+    }`, "visible touch target " + label);
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await waitFor(`() => document.querySelector('.rv-episode-controls [aria-label="上一集"]')?.disabled`,
+    "first episode has no previous sibling");
+  await waitFor(`() => {
+    const player = document.querySelector('.art-video-player');
+    if (!player.classList.contains('art-control-show')) {
+      player.querySelector('video').pause();
+      player.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      return false;
+    }
+    const controls = player.querySelector('.art-controls').getBoundingClientRect();
+    const buttons = [...player.querySelectorAll('.rv-episode-controls button')];
+    return buttons.length === 2 && buttons.every(b => {
+      const r = b.getBoundingClientRect();
+      return r.width >= 43 && r.height >= 43 && r.left >= 0 && r.right <= innerWidth &&
+        r.bottom < controls.top && b.contains(document.elementFromPoint(r.left + r.width/2, r.top + r.height/2));
+    });
+  }`, "both 44px episode controls fit above the portrait phone toolbar");
+  await ev(`window.initialPlayerVideo = document.querySelector('.art-video-player video');
+    window.firstSource = window.initialPlayerVideo.currentSrc;
+    document.querySelector('.art-control-fullscreenWeb').click()`);
+  await waitFor(`() => !!document.querySelector('.art-fullscreen-web.art-auto-orientation')`, "mobile rotated fullscreen");
+  await touchEpisode("下一集");
+  await waitFor(`() => {
+    const v = document.querySelector('.art-fullscreen-web video');
+    return v && v === window.initialPlayerVideo && v.currentSrc !== window.firstSource &&
+      v.videoHeight > v.videoWidth && !v.closest('.art-auto-orientation') &&
+      v.readyState >= 2 && !v.paused && v.currentTime > 0.1 &&
+      document.querySelector('.rv-episode-controls [aria-label="下一集"]')?.disabled;
+  }`, "next episode plays in the same fullscreen player");
+  await touchEpisode("上一集");
+  await waitFor(`() => {
+    const v = document.querySelector('.art-fullscreen-web video');
+    return v && v === window.initialPlayerVideo && v.currentSrc === window.firstSource &&
+      v.videoWidth > v.videoHeight && v.closest('.art-auto-orientation') &&
+      v.readyState >= 2 && !v.paused && v.currentTime > 0.1;
+  }`, "previous episode plays without leaving fullscreen");
+  await ev(`document.querySelector('.art-control-fullscreenWeb').click()`);
+  await waitFor(`() => !!document.querySelector('button[aria-label="关闭预览"]')`, "exited web fullscreen");
+  console.log("[LAZY-E2E] Mobile touch navigation and uninterrupted fullscreen verified");
   await ev(`document.querySelector('button[aria-label="关闭预览"]').click()`);
   await waitFor(`() => document.querySelectorAll('video').length === 0`, "direct preview closed");
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await send("Emulation.clearDeviceMetricsOverride");
   console.log("[LAZY-E2E] ✓ Direct-entry preview reload verified:", JSON.stringify({
     directPreviewMs,
     directResumed,

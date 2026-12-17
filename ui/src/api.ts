@@ -405,6 +405,7 @@ export const vaultApi = {
       raw = await invoke<RawPaged>("list_contents_paged", {
         query: {
           ...(query.page_start != null && { page_start: query.page_start }),
+          ...(query.locate_file_id && { locate_file_id: query.locate_file_id }),
           ...(query.preview_kind && { preview_kind: query.preview_kind }),
           folder_id: query.folder_id ?? null,
           kind: query.kind ?? null,
@@ -419,6 +420,7 @@ export const vaultApi = {
     } else {
       const params = new URLSearchParams();
       if (query.page_start != null) params.set("page_start", String(query.page_start));
+      if (query.locate_file_id) params.set("locate_file_id", query.locate_file_id);
       if (query.preview_kind) params.set("preview_kind", query.preview_kind);
       if (query.folder_id) params.set("folder_id", query.folder_id);
       if (query.kind) params.set("kind", query.kind);

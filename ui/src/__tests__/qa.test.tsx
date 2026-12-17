@@ -2384,10 +2384,14 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     expect(allowedOverlay.textContent).toContain("工作文档");
     expect(allowedOverlay.textContent).toContain("2 个文件 / 文件夹");
 
-    // Drop imports into dir-work with shredSource = false
+    // No import before choosing the snapshotted current folder or a tree destination.
     act(() => {
       dragCb!({ type: "drop", paths: ["C:\\temp\\a.txt", "C:\\temp\\MyFolder"] });
     });
+    expect(mockVaultApi.importLocalPaths).not.toHaveBeenCalled();
+    const current = await screen.findByRole("button", { name: /导入当前目录/ });
+    expect(current).toHaveTextContent("工作文档");
+    await user.click(current);
     await waitFor(() =>
       expect(mockVaultApi.importLocalPaths).toHaveBeenCalledWith(
         ["C:\\temp\\a.txt", "C:\\temp\\MyFolder"],
@@ -2532,6 +2536,13 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     );
 
     fireEvent.drop(window, { dataTransfer: dt });
+    await user.click(await screen.findByRole("button", { name: "选择其他目录" }));
+    expect(await screen.findByRole("tree")).toBeInTheDocument();
+    expect(mockVaultApi.uploadWebFiles).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "取消" }));
+    expect(mockVaultApi.uploadWebFiles).not.toHaveBeenCalled();
+    fireEvent.drop(window, { dataTransfer: dt });
+    await user.click(await screen.findByRole("button", { name: /导入当前目录/ }));
     await waitFor(() =>
       expect(mockVaultApi.uploadWebFiles).toHaveBeenCalledWith(
         [{ file: droppedFile, relativePath: null }],
@@ -6006,6 +6017,7 @@ describe("Library controls and organization tools", () => {
     renderWithDialog(<App />);
     await screen.findByTitle("root.md");
     act(() => drop({ type: "drop", paths: ["new.txt"] }));
+    await user.click(await screen.findByRole("button", { name: /导入当前目录/ }));
     await waitFor(() => expect(mockVaultApi.importLocalPaths).toHaveBeenCalledWith(["new.txt"], null, false));
     await user.click(within(document.querySelector("aside")!).getByRole("button", { name: /视频/ }));
     await screen.findByTitle("only-video.mp4");
@@ -6040,6 +6052,64 @@ describe("Library controls and organization tools", () => {
     expect(screen.queryByRole("toolbar", { name: "批量操作栏" })).toBeNull();
     expect(document.querySelectorAll('[data-flip-key]')).toHaveLength(1);
     expect(mockVaultApi.listTrash).toHaveBeenCalledTimes(1);
+  });
+
+  it("reveals the exact category result on its numbered page without a second listing or selecting it", async () => {
+    const user = userEvent.setup();
+    const target = { ...sampleActiveFile, name: "target.md", folder_id: sampleFolder.id };
+    const pages = vi.fn(async (q: PagedListingQuery) => ({
+      revision: 11, files: q.kind || q.locate_file_id ? [target] : [],
+      total_files: q.locate_file_id ? 250 : 1, has_more: false,
+      located_index: q.locate_file_id ? 230 : null,
+      folders: q.kind || q.folder_id ? [] : [sampleFolder], all_folders: [sampleFolder],
+      stats: makeUnlockedStatus().stats!,
+    }));
+    (mockVaultApi as Record<string, unknown>).listPaged = pages;
+    renderWithDialog(<App />);
+    await screen.findByTitle("WorkDocs");
+    await user.click(screen.getByRole("button", { name: /文本与笔记/ }));
+    fireEvent.contextMenu((await screen.findByTitle("target.md")).closest("[data-file-id]")!);
+    pages.mockClear();
+    await user.click(await screen.findByRole("button", { name: /定位到所在目录（WorkDocs）/ }));
+    await waitFor(() => expect(document.querySelector("[data-located]")).toHaveFocus());
+    expect(document.activeElement).toHaveAttribute("data-file-id", target.id);
+    expect(screen.getByLabelText("跳转到指定页")).toHaveValue("3");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(pages).toHaveBeenCalledTimes(1);
+    expect(pages).toHaveBeenCalledWith(expect.objectContaining({
+      folder_id: sampleFolder.id, kind: null, locate_file_id: target.id,
+    }));
+  });
+
+  it("keeps both cursor directions after revealing a deep result in continuous scrolling", async () => {
+    const user = userEvent.setup();
+    useContinuousPages();
+    const target = { ...sampleActiveFile, folder_id: sampleFolder.id };
+    const pages = vi.fn(async (q: PagedListingQuery) => ({
+      revision: 11, files: q.cursor ? [{ ...target, id: q.cursor, name: q.cursor + ".md" }]
+        : q.kind || q.locate_file_id ? [target] : [],
+      total_files: q.folder_id ? 950 : 1, has_more: !!q.locate_file_id,
+      next_cursor: q.locate_file_id ? "after" : null,
+      previous_cursor: q.locate_file_id ? "before" : null,
+      located_index: q.locate_file_id ? 640 : null,
+      folders: q.kind || q.folder_id ? [] : [sampleFolder], all_folders: [sampleFolder],
+      stats: makeUnlockedStatus().stats!,
+    }));
+    (mockVaultApi as Record<string, unknown>).listPaged = pages;
+    renderWithDialog(<App />);
+    await screen.findByTitle("WorkDocs");
+    await user.click(screen.getByRole("button", { name: /文本与笔记/ }));
+    fireEvent.contextMenu((await screen.findByTitle(target.name)).closest("[data-file-id]")!);
+    await user.click(await screen.findByRole("button", { name: /定位到所在目录（WorkDocs）/ }));
+    await waitFor(() => expect(document.querySelector("[data-located]")).toHaveFocus());
+    expect(pages.mock.calls.at(-1)?.[0]).not.toHaveProperty("page_start");
+    await user.click(screen.getByRole("button", { name: "加载前面的文件" }));
+    await screen.findByTitle("before.md");
+    expect(screen.queryByRole("button", { name: "加载前面的文件" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /加载更多/ }));
+    await screen.findByTitle("after.md");
+    expect(Array.from(document.querySelectorAll<HTMLElement>("[data-file-id]"), el => el.dataset.fileId))
+      .toEqual(["before", target.id, "after"]);
   });
 
   it("jumps to an indexed page, resets selection, switches page size and restores keyset scrolling", async () => {

@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, Folder, FolderOpen, HardDrive, Search, X } from "lucide-react";
+import { Check, ChevronRight, Folder, FolderOpen, FolderTree, HardDrive, Import, Search, X } from "lucide-react";
 import type { FileEntry, FolderEntry } from "../types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useI18n } from "../i18n";
@@ -9,6 +9,7 @@ interface Props {
   files: FileEntry[];
   folders?: FolderEntry[];
   importing?: boolean;
+  current?: { id: string | null; path: string };
   allFolders: FolderEntry[];
   submitting?: boolean;
   onSelectTarget: (target: string | null) => void | Promise<void>;
@@ -38,7 +39,53 @@ function directoryTree(folders: FolderEntry[], excluded: FolderEntry[], missing:
   };
 }
 
-export function MoveFilesModal({
+export function MoveFilesModal(props: Props) {
+  const { t } = useI18n();
+  const { current, onSelectTarget, onClose } = props;
+  const [choosing, setChoosing] = useState(false);
+  const ask = !!current && props.importing && !choosing;
+  const title = useId();
+  const modal = useDialogFocus(!!ask);
+  if (!ask || !current) return <DirectoryChooser {...props} />;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3"
+      onClick={(e) => { if (e.currentTarget === e.target) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-labelledby={title} ref={modal} tabIndex={-1}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+          }
+        }}
+        className="w-full max-w-sm rounded-2xl bg-zinc-900 border border-zinc-800 p-4 sm:p-5 shadow-2xl outline-none text-zinc-100">
+        <h3 id={title} className="text-sm font-semibold mb-4">{t("modal.importDestination")}</h3>
+        <button type="button" onClick={() => void onSelectTarget(current.id)}
+          className="w-full flex items-center gap-3 p-3 rounded-xl cursor-pointer text-sm text-left border bg-emerald-500/10 border-emerald-500/30 hover:bg-emerald-500/20 text-emerald-300">
+          <Import className="size-5 shrink-0" />
+          <span className="min-w-0">
+            <span className="block font-medium">{t("drag.useCurrent")}</span>
+            <bdi className="block mt-1 break-all text-xs max-h-20 overflow-auto text-zinc-300">{current.path}</bdi>
+          </span>
+        </button>
+        <button type="button" onClick={() => setChoosing(true)}
+          className="mt-2 w-full flex items-center gap-3 p-3 text-sm rounded-xl bg-zinc-800 hover:bg-zinc-700 cursor-pointer">
+          <FolderTree className="size-5 shrink-0 text-amber-400" />
+          <span className="flex-1 text-left">{t("drag.chooseOther")}</span>
+          <ChevronRight className="size-4 text-zinc-400" />
+        </button>
+        <div className="flex justify-end mt-3">
+          <button type="button" onClick={onClose} className="px-3 py-2 text-xs text-zinc-400 hover:text-white cursor-pointer">
+            {t("common.cancel")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DirectoryChooser({
   files, folders = EMPTY, importing = false, allFolders, submitting = false, onSelectTarget, onClose,
 }: Props) {
   const { t } = useI18n();

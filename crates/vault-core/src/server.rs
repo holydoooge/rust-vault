@@ -668,6 +668,7 @@ async fn api_list(
 #[derive(Deserialize)]
 struct PagedListHttpQuery {
     page_start: Option<usize>,
+    locate_file_id: Option<String>,
     preview_kind: Option<FileKind>,
     folder_id: Option<String>,
     kind: Option<FileKind>,
@@ -689,6 +690,7 @@ async fn api_list_paged(
     require_lan_auth(&vault, &headers)?;
     let query = crate::models::PagedListingQuery {
         page_start: q.page_start,
+        locate_file_id: q.locate_file_id,
         preview_kind: q.preview_kind,
         folder_id: q.folder_id.filter(|s| !s.is_empty()),
         kind: q.kind,

@@ -292,6 +292,10 @@ async fn exact_duplicates_only_verified_again_before_soft_delete() {
     assert_eq!(scan.groups.len(), 1);
     assert_eq!(scan.groups[0].files.len(), 2);
     assert_eq!(scan.groups[0].size, data.len() as u64);
+    let item = scan.groups[0].files.iter().find(|f| f.id == a.id).unwrap();
+    assert_eq!(item.kind, a.kind);
+    assert_eq!(item.mime_type, a.mime_type);
+    assert_eq!(item.thumb_blob_id, a.thumb_blob_id);
     assert!(!serde_json::to_string(&scan).unwrap().contains(&a.blob_id));
     let req = |keep: &FileEntry, remove: &FileEntry| DuplicateCleanup {
         revision: scan.revision,
@@ -506,4 +510,66 @@ async fn duplicate_jobs_support_progress_cancellation_and_lock_without_mutations
     v.unlock("Temporary Test Vault 42").await.unwrap();
     assert!(v.get_file_entry(&first.id).unwrap().deleted_at.is_none());
     assert!(v.get_file_entry(&second.id).unwrap().deleted_at.is_none());
+}
+
+#[tokio::test]
+async fn locate_respects_folder_slots_sort_scope_and_bidirectional_cursors() {
+    let (_d, v) = fresh().await;
+    let folder = v.create_folder("notes", None).await.unwrap();
+    v.create_folder("other", None).await.unwrap();
+    let hidden = v
+        .create_text_file("file7.txt", Some(folder.id), "x")
+        .await
+        .unwrap();
+    let mut files = Vec::new();
+    for i in 0..10 {
+        files.push(import(&v, &format!("file{i}.txt"), b"test").await);
+    }
+    let query = PagedListingQuery {
+        page_start: Some(0),
+        locate_file_id: Some(files[7].id.clone()),
+        sort_field: ListSortField::Name,
+        sort_dir: ListSortDir::Asc,
+        limit: Some(3),
+        ..Default::default()
+    };
+    let page = v.list_contents_paged(&query).unwrap();
+    assert_eq!(page.located_index, Some(9));
+    assert_eq!(page.files[0].id, files[7].id);
+    assert_eq!(page.files.len(), 3);
+    let desc = v
+        .list_contents_paged(&PagedListingQuery {
+            sort_dir: ListSortDir::Desc,
+            ..query.clone()
+        })
+        .unwrap();
+    assert_eq!(desc.located_index, Some(4));
+    assert_eq!(desc.files[1].id, files[7].id);
+    let missing = v
+        .list_contents_paged(&PagedListingQuery {
+            locate_file_id: Some(hidden.id),
+            ..query.clone()
+        })
+        .unwrap();
+    assert_eq!(missing.located_index, None);
+    assert_eq!(missing.files.len(), 1);
+    let window = v
+        .list_contents_paged(&PagedListingQuery {
+            page_start: None,
+            ..query.clone()
+        })
+        .unwrap();
+    assert_eq!(window.files[1].id, files[7].id);
+    for (cursor, expected) in [(window.previous_cursor, 3), (window.next_cursor, 9)] {
+        assert!(cursor.is_some());
+        let next = v
+            .list_contents_paged(&PagedListingQuery {
+                page_start: None,
+                cursor,
+                ..query.clone()
+            })
+            .unwrap();
+        assert_eq!(next.located_index, None);
+        assert_eq!(next.files[0].id, files[expected].id);
+    }
 }

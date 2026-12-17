@@ -160,6 +160,7 @@ export interface ListingFileItem {
 
 export interface PagedListingQuery {
   page_start?: number;
+  locate_file_id?: string;
   preview_kind?: FileKind;
   folder_id?: string | null;
   kind?: FileKind | null;
@@ -172,6 +173,7 @@ export interface PagedListingQuery {
 }
 
 export interface PagedListingResponse {
+  located_index?: number | null;
   revision: number;
   files: FileEntry[];
   total_files: number;
@@ -458,7 +460,7 @@ export interface DuplicateReport {
   unreadable_files: number;
   groups: {
     size: number;
-    files: Pick<FileEntry, "id" | "folder_id" | "name" | "created_at">[];
+    files: Pick<FileEntry, "id" | "folder_id" | "name" | "created_at" | "kind" | "mime_type" | "thumb_blob_id">[];
   }[];
 }
 

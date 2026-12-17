@@ -349,7 +349,7 @@ export const ja: Record<TranslationKey, string> = {
   "batch.clearSelection": "選択解除",
 
   // === Drag & Drop Overlay ===
-  "drag.dropToImport": "ドロップして「{folder}」へ暗号化取り込み",
+  "drag.dropToImport": "ドロップ後に「{folder}」または別のフォルダーを選択",
   "drag.itemCount": "{count} 件のファイル / フォルダ",
   "drag.hint": "複数ファイル・フォルダ混在に対応（サブフォルダ構造を維持 · 256KB チャンク暗号化 · 元ファイルは保持）",
   "drag.unsupportedTitle": "この画面ではドロップ取り込みできません",
@@ -1128,4 +1128,11 @@ export const ja: Record<TranslationKey, string> = {
   "duplicates.confirm": "選択した {count} 件（{size}）をごみ箱に移しますか？各組に最低 1 件残します。",
   "duplicates.done": "重複ファイル {count} 件をごみ箱に移動しました",
   "tools.loading": "ファイルツールを読み込み中…",
+  "drag.useCurrent": "現在のフォルダーに取り込む",
+  "drag.chooseOther": "別のフォルダーを選ぶ",
+  "drag.empty": "取り込めるファイルまたはフォルダーがありません",
+  "video.previousEpisode": "前の動画",
+  "video.nextEpisode": "次の動画",
+  "list.loadPrevious": "前のファイルを読み込む",
+  "list.locateMissing": "ファイルが見つかりません。移動または削除された可能性があります。",
 };

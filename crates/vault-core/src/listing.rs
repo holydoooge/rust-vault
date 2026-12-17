@@ -565,7 +565,12 @@ pub(crate) fn query_paged_listing_since(
     });
     let revision_changed = query.cursor.is_some() && active_cursor.is_none();
     let page_start = query.page_start.filter(|_| query.cursor.is_none());
+    let locate = query
+        .locate_file_id
+        .as_deref()
+        .filter(|_| query.cursor.is_none() && limit > 0);
     let include_meta = page_start.is_some()
+        || locate.is_some()
         || revision_changed
         || query.include_meta.unwrap_or(active_cursor.is_none());
 
@@ -590,19 +595,39 @@ pub(crate) fn query_paged_listing_since(
     // The client already sorts the folder metadata. Count its occupied rows here
     // so a mixed page never fetches a whole prefix of files to skip over them.
     let folder_count = folders.as_ref().map_or(0, Vec::len);
+    // Find the rank under exactly the same filter and total order as pagination.
+    // No extra page requests or full-list sort, even when names or sizes tie.
+    let located_index = locate
+        .and_then(|id| index.files.iter().find(|f| f.id == id && matches(f)))
+        .map(|target| {
+            folder_count
+                + index
+                    .files
+                    .iter()
+                    .filter(|f| {
+                        matches(f)
+                            && compare_file_entry(f, target, query.sort_field, query.sort_dir)
+                                == Ordering::Less
+                    })
+                    .count()
+        });
     let (skip, limit) = if let Some(start) = page_start {
+        let start = located_index.map_or(start, |i| i / limit * limit);
         (
             start.saturating_sub(folder_count),
             limit.saturating_sub(folder_count.saturating_sub(start)),
         )
     } else {
-        (0, limit)
+        let rank = located_index.map_or(0, |i| i - folder_count);
+        let skip = if rank < limit { 0 } else { rank - limit / 2 };
+        (skip, limit)
     };
 
     // Fast path for metadata-only queries (limit == 0, e.g. Recycle Bin sidebar refresh)
     if limit == 0 {
         let total_files = index.files.iter().filter(|f| matches(f)).count();
         return PagedListingResponse {
+            located_index,
             revision: index.revision,
             files: Vec::new(),
             total_files,
@@ -708,6 +733,7 @@ pub(crate) fn query_paged_listing_since(
         .collect();
 
     PagedListingResponse {
+        located_index,
         revision: index.revision,
         files,
         total_files,
@@ -809,6 +835,7 @@ mod tests {
                         &PagedListingQuery {
                             folder_id: None,
                             page_start: None,
+                            locate_file_id: None,
                             preview_kind: None,
                             kind: None,
                             search: None,

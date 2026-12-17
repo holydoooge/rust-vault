@@ -226,6 +226,9 @@ impl VaultManager {
                             .push(DuplicateMember {
                                 id: f.id,
                                 name: f.name,
+                                kind: f.kind,
+                                mime_type: f.mime_type,
+                                thumb_blob_id: f.thumb_blob_id,
                                 folder_id: f.folder_id,
                                 created_at: f.created_at,
                             })

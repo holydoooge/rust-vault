@@ -1244,17 +1244,15 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
 
       const playerEl = art.template.$player;
       const previewStage = container.closest(".rv-preview-stage");
-      const anchorToStage = isDesktop || !isMobile;
-      if (anchorToStage) {
-        playerEl.style.setProperty("--rv-episode-y", "50%");
-        // After auto-hide, the next pointer movement can be outside the fitted video.
-        if (previewStage) {
-          art.proxy(previewStage, "mousemove", (event) => {
-            if (event.target === previewStage && playerEl.querySelector(".rv-episode-controls")) {
-              art.controls.show = true;
-            }
-          });
-        }
+      const desktopControls = isDesktop || !isMobile;
+      // A hidden button may be over an empty margin. Wake it there without
+      // treating the first tap as an episode change.
+      if (previewStage) {
+        art.proxy(previewStage, desktopControls ? "mousemove" : "click", (event) => {
+          if (event.target === previewStage && playerEl.hasAttribute("data-controls-anchored")) {
+            art.controls.show = true;
+          }
+        });
       }
 
       art.on("resize", () => {
@@ -1263,25 +1261,23 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         const fullscreen = art.fullscreenWeb || getNativeFullscreenElement() === playerEl;
         const stageWidth = fullscreen ? width : previewStage?.clientWidth ?? width;
         const pictureWidth = Math.min(width, playerEl.clientHeight * ratio);
+        const anchorToStage = desktopControls || window.innerWidth > window.innerHeight;
+        playerEl.toggleAttribute("data-controls-anchored", anchorToStage);
         if (anchorToStage) {
-          // All fitted videos share the stage center. Keep the same desktop hit
-          // targets across episodes, even while the next video's metadata loads.
+          // All fitted videos share the stage center. Only the button backdrop
+          // and overflow depend on where the picture ends.
           const offset = stageWidth / 2 - Math.max(36, stageWidth * 0.09);
           playerEl.style.setProperty("--rv-episode-x", `calc(50% - ${offset}px)`);
           playerEl.toggleAttribute("data-controls-outside", offset + 22 > pictureWidth / 2);
           return;
         }
 
-        // Touch controls follow the picture and its available side margins.
+        // On a portrait phone, keep the controls close to the picture.
         const gutter = (stageWidth - pictureWidth) / 2;
         const outside = ratio > 0 && ratio < 1 && gutter >= 64;
         playerEl.toggleAttribute("data-controls-outside", outside);
         if (outside) {
-          // In landscape measure from the screen edge, in portrait from the picture.
-          // Leave at least 10px around the 44px touch target on either side.
-          const inset = Math.max(32, gutter / 3);
-          const fromEdge = window.innerWidth > window.innerHeight ? inset : gutter - inset;
-          const x = fromEdge - (stageWidth - width) / 2;
+          const x = (width - pictureWidth) / 2 - Math.max(32, gutter / 3);
           playerEl.style.setProperty("--rv-episode-x", `${x}px`);
         } else {
           playerEl.style.removeProperty("--rv-episode-x");

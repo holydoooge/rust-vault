@@ -1526,25 +1526,31 @@ try {
   await send("Emulation.setDeviceMetricsOverride", {
     width: 868, height: 400, deviceScaleFactor: 2, mobile: true
   });
-  await waitFor(`() => {
+  const landscapeControls = portraitClip => waitFor(`() => {
     const p = document.querySelector('.art-fullscreen-web');
-    const v = p.querySelector('video');
-    if (p.clientWidth !== 868 || p.clientHeight !== 400) return false;
+    const v = p?.querySelector('video');
+    if (!v || v.readyState < 2 || (v.videoHeight > v.videoWidth) !== ${portraitClip} ||
+        p.clientWidth !== 868 || p.clientHeight !== 400) return false;
     if (!p.classList.contains('art-control-show')) {
       p.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
       return false;
     }
-    const [prev, next] = p.querySelectorAll('.rv-episode-controls button');
-    const centerX = el => {
+    const center = el => {
       const r = el.getBoundingClientRect();
-      return r.left + r.width / 2;
+      return [r.left + r.width / 2, r.top + r.height / 2];
     };
-    const gutter = (innerWidth - innerHeight * v.videoWidth / v.videoHeight) / 2;
-    return Math.abs(centerX(prev) - gutter / 3) < 1 &&
-      Math.abs(innerWidth - centerX(next) - gutter / 3) < 1 &&
-      Math.abs(centerX(p.querySelector('.art-layer-lock')) - centerX(prev)) < 1;
-  }`, "landscape phone keeps portrait controls near the outer edges with lock above previous");
+    const [prev, next] = [...p.querySelectorAll('.rv-episode-controls button')].map(center);
+    const lock = center(p.querySelector('.art-layer-lock'));
+    if (Math.abs(prev[0] - innerWidth * 0.09) > 1 || Math.abs(next[0] - innerWidth * 0.91) > 1 ||
+        Math.abs(prev[1] - next[1]) > 1 || Math.abs(lock[0] - prev[0]) > 1 || prev[1] - lock[1] < 48) return false;
+    return [...prev, ...next, ...lock];
+  }`, "landscape phone has screen-aligned episode and lock buttons");
+  const portraitPositions = await landscapeControls(true);
   await touchEpisode("上一集");
+  const landscapePositions = await landscapeControls(false);
+  if (portraitPositions.some((value, i) => Math.abs(value - landscapePositions[i]) > 1)) {
+    throw new Error("Episode or lock buttons moved when the video aspect ratio changed");
+  }
   await send("Emulation.setDeviceMetricsOverride", {
     width: 360, height: 800, deviceScaleFactor: 2, mobile: true
   });

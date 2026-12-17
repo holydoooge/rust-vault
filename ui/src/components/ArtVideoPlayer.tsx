@@ -1277,8 +1277,11 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         const outside = ratio > 0 && ratio < 1 && gutter >= 64;
         playerEl.toggleAttribute("data-controls-outside", outside);
         if (outside) {
-          // Sit one third of the way into each gutter with space around a 44px target.
-          const x = (width - pictureWidth) / 2 - Math.max(32, gutter / 3);
+          // In landscape measure from the screen edge, in portrait from the picture.
+          // Leave at least 10px around the 44px touch target on either side.
+          const inset = Math.max(32, gutter / 3);
+          const fromEdge = window.innerWidth > window.innerHeight ? inset : gutter - inset;
+          const x = fromEdge - (stageWidth - width) / 2;
           playerEl.style.setProperty("--rv-episode-x", `${x}px`);
         } else {
           playerEl.style.removeProperty("--rv-episode-x");

@@ -1521,7 +1521,33 @@ try {
       v.readyState >= 2 && !v.paused && v.currentTime > 0.1 &&
       document.querySelector('.rv-episode-controls [aria-label="下一集"]')?.disabled;
   }`, "next episode plays in the same fullscreen player");
+
+  // Turn the phone sideways while the portrait episode is still playing.
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: 868, height: 400, deviceScaleFactor: 2, mobile: true
+  });
+  await waitFor(`() => {
+    const p = document.querySelector('.art-fullscreen-web');
+    const v = p.querySelector('video');
+    if (p.clientWidth !== 868 || p.clientHeight !== 400) return false;
+    if (!p.classList.contains('art-control-show')) {
+      p.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      return false;
+    }
+    const [prev, next] = p.querySelectorAll('.rv-episode-controls button');
+    const centerX = el => {
+      const r = el.getBoundingClientRect();
+      return r.left + r.width / 2;
+    };
+    const gutter = (innerWidth - innerHeight * v.videoWidth / v.videoHeight) / 2;
+    return Math.abs(centerX(prev) - gutter / 3) < 1 &&
+      Math.abs(innerWidth - centerX(next) - gutter / 3) < 1 &&
+      Math.abs(centerX(p.querySelector('.art-layer-lock')) - centerX(prev)) < 1;
+  }`, "landscape phone keeps portrait controls near the outer edges with lock above previous");
   await touchEpisode("上一集");
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: 360, height: 800, deviceScaleFactor: 2, mobile: true
+  });
   await waitFor(`() => {
     const v = document.querySelector('.art-fullscreen-web video');
     return v && v === window.initialPlayerVideo && v.currentSrc === window.firstSource &&

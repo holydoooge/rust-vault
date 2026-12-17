@@ -272,6 +272,32 @@
   touch-action: none;
 }
 
+/* Reserve horizontal swipes on the fullscreen picture for seeking. */
+.rv-art-player .art-video-player.art-mobile.art-fullscreen .art-video {
+  touch-action: pan-y pinch-zoom;
+}
+
+.rv-art-player [data-rv-swipe-time] :is(.art-notice, .art-progress-tip, .art-mask, .art-loading, .rv-episode-controls) {
+  visibility: hidden;
+}
+
+.rv-art-player [data-rv-swipe-time]::after {
+  content: attr(data-rv-swipe-time);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 80;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 72%);
+  color: white;
+  font: 600 18px/1.3 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 /* Artplayer fills all SVGs white, including the open paths in our line icons. */
 .rv-art-player .art-video-player svg[stroke="currentColor"][fill="none"] {
   fill: none;

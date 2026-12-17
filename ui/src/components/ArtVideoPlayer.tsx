@@ -5,6 +5,7 @@ import type Hls from "hls.js";
 import { Activity, Check, Repeat1, SkipBack, SkipForward } from "lucide-react";
 import type { VideoQualitiesResponse, VideoQualityOption } from "../types";
 import { vaultApi } from "../api";
+import { bindFullscreenVideoSwipe } from "../fullscreenVideoSwipe";
 import { tGlobal, translate, useI18n, type AppLocale } from "../i18n";
 import { VideoStatsOverlay, type VideoRealtimeStats } from "./VideoStatsOverlay";
 
@@ -522,8 +523,13 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       setPlayerHostEl(art.template.$player);
       setCtxMenu(null);
 
+      const finishSwipe = bindFullscreenVideoSwipe(art, () =>
+        !pausedByWindowRef.current && getNativeFullscreenElement() === art.template.$player
+      );
+
       const pausePlaybackForWindow = () => {
         pausedByWindowRef.current = true;
+        finishSwipe(false);
         if (art.isDestroy) return;
         try {
           art.pause();
@@ -634,6 +640,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         const resolver = callbacksRef.current.resolveQualityUrl;
         if (!resolver || nextQualityId === activeQualityRef.current) return;
 
+        finishSwipe();
         const seq = ++switchSeqRef.current;
         const video = art.template.$video;
         const resumeTime = Number.isFinite(video.currentTime) && video.currentTime > 0.25
@@ -1121,6 +1128,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
 
       const handleNativeFullscreenChange = async () => {
         const active = isNativeFsActive();
+        if (!active) finishSwipe();
         updateNativeFsButton(active);
         if (active) {
           if (art.isRotate) {
@@ -1176,6 +1184,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       let currentSource = url;
       changeSource.current = (source) => {
         if (source === currentSource || art.isDestroy) return;
+        finishSwipe(false);
         currentSource = source;
         // Invalidate pending quality probes before replacing the previous stream.
         ++switchSeqRef.current;
@@ -1368,6 +1377,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       orientationApi?.addEventListener?.("change", syncOrientationWithViewport);
 
       return () => {
+        finishSwipe(false);
         playerEl.removeEventListener("touchstart", onPlayerTouchStart);
         playerEl.removeEventListener("pointerdown", onPlayerPointerDown);
         playerEl.removeEventListener("contextmenu", onPlayerContextMenu);

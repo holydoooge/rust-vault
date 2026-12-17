@@ -1228,7 +1228,7 @@ async function allocateFreePort() {
 }
 
 const [baseUrl, password] = process.argv.slice(1);
-const edgeBin = [
+const edgeBin = process.env.RV_E2E_BROWSER || [
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
 ].find(p => fs.existsSync(p));
@@ -1436,6 +1436,8 @@ try {
     width: 360, height: 800, deviceScaleFactor: 2, mobile: true
   });
   await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  const desktopAgent = await ev(`navigator.userAgent`);
+  await send("Emulation.setUserAgentOverride", { userAgent: desktopAgent + " Android Mobile" });
   const directStartMs = Date.now();
   await send("Page.navigate", { url: directPreviewUrl });
   await waitFor(`() => window.location.hash.includes('p=')`, "direct preview hash applied before reload");
@@ -1507,8 +1509,13 @@ try {
   await ev(`document.querySelector('.art-control-fullscreenWeb').click()`);
   await waitFor(`() => !!document.querySelector('button[aria-label="关闭预览"]')`, "exited web fullscreen");
   console.log("[LAZY-E2E] Mobile touch navigation and uninterrupted fullscreen verified");
+
+  const { checkFullscreenSwipe } = await import("./tests/e2e_video_seek.mjs");
+  await checkFullscreenSwipe({ send, ev, waitFor, sleep });
+
   await ev(`document.querySelector('button[aria-label="关闭预览"]').click()`);
   await waitFor(`() => document.querySelectorAll('video').length === 0`, "direct preview closed");
+  await send("Emulation.setUserAgentOverride", { userAgent: desktopAgent });
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await send("Emulation.clearDeviceMetricsOverride");
   console.log("[LAZY-E2E] ✓ Direct-entry preview reload verified:", JSON.stringify({

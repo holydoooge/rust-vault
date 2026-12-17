@@ -1392,9 +1392,10 @@ try {
     await mouse("mouseMoved", point);
     await mouse("mousePressed", point, "left");
     await mouse("mouseReleased", point, "left");
+    return point;
   };
   await ev(`window.desktopVideo = document.querySelector('.art-video-player video'); true`);
-  await clickEpisode("下一集");
+  const landscapeNext = await clickEpisode("下一集");
   await waitFor(`() => {
     const v = document.querySelector('.art-video-player video');
     return v === window.desktopVideo && v.videoHeight > v.videoWidth && !v.paused && v.currentTime > 0.1;
@@ -1408,6 +1409,10 @@ try {
     const [prev, next] = p.querySelectorAll('.rv-episode-controls button');
     const left = prev.getBoundingClientRect(), right = next.getBoundingClientRect();
     const availableWidth = innerWidth - (drawer?.offsetWidth ?? 0);
+    const x = right.left + right.width / 2, y = right.top + right.height / 2;
+    if (Math.abs(left.left + left.width / 2 - availableWidth * 0.09) > 1) return false;
+    if (Math.abs(x - availableWidth * 0.91) > 1) return false;
+    if (!drawer && Math.hypot(x - ${landscapeNext.x}, y - ${landscapeNext.y}) > 1) return false;
     return left.right < frame.left && right.left > frame.right && left.left >= 0 && right.right <= availableWidth &&
       prev.contains(document.elementFromPoint(left.left + left.width / 2, left.top + left.height / 2));
   }`, "portrait episode controls clear of video and details drawer");

@@ -27,6 +27,24 @@ export async function checkFullscreenSwipe({ send, ev, waitFor, sleep }) {
   }
   assert.equal(mode, "native");
 
+  // The lock sits above the previous episode, leaving the middle free for swipes.
+  const layout = await ev(`(() => {
+    const p = document.fullscreenElement;
+    const frame = p.getBoundingClientRect();
+    const center = el => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2 - frame.left, y: r.top + r.height / 2 - frame.top };
+    };
+    return {
+      width: frame.width, lock: center(p.querySelector('.art-layer-lock')),
+      buttons: Array.from(p.querySelectorAll('.rv-episode-controls button'), center),
+    };
+  })()`);
+  const { width, lock, buttons: [prev, next] } = layout;
+  assert.ok(prev.x > width * 0.06 && prev.x < width * 0.13, JSON.stringify(layout));
+  assert.ok(Math.abs(prev.x + next.x - width) < 1 && Math.abs(prev.y - next.y) < 1);
+  assert.ok(Math.abs(prev.x - lock.x) < 1 && prev.y - lock.y >= 48);
+
   // Chromium can coalesce consecutive touch moves until the next frame.
   const painted = () => ev(`new Promise(resolve =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);

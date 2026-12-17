@@ -1010,7 +1010,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
       <div
         data-testid="preview-stage"
-        className={`flex-1 min-w-0 min-h-0 flex items-center justify-center ${
+        className={`rv-preview-stage flex-1 min-w-0 min-h-0 flex items-center justify-center ${
           webFullscreen
             ? "p-0 overflow-hidden bg-black"
             : file.kind === "audio"

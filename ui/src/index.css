@@ -231,7 +231,7 @@
 }
 
 .rv-art-player {
-  container-type: inline-size;
+  container-type: size;
   overscroll-behavior: contain;
 }
 
@@ -303,14 +303,25 @@
   fill: none;
 }
 
-/* Keep episode actions beside the play icon, clear of the lock and bottom bar. */
+/* The lock and previous button share a column in the player's own coordinate
+   system, so they stay aligned when the entire player rotates. */
+.rv-art-player .art-video-player {
+  --rv-episode-x: min(50% - 68px, max(36px, 9%));
+  --rv-episode-y: clamp(74px, 50%, 100% - var(--art-control-height, 46px) - 44px);
+}
+
+.rv-art-player .art-video-player:has(> .rv-episode-controls) .art-layer-lock {
+  left: var(--rv-episode-x);
+  top: calc(var(--rv-episode-y) - clamp(52px, 21%, 112px));
+  transform: translate(-50%, -50%);
+}
+
 .rv-episode-controls {
   display: none;
   position: absolute;
-  top: clamp(24px, 50%, calc(100% - var(--art-control-height, 46px) - 44px));
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: min(100%, clamp(170px, 100% - 104px, 300px));
+  top: var(--rv-episode-y);
+  inset-inline: calc(var(--rv-episode-x) - 22px);
+  transform: translateY(-50%);
   justify-content: space-between;
   z-index: 55;
   pointer-events: none;
@@ -355,10 +366,18 @@
   background: rgb(5 150 105 / 90%);
 }
 
-@container (width < 274px) {
-  .art-video-player:has(.rv-episode-controls):not(.art-fullscreen, .art-fullscreen-web) .art-layer-lock {
-    top: 22%;
-  }
+/* Let the controls reach the empty margins without enlarging the video. */
+.rv-art-player .art-video-player[data-controls-outside]:has(> .rv-episode-controls):not(.art-fullscreen, .art-fullscreen-web) {
+  overflow: visible;
+}
+
+.rv-art-player .art-video-player[data-controls-outside] .art-video {
+  border-radius: inherit;
+}
+
+.art-video-player[data-controls-outside]:has(> .rv-episode-controls) :where(.rv-episode-controls button, .art-layer-lock) {
+  background-color: rgb(52 52 58 / 80%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%);
 }
 
 /* Separate the transport controls from the picture. A portrait frame can be
@@ -409,6 +428,12 @@
     backdrop-filter: blur(12px);
   }
 
+  /* Keep the timeline below both rows on a very short landscape preview. */
+  .rv-art-player .art-video-player.art-control-show:has(> .rv-episode-controls):not(.art-fullscreen, .art-fullscreen-web, .art-lock)
+    .art-bottom {
+    min-height: 156px;
+  }
+
   /* When idle, keep the thin progress line on the picture itself. */
   .rv-art-player .art-video-player:is(.art-mini-progress-bar, .art-lock):not(.art-fullscreen, .art-fullscreen-web)
     .art-progress {
@@ -453,6 +478,15 @@
     background: rgb(15 15 18 / 80%);
     border-radius: 5px;
     pointer-events: none;
+  }
+
+  @container (height < 224px) {
+    .rv-art-player .art-video-player:has(> .rv-episode-controls):not(.art-fullscreen, .art-fullscreen-web)
+      .art-controls .art-control-time {
+      left: auto;
+      right: 0;
+      bottom: calc(max(156px, 100cqh) - 30px);
+    }
   }
 
   .rv-art-player .art-video-player:is(.art-mini-progress-bar, .art-lock) .art-control-time {

@@ -1242,15 +1242,37 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       videoEl.addEventListener("webkitendfullscreen", onFsChange);
       videoEl.addEventListener("resize", reportVideoDimensions);
 
+      const playerEl = art.template.$player;
+      const previewStage = container.closest(".rv-preview-stage");
+      // A fitted preview ends at the picture edges. Fullscreen includes the side bars.
+      // Use the same visible picture bounds in both layouts, even with the details pane open.
+      art.on("resize", () => {
+        const ratio = videoEl.videoWidth / videoEl.videoHeight;
+        const width = playerEl.clientWidth;
+        const fullscreen = art.fullscreenWeb || getNativeFullscreenElement() === playerEl;
+        const stageWidth = fullscreen ? width : previewStage?.clientWidth ?? width;
+        const pictureWidth = Math.min(width, playerEl.clientHeight * ratio);
+        const gutter = (stageWidth - pictureWidth) / 2;
+        const outside = ratio > 0 && ratio < 1 && gutter >= 64;
+        playerEl.toggleAttribute("data-controls-outside", outside);
+        if (outside) {
+          // Sit one third of the way into each gutter with space around a 44px target.
+          const x = (width - pictureWidth) / 2 - Math.max(32, gutter / 3);
+          playerEl.style.setProperty("--rv-episode-x", `${x}px`);
+        } else {
+          playerEl.style.removeProperty("--rv-episode-x");
+        }
+      });
+
       let resizeObserver: ResizeObserver | null = null;
       if (typeof ResizeObserver !== "undefined") {
         resizeObserver = new ResizeObserver(() => {
           if (!art.isDestroy) art.emit("resize");
         });
         resizeObserver.observe(container);
+        if (previewStage) resizeObserver.observe(previewStage);
       }
 
-      const playerEl = art.template.$player;
       const settingEl = art.template.$setting;
       let lastTouchInteractionAt = 0;
 

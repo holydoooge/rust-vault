@@ -594,7 +594,8 @@ export const FileDetailsDrawer: React.FC<{
   const [visible, setVisible] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
 
-  // Two-phase mount/visible lifecycle for silky Apple-style GPU slide-in AND slide-out without shoving the stage!
+  // Keep the drawer mounted until the slide-out finishes. Wide video previews
+  // reserve its width so the right-hand episode button stays reachable.
   useEffect(() => {
     if (open) {
       if (closeTimerRef.current !== null) {
@@ -649,7 +650,9 @@ export const FileDetailsDrawer: React.FC<{
       onTouchEnd={stopBubble}
       onPointerDown={stopBubble}
       onMouseDown={stopBubble}
-      className={`absolute inset-0 md:inset-y-0 md:left-auto md:right-0 z-[150] isolate w-full md:w-80 lg:w-96 border-l border-zinc-800/90 bg-zinc-950/96 shadow-2xl flex flex-col min-h-0 will-change-[translate,opacity] transition-[transform,translate,scale,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+      className={`absolute inset-0 md:inset-y-0 md:left-auto md:right-0 ${
+        file.kind === "video" ? "md:relative md:shrink-0" : ""
+      } z-[150] isolate w-full md:w-80 lg:w-96 border-l border-zinc-800/90 bg-zinc-950/96 shadow-2xl flex flex-col min-h-0 will-change-[translate,opacity] transition-[transform,translate,scale,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
         visible
           ? "translate-y-0 md:translate-x-0 opacity-100 pointer-events-auto"
           : "translate-y-6 md:translate-y-0 md:translate-x-full opacity-0 pointer-events-none"

@@ -1399,6 +1399,23 @@ try {
     const v = document.querySelector('.art-video-player video');
     return v === window.desktopVideo && v.videoHeight > v.videoWidth && !v.paused && v.currentTime > 0.1;
   }`, "desktop in-player next video");
+  const checkPortraitMargins = async (withDetails) => waitFor(`() => {
+    const p = document.querySelector('.rv-video-frame[data-video-orientation="portrait"] .art-video-player');
+    const drawer = document.querySelector('[data-testid="file-details-drawer"]');
+    if (!p || Boolean(drawer) !== ${withDetails}) return false;
+    if (drawer && !drawer.innerText.includes('clip_two.mp4')) return false;
+    const frame = p.getBoundingClientRect();
+    const [prev, next] = p.querySelectorAll('.rv-episode-controls button');
+    const left = prev.getBoundingClientRect(), right = next.getBoundingClientRect();
+    const availableWidth = innerWidth - (drawer?.offsetWidth ?? 0);
+    return left.right < frame.left && right.left > frame.right && left.left >= 0 && right.right <= availableWidth &&
+      prev.contains(document.elementFromPoint(left.left + left.width / 2, left.top + left.height / 2));
+  }`, "portrait episode controls clear of video and details drawer");
+  await checkPortraitMargins(false);
+  await ev(`document.querySelector('button[aria-label="详情"]').click()`);
+  await checkPortraitMargins(true);
+  await ev(`document.querySelector('button[aria-label="详情"]').click()`);
+  await checkPortraitMargins(false);
   await ev(`document.querySelector('.art-control-fullscreenWeb').click()`);
   await waitFor(`() => !!document.querySelector('.art-fullscreen-web')`, "desktop window fullscreen");
   await clickEpisode("上一集");

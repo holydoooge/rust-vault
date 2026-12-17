@@ -9,12 +9,12 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use vault_core::models::{
-    AudioPlaybackMeta, DuplicateCleanup, DuplicateProgress, DuplicateReport, ExportSummary,
-    FileDetailsResponse, FileEntry, FileKind, FilesImportSummary, FolderEntry, FolderImportSummary,
-    GeneratedRecoveryKey, LanServerStatus, ListingResponse, PagedListingQuery,
-    PagedListingResponse, PathsImportSummary, RenameChange, RenameIssue, SpaceUsage,
-    TextReadResponse, TrashListingResponse, VaultConfig, VaultHealthReport, VaultStatus,
-    VideoQualitiesResponse,
+    AudioPlaybackMeta, DuplicateCleanup, DuplicateProgress, DuplicateReport, DuplicateReview,
+    DuplicateReviewRequest, ExportSummary, FileDetailsResponse, FileEntry, FileKind,
+    FilesImportSummary, FolderEntry, FolderImportSummary, GeneratedRecoveryKey, LanServerStatus,
+    ListingResponse, PagedListingQuery, PagedListingResponse, PathsImportSummary, RenameChange,
+    RenameIssue, SpaceUsage, TextReadResponse, TrashListingResponse, VaultConfig,
+    VaultHealthReport, VaultStatus, VideoQualitiesResponse,
 };
 use vault_core::server::{LanServerController, LocalMediaServer};
 use vault_core::tls::ensure_rustls_provider;
@@ -783,8 +783,16 @@ async fn move_file(
 }
 
 #[tauri::command]
-async fn delete_file(state: State<'_, AppState>, file_id: String) -> Result<(), String> {
-    state.vault.delete_file(&file_id).await.map_err(err_str)
+async fn delete_file(
+    state: State<'_, AppState>,
+    file_id: String,
+    revision: Option<u64>,
+) -> Result<(), String> {
+    state
+        .vault
+        .delete_file_if_current(&file_id, revision)
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -881,6 +889,14 @@ async fn scan_similar(
     job_id: String,
 ) -> Result<DuplicateReport, String> {
     state.vault.scan_similar(job_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+fn duplicate_review(
+    state: State<'_, AppState>,
+    request: DuplicateReviewRequest,
+) -> Result<DuplicateReview, String> {
+    state.vault.duplicate_review(request).map_err(err_str)
 }
 
 #[tauri::command]
@@ -1390,6 +1406,7 @@ pub fn run() {
             batch_rename,
             space_usage,
             scan_similar,
+            duplicate_review,
             scan_duplicates,
             duplicate_progress,
             cancel_duplicate_job,

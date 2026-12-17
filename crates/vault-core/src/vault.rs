@@ -4251,6 +4251,15 @@ impl VaultManager {
 
     /// Soft-deletes a single file into the encrypted Recycle Bin.
     pub async fn delete_file(&self, file_id: &str) -> VaultResult<()> {
+        self.delete_file_if_current(file_id, None).await
+    }
+
+    /// A scan's manual review must still refer to the same revision at commit.
+    pub async fn delete_file_if_current(
+        &self,
+        file_id: &str,
+        revision: Option<u64>,
+    ) -> VaultResult<()> {
         let _guard = self.io_mutex.lock().await;
         {
             let mut st = self.state.write().unwrap();
@@ -4262,6 +4271,9 @@ impl VaultManager {
                 VaultState::Uninitialized => return Err(VaultError::Uninitialized),
             };
 
+            if revision.is_some_and(|r| r != unlocked.min_cursor_revision) {
+                return Err(duplicates::stale());
+            }
             let next_index = trash::plan_soft_delete_file(
                 &unlocked.index,
                 file_id,

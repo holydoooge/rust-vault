@@ -984,6 +984,8 @@ pub struct RenameIssue {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DuplicateMember {
     pub id: String,
+    /// Opaque version of the encrypted object, independent of its plaintext.
+    pub content_version: String,
     pub name: String,
     pub kind: FileKind,
     pub mime_type: String,
@@ -1009,6 +1011,19 @@ pub struct DuplicateReport {
     pub total_files: usize,
     pub checked_files: usize,
     pub unreadable_files: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateReviewRequest {
+    pub revision: u64,
+    pub file_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateReview {
+    pub revision: u64,
+    /// None when unchanged. Otherwise only the requested, still active files.
+    pub files: Option<Vec<SimilarFile>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

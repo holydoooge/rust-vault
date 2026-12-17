@@ -51,6 +51,7 @@ import {
 import type {
   AudioDesktopView,
   AudioPlayMode,
+  VideoPlayMode,
   ExportProgress,
   FileEntry,
   FileKind,
@@ -111,6 +112,7 @@ import { LanguageSelector } from "./components/LanguageSelector";
 import { MoveFilesModal } from "./components/MoveFilesModal";
 import { dedupeFilesById } from "./folderPaths";
 import { renameSelection, splitFilename } from "./rename";
+import type { DuplicateSession } from "./components/organization/duplicateReview";
 import type { FileToolsRequest } from "./components/organization/FileToolsModal";
 import type { SortDirection, SortField } from "./sorting";
 import { ListingDetails, ListingHeaders, SortSelector } from "./components/ListingColumns";
@@ -200,7 +202,7 @@ export default function App() {
   const handlePreviewDirtyChange = useCallback((dirty: boolean) => {
     previewDirtyRef.current = dirty;
   }, []);
-  const [videoLoop, setVideoLoop] = useState(false);
+  const [videoPlayMode, setVideoPlayMode] = useState<VideoPlayMode>("stop");
   const [audioPlayMode, setAudioPlayMode] = useState<AudioPlayMode>("list-loop");
   const [audioDesktopView, setAudioDesktopView] = useState<AudioDesktopView>("split");
   const [detailsFile, setDetailsFile] = useState<FileEntry | null>(null);
@@ -233,6 +235,7 @@ export default function App() {
   settingsTabRef.current = settingsTab;
   const healthCheckEpochRef = useRef(0);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [duplicateSession, setDuplicateSession] = useState<DuplicateSession>({});
   const [fileTools, setFileTools] = useState<FileToolsRequest | null>(null);
   const [destination, setDestination] = useState<DestinationRequest | null>(null);
   const dropEpoch = useRef(0);
@@ -322,6 +325,7 @@ export default function App() {
     listing,
     listingRef,
     previewSiblings,
+    nextPagePending,
     page,
     pages,
     setPage,
@@ -457,12 +461,13 @@ export default function App() {
   const scrubAllSessionState = useCallback(() => {
     resetListingState();
     clearSessionCoverCache();
+    setDuplicateSession({});
     dismissDialog();
     setPreviewFile(null);
     setPreviewInfoOpen(false);
     setPreviewWebFs(false);
     previewDirtyRef.current = false;
-    setVideoLoop(false);
+    setVideoPlayMode("stop");
     setAudioPlayMode("list-loop");
     setAudioDesktopView("split");
     setDetailsFile(null);
@@ -1937,8 +1942,8 @@ export default function App() {
     setCurrentFolderId(file.folder_id);
   };
 
-  const finishFileTools = async (result: string) => {
-    setFileTools(null);
+  const finishFileTools = async (result: string, close = true) => {
+    if (close) setFileTools(null);
     clearSelection();
     const refreshed = await refreshListing({ includeMetaInTrash: true, suppressErrorToast: true });
     await refreshStatus();
@@ -5416,10 +5421,11 @@ export default function App() {
             <ResolvedPreviewModal
               file={previewFile}
               siblings={previewSiblings}
+              nextPagePending={nextPagePending}
               isDesktop={isDesktop}
               readOnly={readOnly || trashMode}
-              videoLoop={videoLoop}
-              onVideoLoopChange={setVideoLoop}
+              videoPlayMode={videoPlayMode}
+              onVideoPlayModeChange={setVideoPlayMode}
               audioPlayMode={audioPlayMode}
               onAudioPlayModeChange={setAudioPlayMode}
               audioDesktopView={audioDesktopView}
@@ -5619,6 +5625,8 @@ export default function App() {
           {(FileToolsModal) => (
             <FileToolsModal
               request={fileTools}
+              duplicateSession={duplicateSession}
+              onScanChanged={message => void finishFileTools(message, false)}
               allFolders={listing?.all_folders ?? []}
               readOnly={readOnly}
               library={library}
@@ -5751,7 +5759,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed right-5 z-[60] px-3.5 py-2.5 rounded-xl text-xs font-medium shadow-2xl border transition-all flex items-center gap-2.5 max-w-[min(92vw,34rem)] ${
+          className={`fixed right-5 ${fileTools ? "z-[75]" : "z-[60]"} px-3.5 py-2.5 rounded-xl text-xs font-medium shadow-2xl border transition-all flex items-center gap-2.5 max-w-[min(92vw,34rem)] ${
             isSelecting ? "bottom-32" : totalItems > 0 ? "bottom-14" : "bottom-5"
           } ${
             toast.action ? "" : "pointer-events-none"

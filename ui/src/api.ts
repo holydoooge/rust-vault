@@ -9,6 +9,7 @@ import type {
   RenameChange,
   RenameIssue,
   DuplicateReport,
+  DuplicateReview,
   SpaceUsage,
   DuplicateCleanup,
   DuplicateProgress,
@@ -708,11 +709,12 @@ export const vaultApi = {
     });
   },
 
-  async deleteFile(fileId: string): Promise<void> {
+  async deleteFile(fileId: string, revision?: number): Promise<void> {
     if (isTauriDesktop()) {
-      await invoke("delete_file", { fileId });
+      await invoke("delete_file", revision === undefined ? { fileId } : { fileId, revision });
     } else {
-      await fetchJson(`/api/files/${encodeURIComponent(fileId)}`, {
+      const query = revision === undefined ? "" : `?revision=${revision}`;
+      await fetchJson(`/api/files/${encodeURIComponent(fileId)}${query}`, {
         method: "DELETE",
       });
     }
@@ -806,6 +808,12 @@ export const vaultApi = {
   async spaceUsage(): Promise<SpaceUsage> {
     if (isTauriDesktop()) return invoke("space_usage");
     return fetchJson("/api/space");
+  },
+
+  async duplicateReview(revision: number, fileIds: string[]): Promise<DuplicateReview> {
+    const request = { revision, file_ids: fileIds };
+    if (isTauriDesktop()) return invoke("duplicate_review", { request });
+    return fetchJson("/api/duplicates/review/state", { method: "POST", body: JSON.stringify(request) });
   },
 
   async scanSimilar(jobId: string): Promise<DuplicateReport> {

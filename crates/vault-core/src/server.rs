@@ -1,8 +1,8 @@
 use crate::blob::BlobRangeReader;
 use crate::error::{VaultError, VaultResult};
 use crate::models::{
-    DuplicateCleanup, DuplicateProgress, DuplicateReport, FileKind, LanServerStatus, RenameChange,
-    RenameIssue, SpaceUsage,
+    DuplicateCleanup, DuplicateProgress, DuplicateReport, DuplicateReview, DuplicateReviewRequest,
+    FileKind, LanServerStatus, RenameChange, RenameIssue, SpaceUsage,
 };
 use crate::tls::{
     build_rustls_config, detect_lan_endpoints, ensure_rustls_provider, ensure_tls_certificate,
@@ -843,14 +843,20 @@ async fn api_patch_file(
     Ok(Json(updated))
 }
 
+#[derive(Deserialize)]
+struct DeleteFileQuery {
+    revision: Option<u64>,
+}
+
 async fn api_delete_file(
+    Query(query): Query<DeleteFileQuery>,
     State(vault): State<Arc<VaultManager>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<serde_json::Value>> {
     require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
-    vault.delete_file(&id).await?;
+    vault.delete_file_if_current(&id, query.revision).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1298,6 +1304,15 @@ async fn api_scan_similar(
     Ok(Json(vault.scan_similar(id).await?))
 }
 
+async fn api_duplicate_review(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+    Json(req): Json<DuplicateReviewRequest>,
+) -> VaultResult<Json<DuplicateReview>> {
+    require_lan_auth(&vault, &headers)?;
+    Ok(Json(vault.duplicate_review(req)?))
+}
+
 async fn api_scan_duplicates(
     State(vault): State<Arc<VaultManager>>,
     headers: HeaderMap,
@@ -1439,6 +1454,7 @@ pub fn build_lan_router(vault: Arc<VaultManager>) -> Router {
     let organization_routes = Router::new()
         .route("/api/batch/rename/preview", post(api_rename_preview))
         .route("/api/batch/rename", post(api_batch_rename))
+        .route("/api/duplicates/review/state", post(api_duplicate_review))
         .route("/api/duplicates/{id}/trash", post(api_trash_duplicates))
         .layer(DefaultBodyLimit::max(40 * 1024 * 1024));
 

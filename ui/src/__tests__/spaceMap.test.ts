@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildSpaceTree, followSteps, packSpaceMap, visibleBlocks, type UsageFile,
+  buildSpaceTree, followSteps, packSpaceMap, visibleBlocks, hitSpaceMap, kindBreakdown, nestedSpaceMap, tileTrail, type UsageFile,
 } from "../components/organization/spaceMap";
 import type { SpaceUsage } from "../types";
 
@@ -39,6 +39,34 @@ describe("Vault space map", () => {
     const root = buildSpaceTree(data, "size", "folders");
     expect(root.bytes).toBe(512);
     expect(root.count).toBe(1);
+    const cells = nestedSpaceMap(root, 540, 380);
+    expect(cells.length).toBeLessThan(24);
+    expect(cells.at(-1)?.header).toBe(0);
+  });
+
+  it("lays out visible grandchildren, reserves clickable headers and drills into their full ancestry", () => {
+    const data = usage([file("vacation", 820, "b"), file("other", 82, "b"), file("note", 44, "a"), file("root", 141)], [
+      { id: "a", parent_id: null, name: "A" }, { id: "b", parent_id: "a", name: "B" },
+    ]);
+    const root = buildSpaceTree(data, "size", "folders");
+    const cells = nestedSpaceMap(root, 980, 460);
+    expect(cells).toHaveLength(6);
+    const inner = cells.find(c => c.node.name === "B")!;
+    const child = cells.find(c => c.node.name === "vacation")!;
+    expect(child.parent).toBe(inner);
+    expect(hitSpaceMap(cells, inner.x + 10, inner.y + 10)).toBe(inner);
+    expect(hitSpaceMap(cells, child.x + 1, child.y + 1)).toBe(child);
+    expect(hitSpaceMap(cells, -1, 0)).toBeUndefined();
+    expect(followSteps(root, tileTrail(inner)).map(n => n.name)).toEqual(["A", "B"]);
+    for (const cell of cells) {
+      if (cell.parent) {
+        const p = cell.parent;
+        expect(cell.y).toBeGreaterThanOrEqual(p.y + p.header);
+        expect(cell.x).toBeGreaterThan(p.x);
+        expect(cell.x + cell.w).toBeLessThan(p.x + p.w);
+        expect(cell.y + cell.h).toBeLessThan(p.y + p.h);
+      }
+    }
   });
 
   it.each([[324, 205], [810, 410], [272, 500]])("fills %d × %d without overlap or area distortion", (w, h) => {
@@ -67,9 +95,15 @@ describe("Vault space map", () => {
     const data = usage(Array.from({ length: 3001 }, (_, i) => file(String(i), 7)));
     const root = buildSpaceTree(data, "size", "files");
     const blocks = visibleBlocks(root.children, root.bytes, 370, 230);
-    expect(blocks.length).toBeLessThanOrEqual(16);
-    expect(blocks.flatMap(block => block.children)).toEqual(root.children);
-    const last = blocks.at(-1)!;
+    expect(blocks.length).toBe(3001);
+    const compact = visibleBlocks(root.children, root.bytes, 168, 149);
+    expect(compact.length).toBeLessThanOrEqual(10);
+    expect(kindBreakdown(compact[0])).toEqual([["text", compact[0].bytes]]);
+    const tiny = visibleBlocks(root.children, root.bytes, 48, 48);
+    expect(tiny.length).toBeGreaterThan(1);
+    expect(tiny.every(n => n.count < root.count)).toBe(true);
+    expect(compact.flatMap(block => block.children).sort((a, b) => a.name.localeCompare(b.name))).toEqual(root.children);
+    const last = compact.find(block => block.range?.[1] === 3001)!;
     expect(followSteps(root, [last])[0].children.at(-1)).toBe(root.children.at(-1));
     expect(last.count).toBeLessThan(500);
     expect(visibleBlocks(root.children, 0, 110, 120)).toEqual([]);

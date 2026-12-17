@@ -115,6 +115,11 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
         ),
         (Method::POST, "/api/duplicates/qa".into(), None),
         (Method::POST, "/api/duplicates/qa/similar".into(), None),
+        (
+            Method::POST,
+            "/api/duplicates/review/state".into(),
+            Some(r#"{"revision":0,"file_ids":[]}"#),
+        ),
         (Method::GET, "/api/space".into(), None),
         (Method::GET, "/api/duplicates/qa".into(), None),
         (Method::DELETE, "/api/duplicates/qa".into(), None),
@@ -143,6 +148,11 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
             Some(r#"{"name":"z.md"}"#),
         ),
         (Method::DELETE, format!("/api/files/{}", note.id), None),
+        (
+            Method::DELETE,
+            format!("/api/files/{}?revision=0", note.id),
+            None,
+        ),
         (Method::GET, format!("/api/files/{}/stream", note.id), None),
         (Method::GET, format!("/api/files/{}/details", note.id), None),
         (Method::GET, format!("/api/files/{}/thumb", note.id), None),
@@ -292,6 +302,11 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
         ),
         (Method::DELETE, format!("/api/files/{}", note.id), None),
         (
+            Method::DELETE,
+            format!("/api/files/{}?revision=0", note.id),
+            None,
+        ),
+        (
             Method::PUT,
             format!("/api/files/{}/thumb", note.id),
             Some("raw"),
@@ -381,6 +396,22 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
     );
 
     // Read-only allowed endpoints MUST still return 200 OK
+    let review = app
+        .clone()
+        .oneshot(make_req(
+            Method::POST,
+            "/api/duplicates/review/state",
+            Some(&session),
+            Some(r#"{"revision":0,"file_ids":[]}"#),
+            peer,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(review.status(), StatusCode::OK);
+    assert!(review.headers()["cache-control"]
+        .to_str()
+        .unwrap()
+        .contains("no-store"));
     let deep = app
         .clone()
         .oneshot(make_req(

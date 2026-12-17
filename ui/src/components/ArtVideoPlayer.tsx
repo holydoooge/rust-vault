@@ -2,8 +2,8 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Artplayer from "artplayer";
 import type Hls from "hls.js";
-import { Activity, Check, Repeat1, SkipBack, SkipForward } from "lucide-react";
-import type { VideoQualitiesResponse, VideoQualityOption } from "../types";
+import { Activity, Check, ListEnd, ListVideo, Repeat1, SkipBack, SkipForward } from "lucide-react";
+import type { VideoPlayMode, VideoQualitiesResponse, VideoQualityOption } from "../types";
 import { vaultApi } from "../api";
 import { bindFullscreenVideoSwipe } from "../fullscreenVideoSwipe";
 import { tGlobal, translate, useI18n, type AppLocale } from "../i18n";
@@ -32,9 +32,11 @@ interface ArtVideoPlayerProps {
   url: string;
   onPrevious?: () => void;
   onNext?: () => void;
+  nextPagePending?: boolean;
   playbackRate: number;
   isDesktop?: boolean;
-  loop?: boolean;
+  fileId?: string;
+  playMode?: VideoPlayMode;
   fileName?: string;
   fileSize?: number;
   qualities?: VideoQualityOption[];
@@ -42,7 +44,7 @@ interface ArtVideoPlayerProps {
   selectedQuality?: string;
   resolveQualityUrl?: (qualityId: string) => Promise<string>;
   onPlaybackRateChange?: (rate: number) => void;
-  onLoopChange?: (loop: boolean) => void;
+  onPlayModeChange?: (mode: VideoPlayMode) => void;
   onQualityChange?: (qualityId: string) => void;
   onWebFullscreenChange?: (active: boolean) => void;
   onVideoDimensions?: (dims: { width: number; height: number } | null) => void;
@@ -91,6 +93,18 @@ function detectMobileDevice(): boolean {
 
 const LOOP_ONE_ICON_SVG =
   '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/></svg>';
+
+const PLAY_MODES = ["stop", "repeat-one", "sequential"] as const;
+const MODE_ICONS = {
+  stop: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 5h12M4 11h7M4 17h4"/><rect x="14" y="13" width="6" height="6" rx="1"/></svg>',
+  "repeat-one": LOOP_ONE_ICON_SVG,
+  sequential: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h17M3 11h8M3 17h6"/><path d="M15 10v10l7-5z" fill="currentColor"/></svg>',
+};
+const modeLabel = (mode: VideoPlayMode) => tGlobal(mode === "repeat-one" ? "video.loop" : `video.${mode}`);
+const nextMode = (mode: VideoPlayMode) => PLAY_MODES[(PLAY_MODES.indexOf(mode) + 1) % PLAY_MODES.length];
+const modeHint = (mode: VideoPlayMode) => tGlobal("video.changeMode", {
+  mode: modeLabel(mode), next: modeLabel(nextMode(mode)),
+});
 
 const QUALITY_ICON_SVG =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 15V9"/><path d="M11 15V9"/><path d="M7 12h4"/><path d="M15 9h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2V9z"/></svg>';
@@ -194,7 +208,7 @@ const NATIVE_FS_OFF_SVG =
   '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
 
 // Explicit root Settings menu ordering:
-// Quality first -> Playback Rate -> Loop -> Stats -> Aspect Ratio -> Flip (bottom)
+// Quality first -> Playback Rate -> Play mode -> Stats -> Aspect Ratio -> Flip (bottom)
 const SETTING_SORT_ORDER: Record<string, number> = {
   rvQualitySetting: 10,
   "playback-rate": 20,
@@ -259,9 +273,11 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       url,
       onPrevious,
       onNext,
+      nextPagePending,
       playbackRate,
       isDesktop: isDesktopProp,
-      loop = false,
+      fileId,
+      playMode = "stop",
       fileName,
       fileSize,
       qualities,
@@ -269,7 +285,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       selectedQuality = "original",
       resolveQualityUrl,
       onPlaybackRateChange,
-      onLoopChange,
+      onPlayModeChange,
       onQualityChange,
       onWebFullscreenChange,
       onVideoDimensions,
@@ -288,15 +304,16 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
     const pausedByWindowRef = useRef(false);
     const activeQualityRef = useRef(selectedQuality);
     activeQualityRef.current = selectedQuality;
-    const syncLoopRef = useRef<((next: boolean) => void) | null>(null);
-    const toggleLoopFromMenuRef = useRef<(() => void) | null>(null);
+    const syncModeRef = useRef<((next: VideoPlayMode) => void) | null>(null);
+    const pendingAdvance = useRef<(() => void) | null>(null);
+    const cycleModeRef = useRef<(() => void) | null>(null);
     const switchQualityRef = useRef<((qualityId: string) => Promise<void>) | null>(null);
     const toggleStatsRef = useRef<
       ((next: boolean, opts?: { fromSetting?: boolean }) => void) | null
     >(null);
     const sampleStatsNowRef = useRef<(() => void) | null>(null);
-    const loopPropRef = useRef(loop);
-    loopPropRef.current = loop;
+    const modeRef = useRef(playMode);
+    modeRef.current = playMode;
     const playbackRateRef = useRef(playbackRate);
     playbackRateRef.current = playbackRate;
     const mediaMetaRef = useRef({ fileName: effectiveFileName, fileSize, qualities, qualityMeta });
@@ -338,16 +355,22 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
 
     const callbacksRef = useRef({
       resolveQualityUrl,
+      fileId,
+      onNext,
+      nextPagePending,
       onPlaybackRateChange,
-      onLoopChange,
+      onPlayModeChange,
       onQualityChange,
       onWebFullscreenChange,
       onVideoDimensions,
     });
     callbacksRef.current = {
       resolveQualityUrl,
+      fileId,
+      onNext,
+      nextPagePending,
       onPlaybackRateChange,
-      onLoopChange,
+      onPlayModeChange,
       onQualityChange,
       onWebFullscreenChange,
       onVideoDimensions,
@@ -411,11 +434,32 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       const WEB_ROTATE_CLASS = "art-auto-orientation";
       let lockedNativeOrientation = false;
       let nativeFsBtnEl: HTMLElement | null = null;
-      let loopBtnEl: HTMLElement | null = null;
-      let loopEnabled = Boolean(loopPropRef.current);
-      let setLoopRef:
-        | ((next: boolean, opts?: { fromSetting?: boolean; silent?: boolean }) => void)
-        | null = null;
+      let modeButton: HTMLElement | null = null;
+      let mode = modeRef.current;
+      let loopEnabled = mode === "repeat-one";
+      let activeFileId = fileId;
+      let ended = false;
+      let applyMode: ((next: VideoPlayMode, opts?: { fromSetting?: boolean; silent?: boolean }) => void) | null = null;
+
+      const updateModeButton = () => {
+        if (!modeButton) return;
+        modeButton.innerHTML = MODE_ICONS[mode];
+        modeButton.style.color = mode === "stop" ? "" : "#10b981";
+        modeButton.dataset.playMode = mode;
+        modeButton.setAttribute("aria-label", modeHint(mode));
+      };
+      const modeSetting = () => ({
+        name: "rvLoopSetting",
+        html: tGlobal("video.playMode"),
+        icon: MODE_ICONS.sequential,
+        tooltip: modeLabel(mode),
+        selector: PLAY_MODES.map(value => ({ value, default: value === mode, html: modeLabel(value) })),
+        onSelect(item: unknown) {
+          const value = (item as { value: VideoPlayMode }).value;
+          applyMode?.(value, { fromSetting: true });
+          return modeLabel(value);
+        },
+      });
 
       const art = new Artplayer({
         container,
@@ -453,18 +497,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
           controlsList: "nodownload",
         } as Record<string, unknown>,
         settings: [
-          {
-            name: "rvLoopSetting",
-            html: tGlobal("video.loop"),
-            icon: LOOP_ONE_ICON_SVG,
-            tooltip: loopEnabled ? tGlobal("common.enabled") : tGlobal("common.disabled"),
-            switch: loopEnabled,
-            onSwitch(item) {
-              const next = !item.switch;
-              setLoopRef?.(next, { fromSetting: true });
-              return next;
-            },
-          },
+          modeSetting(),
           {
             name: "rvStatsSetting",
             html: tGlobal("video.stats"),
@@ -483,19 +516,22 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
             name: "rvLoop",
             position: "right",
             index: 10,
-            html: LOOP_ONE_ICON_SVG,
-            tooltip: loopEnabled ? tGlobal("video.loopOff") : tGlobal("video.loopOn"),
+            html: MODE_ICONS[mode],
+            tooltip: modeHint(mode),
             mounted(el) {
-              loopBtnEl = el;
-              el.style.color = loopEnabled ? "#10b981" : "";
-              el.setAttribute(
-                "aria-label",
-                loopEnabled ? tGlobal("video.loopOff") : tGlobal("video.loopOn")
-              );
-              el.setAttribute("aria-pressed", String(loopEnabled));
+              modeButton = el;
+              el.setAttribute("role", "button");
+              el.tabIndex = 0;
+              el.onkeydown = event => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat) applyMode?.(nextMode(mode));
+              };
+              updateModeButton();
             },
             click() {
-              setLoopRef?.(!loopEnabled);
+              applyMode?.(nextMode(mode));
             },
           },
           {
@@ -515,7 +551,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         ],
       });
 
-      // Ensure native <video>.loop mirrors initial global loop preference right away
+      // Ensure native <video>.loop mirrors the initial repeat mode right away
       pausedByWindowRef.current = typeof document !== "undefined" && document.hidden;
       art.option.loop = loopEnabled;
       art.template.$video.loop = loopEnabled;
@@ -528,6 +564,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       );
 
       const pausePlaybackForWindow = () => {
+        pendingAdvance.current = null;
         pausedByWindowRef.current = true;
         finishSwipe(false);
         if (art.isDestroy) return;
@@ -546,7 +583,12 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         }
       };
 
+      const resetEnd = () => {
+        ended = false;
+        pendingAdvance.current = null;
+      };
       const onVideoPlayUserResume = () => {
+        resetEnd();
         if (typeof document === "undefined" || !document.hidden) {
           pausedByWindowRef.current = false;
         }
@@ -917,56 +959,25 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         }
       };
 
-      const applyLoopState = (
-        next: boolean,
-        opts?: { fromSetting?: boolean; silent?: boolean }
-      ) => {
-        const fromSetting = opts?.fromSetting ?? false;
-        const silent = opts?.silent ?? false;
-        loopEnabled = next;
-        art.option.loop = next;
-        art.template.$video.loop = next;
-        const label = next ? tGlobal("video.loopOff") : tGlobal("video.loopOn");
-        if (loopBtnEl) {
-          loopBtnEl.style.color = next ? "#10b981" : "";
-          loopBtnEl.setAttribute("aria-label", label);
-          loopBtnEl.setAttribute("aria-pressed", String(next));
+      applyMode = (next, opts) => {
+        if (mode === next) return;
+        pendingAdvance.current = null;
+        mode = next;
+        loopEnabled = mode === "repeat-one";
+        art.option.loop = loopEnabled;
+        art.template.$video.loop = loopEnabled;
+        updateModeButton();
+        if (!opts?.fromSetting) {
+          art.setting.update(modeSetting());
+          reorderPlayerSettings(art);
         }
-        if (!fromSetting) {
-          try {
-            art.setting.update({
-              name: "rvLoopSetting",
-              html: tGlobal("video.loop"),
-              icon: LOOP_ONE_ICON_SVG,
-              tooltip: next ? tGlobal("common.enabled") : tGlobal("common.disabled"),
-              switch: next,
-              onSwitch(item) {
-                const toggled = !item.switch;
-                setLoopRef?.(toggled, { fromSetting: true });
-                return toggled;
-              },
-            });
-            reorderPlayerSettings(art);
-          } catch {
-            // ignore if setting panel is unavailable
-          }
-        }
-        if (!silent) {
-          callbacksRef.current.onLoopChange?.(next);
-          art.notice.show = next
-            ? tGlobal("video.loopEnabledNotice")
-            : tGlobal("video.loopDisabledNotice");
+        if (!opts?.silent) {
+          callbacksRef.current.onPlayModeChange?.(mode);
+          art.notice.show = modeLabel(mode);
         }
       };
-      setLoopRef = applyLoopState;
-      toggleLoopFromMenuRef.current = () => {
-        applyLoopState(!loopEnabled);
-      };
-      syncLoopRef.current = (next: boolean) => {
-        if (next !== loopEnabled) {
-          applyLoopState(next, { silent: true });
-        }
-      };
+      cycleModeRef.current = () => applyMode?.(nextMode(mode));
+      syncModeRef.current = next => applyMode?.(next, { silent: true });
 
       artRef.current = art;
       if (playbackRate !== 1) {
@@ -1186,6 +1197,8 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         if (source === currentSource || art.isDestroy) return;
         finishSwipe(false);
         currentSource = source;
+        activeFileId = callbacksRef.current.fileId;
+        resetEnd();
         // Invalidate pending quality probes before replacing the previous stream.
         ++switchSeqRef.current;
         destroyHlsInstance();
@@ -1223,6 +1236,24 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
       art.on("video:loadedmetadata", () => {
         reportVideoDimensions();
         if (!lastReportedDims) callbacksRef.current.onVideoDimensions?.(null);
+      });
+
+      art.on("video:seeking", resetEnd);
+      art.on("video:ended", () => {
+        if (ended || mode !== "sequential" || activeFileId !== callbacksRef.current.fileId ||
+          art.isDestroy || document.hidden || pausedByWindowRef.current) return;
+        ended = true;
+        // Keep the same player and fullscreen host. Use the same filtered and
+        // sorted neighbour as the Next button, including a late page fetch.
+        const advance = () => {
+          pendingAdvance.current = null;
+          if (mode === "sequential" && activeFileId === callbacksRef.current.fileId &&
+            !art.isDestroy && !document.hidden && !pausedByWindowRef.current) {
+            callbacksRef.current.onNext?.();
+          }
+        };
+        if (callbacksRef.current.onNext) advance();
+        else if (callbacksRef.current.nextPagePending) pendingAdvance.current = advance;
       });
 
       art.on("video:ratechange", () => {
@@ -1305,7 +1336,7 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         }
       };
 
-      // Desktop mouse right-click opens our custom stats/loop menu.
+      // Desktop mouse right-click opens our custom stats/playback mode menu.
       // Mobile / touch long-press NEVER opens this menu (and still blocks browser's native
       // callout menu) so mobile long-press is dedicated cleanly to Artplayer fastForward!
       const onPlayerContextMenu = (e: MouseEvent) => {
@@ -1437,16 +1468,17 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         resizeObserver?.disconnect();
         window.removeEventListener("resize", syncOrientationWithViewport);
         orientationApi?.removeEventListener?.("change", syncOrientationWithViewport);
-        syncLoopRef.current = null;
-        toggleLoopFromMenuRef.current = null;
+        syncModeRef.current = null;
+        cycleModeRef.current = null;
         changeSource.current = null;
         ++switchSeqRef.current;
         switchQualityRef.current = null;
         toggleStatsRef.current = null;
         nativeFsControlsRef.current = null;
         nativeFsBtnEl = null;
-        loopBtnEl = null;
-        setLoopRef = null;
+        pendingAdvance.current = null;
+        modeButton = null;
+        applyMode = null;
         setPlayerHostEl(null);
         setCtxMenu(null);
         destroyHlsInstance();
@@ -1497,8 +1529,13 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
     }, [playbackRate]);
 
     useEffect(() => {
-      syncLoopRef.current?.(Boolean(loop));
-    }, [loop]);
+      syncModeRef.current?.(playMode);
+    }, [playMode]);
+
+    useEffect(() => {
+      if (onNext) pendingAdvance.current?.();
+      else if (!nextPagePending) pendingAdvance.current = null;
+    }, [onNext, nextPagePending]);
 
     useEffect(() => {
       const art = artRef.current;
@@ -1828,16 +1865,17 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  toggleLoopFromMenuRef.current?.();
+                  cycleModeRef.current?.();
                   setCtxMenu(null);
                 }}
                 className="w-full px-3 py-2 flex items-center justify-between gap-2 hover:bg-white/10 transition cursor-pointer text-left"
               >
                 <span className="flex items-center gap-2">
-                  <Repeat1 className="w-3.5 h-3.5 text-zinc-300" />
-                  <span>{t("video.loop")}</span>
+                  {playMode === "stop" ? <ListEnd className="size-3.5" /> : playMode === "repeat-one"
+                    ? <Repeat1 className="size-3.5 text-emerald-400" /> : <ListVideo className="size-3.5 text-emerald-400" />}
+                  <span>{modeLabel(playMode)}</span>
                 </span>
-                {loop && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                <span className="opacity-70">→ {modeLabel(nextMode(playMode))}</span>
               </button>
             </div>,
             playerHostEl

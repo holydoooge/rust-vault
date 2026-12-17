@@ -23,7 +23,7 @@ import {
   Info,
   Copy,
 } from "lucide-react";
-import type { AudioDesktopView, AudioPlayMode, FileEntry, VideoQualitiesResponse } from "../types";
+import type { AudioDesktopView, AudioPlayMode, FileEntry, VideoPlayMode, VideoQualitiesResponse } from "../types";
 import { vaultApi } from "../api";
 import { formatBytes, formatDate, isCopyableRasterImage } from "../utils";
 import { detectTextFormat } from "../textFormats";
@@ -49,10 +49,11 @@ const LazyMusicPlayer = React.lazy(loadMusicPlayer);
 interface PreviewModalProps {
   file: FileEntry;
   siblings: FileEntry[];
+  nextPagePending?: boolean;
   isDesktop: boolean;
   readOnly: boolean;
-  videoLoop?: boolean;
-  onVideoLoopChange?: (loop: boolean) => void;
+  videoPlayMode?: VideoPlayMode;
+  onVideoPlayModeChange?: (mode: VideoPlayMode) => void;
   audioPlayMode?: AudioPlayMode;
   onAudioPlayModeChange?: (mode: AudioPlayMode) => void;
   audioDesktopView?: AudioDesktopView;
@@ -77,10 +78,11 @@ type TextMode = "preview" | "split" | "edit";
 export const PreviewModal: React.FC<PreviewModalProps> = ({
   file,
   siblings,
+  nextPagePending,
   isDesktop,
   readOnly,
-  videoLoop,
-  onVideoLoopChange,
+  videoPlayMode,
+  onVideoPlayModeChange,
   audioPlayMode,
   onAudioPlayModeChange,
   audioDesktopView,
@@ -146,9 +148,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     mode: "swipe" | "pan";
   } | null>(null);
 
-  // Playback speed & Artplayer Web Fullscreen / adaptive aspect ratio / global loop state
+  // Playback speed & Artplayer Web Fullscreen / adaptive aspect ratio / session playback mode
   const [playbackRate, setPlaybackRate] = useState(1);
-  const [localVideoLoop, setLocalVideoLoop] = useState(false);
+  const [localVideoPlayMode, setLocalVideoPlayMode] = useState<VideoPlayMode>("stop");
   const [localAudioPlayMode, setLocalAudioPlayMode] = useState<AudioPlayMode>("list-loop");
   const [localAudioDesktopView, setLocalAudioDesktopView] = useState<AudioDesktopView>("split");
   const [webFullscreen, setWebFullscreen] = useState(false);
@@ -167,13 +169,13 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         encoder: videoQualities?.encoder ? ` (${videoQualities.encoder})` : "",
       });
 
-  const effectiveVideoLoop = videoLoop ?? localVideoLoop;
-  const handleVideoLoopChange = React.useCallback(
-    (next: boolean) => {
-      setLocalVideoLoop(next);
-      onVideoLoopChange?.(next);
+  const effectiveVideoPlayMode = videoPlayMode ?? localVideoPlayMode;
+  const handleVideoPlayModeChange = React.useCallback(
+    (next: VideoPlayMode) => {
+      setLocalVideoPlayMode(next);
+      onVideoPlayModeChange?.(next);
     },
-    [onVideoLoopChange]
+    [onVideoPlayModeChange]
   );
 
   const effectiveAudioPlayMode = audioPlayMode ?? localAudioPlayMode;
@@ -1066,7 +1068,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                       fileName={file.name}
                       fileSize={file.size}
                       playbackRate={playbackRate}
-                      loop={effectiveVideoLoop}
+                      fileId={file.id}
+                      nextPagePending={nextPagePending}
+                      playMode={effectiveVideoPlayMode}
                       qualities={videoQualities?.options}
                       qualityMeta={videoQualities}
                       selectedQuality={selectedQuality}
@@ -1077,7 +1081,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                         return vaultApi.getHlsPlaylistUrl(file.id, qualityId);
                       }}
                       onPlaybackRateChange={(r) => setPlaybackRate(r)}
-                      onLoopChange={handleVideoLoopChange}
+                      onPlayModeChange={handleVideoPlayModeChange}
                       onQualityChange={(qId) => {
                         setSelectedQuality(qId);
                         if (qId === "original") {

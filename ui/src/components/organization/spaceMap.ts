@@ -103,32 +103,25 @@ export function followSteps(root: SpaceNode, steps: SpaceStep[]) {
   return trail;
 }
 
+// Keep individual cells while they can still be seen. Subpixel files are
+// bundled into drillable ranges, so a huge folder cannot allocate one DOM
+// element per file or reduce the entire map to a single "other" rectangle.
 export function visibleBlocks(items: SpaceNode[], total: number, width: number, height: number) {
-  if (total <= 0 || !width || !height) return [];
-  const visible: SpaceNode[] = [];
-  const area = width * height;
-  const max = Math.min(16, Math.max(5, Math.floor(area / 9200)));
-  for (const item of items) {
-    if (item.bytes <= 0 || visible.length >= max || item.bytes * area / total < 4700) break;
-    visible.push(item);
-  }
-  // A folder of thousands of similarly sized files would otherwise be
-  // almost entirely "more", with a new "more" button at every level.
-  if (!visible.length && items.length > max) {
-    for (let i = 0; i < max; i++) {
-      const start = Math.floor(i * items.length / max);
-      const end = Math.floor((i + 1) * items.length / max);
-      const block = end - start === 1 ? items[start] : section(items, start, end);
-      if (block.bytes > 0) visible.push(block);
-    }
-    return visible;
-  }
-  if (!visible.length) return items.filter(n => n.bytes > 0);
-  const remaining = items.length - visible.length;
-  if (remaining === 1 && items.at(-1)!.bytes > 0) visible.push(items.at(-1)!);
-  else if (remaining > 1) {
-    const others = section(items, visible.length, items.length, true);
-    if (others.bytes > 0) visible.push(others);
+  if (total <= 0 || width <= 0 || height <= 0) return [];
+  let end = items.length;
+  while (end && !items[end - 1].bytes) end--;
+  const pixelsPerByte = width * height / total;
+  let start = 0;
+  while (start < end && items[start].bytes * pixelsPerByte >= 12) start++;
+  if (end - start <= 1) return items.slice(0, end);
+  const visible = items.slice(0, start);
+  const tail = total - visible.reduce((sum, item) => sum + item.bytes, 0);
+  const buckets = Math.max(start ? 1 : 2, Math.min(end - start, Math.floor(tail * pixelsPerByte / 2500)));
+  // Retain the original child indexes so the list and the map share navigation.
+  for (let i = 0; i < buckets; i++) {
+    const from = start + Math.floor(i * (end - start) / buckets);
+    const to = start + Math.floor((i + 1) * (end - start) / buckets);
+    visible.push(to === from + 1 ? items[from] : section(items, from, to, buckets === 1));
   }
   return visible.sort(descending);
 }
@@ -167,4 +160,62 @@ export function packSpaceMap(blocks: SpaceNode[], width: number, height: number)
     else { y += thickness; h -= thickness; }
   }
   return tiles;
+}
+
+export function kindBreakdown(root: SpaceNode) {
+  const totals = new Map<FileKind, number>();
+  const pending = [root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.file) totals.set(node.file.kind, (totals.get(node.file.kind) ?? 0) + node.bytes);
+    else for (const child of node.children) pending.push(child);
+  }
+  return [...totals].sort((a, b) => b[1] - a[1]);
+}
+
+export interface MapTile extends Tile {
+  parent?: MapTile;
+  header: number;
+}
+
+// Paint parents before children. Each submap uses only its parent's interior,
+// leaving the folder's title strip reachable even many levels down.
+export function nestedSpaceMap(root: SpaceNode, width: number, height: number): MapTile[] {
+  const result: MapTile[] = [];
+  const pending: { node: SpaceNode; parent?: MapTile; x: number; y: number; w: number; h: number }[] = [
+    { node: root, x: 0, y: 0, w: width, h: height },
+  ];
+  while (pending.length) {
+    const { node, parent, x, y, w, h } = pending.pop()!;
+    const blocks = visibleBlocks(node.children, node.bytes, w, h);
+    for (const cell of packSpaceMap(blocks, w, h)) {
+      const expand = !cell.node.range && cell.node.children.length > 0 && cell.w >= 36 && cell.h >= 36;
+      const header = expand ? (cell.w < 90 || cell.h < 64 ? 17 : 22) : 0;
+      const tile = { ...cell, x: x + cell.x, y: y + cell.y, parent, header };
+      result.push(tile);
+      if (expand) {
+        pending.push({
+          node: cell.node, parent: tile, x: tile.x + 2, y: tile.y + header,
+          w: tile.w - 4, h: tile.h - header - 2,
+        });
+      }
+    }
+  }
+  return result;
+}
+
+// Later layers take precedence, including small files inside a large directory.
+export function hitSpaceMap(tiles: MapTile[], x: number, y: number) {
+  for (let i = tiles.length - 1; i >= 0; i--) {
+    const cell = tiles[i];
+    if (x >= cell.x && x < cell.x + cell.w && y >= cell.y && y < cell.y + cell.h) return cell;
+  }
+}
+
+export function tileTrail(tile: MapTile) {
+  const path: SpaceNode[] = [];
+  for (let current: MapTile | undefined = tile; current; current = current.parent) {
+    path.push(current.node);
+  }
+  return path.reverse();
 }

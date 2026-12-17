@@ -1798,6 +1798,75 @@ describe("12. Mobile WebUI Optimization (Drawer, Quick Sheet, Touch Menu & Swipe
     expect(player.querySelector(".rv-episode-controls")).toBeNull();
   });
 
+  it("plays sequentially once per end, keeps fullscreen, skips other kinds and stops at the last video", async () => {
+    const first: FileEntry = { ...sampleActiveFile, id: "a", name: "first.mp4", kind: "video", mime_type: "video/mp4" };
+    const last = { ...first, id: "b", name: "last.mp4" };
+    const onSelectFile = vi.fn();
+    mockVaultApi.getStreamUrl.mockImplementation(async (id: string) => `/api/files/${id}/stream`);
+    const preview = (file: FileEntry) => (
+      <DialogProvider>
+        <PreviewModal file={file} siblings={[first, sampleActiveFile, last]} isDesktop readOnly={false}
+          onClose={vi.fn()} onSelectFile={onSelectFile} onFileUpdated={vi.fn()} />
+      </DialogProvider>
+    );
+    const { rerender } = render(preview(first));
+    const player = (await screen.findByRole("button", { name: "下一集" })).closest(".art-video-player")!;
+    const video = player.querySelector("video")!;
+    const mode = player.querySelector(".art-control-rvLoop")!;
+    fireEvent.ended(video);
+    expect(onSelectFile).not.toHaveBeenCalled();
+    fireEvent.click(mode);
+    expect(video.loop).toBe(true);
+    fireEvent.ended(video);
+    expect(onSelectFile).not.toHaveBeenCalled();
+    fireEvent.click(mode);
+    fireEvent.click(player.querySelector(".art-control-fullscreenWeb")!);
+    fireEvent.ended(video);
+    fireEvent.ended(video);
+    expect(onSelectFile).toHaveBeenCalledExactlyOnceWith(last);
+    rerender(preview(last));
+    await waitFor(() => expect(video.src).toContain("/api/files/b/stream"));
+    expect(mode).toHaveAttribute("data-play-mode", "sequential");
+    expect(player).toHaveClass("art-fullscreen-web");
+    fireEvent.play(video);
+    fireEvent.ended(video);
+    expect(onSelectFile).toHaveBeenCalledTimes(1);
+    expect(video.loop).toBe(false);
+    fireEvent.keyDown(mode, { key: "Enter" });
+    expect(mode).toHaveAttribute("data-play-mode", "stop");
+  });
+
+  it("uses a late video neighbour only while still waiting at the end of this episode", async () => {
+    const first: FileEntry = { ...sampleActiveFile, id: "late-a", name: "a.mp4", kind: "video", mime_type: "video/mp4" };
+    const last = { ...first, id: "late-b", name: "b.mp4" };
+    const onSelectFile = vi.fn();
+    mockVaultApi.getStreamUrl.mockResolvedValue("/api/files/late-a/stream");
+    const preview = (entries: FileEntry[], loading = false) => (
+      <DialogProvider>
+        <PreviewModal file={first} siblings={entries} nextPagePending={loading} videoPlayMode="sequential" isDesktop={false} readOnly
+          onClose={vi.fn()} onSelectFile={onSelectFile} onFileUpdated={vi.fn()} />
+      </DialogProvider>
+    );
+    const { rerender } = render(preview([first]));
+    const mode = await screen.findByRole("button", { name: /顺序播放.*播完暂停/ });
+    const video = mode.closest(".art-video-player")!.querySelector("video")!;
+    // A later library update must not restart a playlist that already ended.
+    fireEvent.ended(video);
+    rerender(preview([first, last]));
+    expect(onSelectFile).not.toHaveBeenCalled();
+    rerender(preview([first], true));
+    fireEvent.play(video);
+    fireEvent.ended(video);
+    fireEvent.seeking(video);
+    rerender(preview([first, last]));
+    expect(onSelectFile).not.toHaveBeenCalled();
+    rerender(preview([first], true));
+    fireEvent.ended(video);
+    rerender(preview([first, last]));
+    rerender(preview([first, last]));
+    expect(onSelectFile).toHaveBeenCalledExactlyOnceWith(last);
+  });
+
   it("auto-rotates landscape videos in mobile Web Fullscreen without a manual rotate control", async () => {
     const onClose = vi.fn();
     const vid: FileEntry = {
@@ -1846,15 +1915,20 @@ describe("12. Mobile WebUI Optimization (Drawer, Quick Sheet, Touch Menu & Swipe
       expect(screen.queryByRole("button", { name: "全屏播放" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "网页满屏" })).not.toBeInTheDocument();
 
-      // Single-video loop toggle updates video.loop & aria-pressed cleanly
+      // The three modes share one control. Only repeat-one enables native looping.
       expect(videoBefore.loop).toBe(false);
-      expect(loopCtrl.getAttribute("aria-pressed")).toBe("false");
+      expect(loopCtrl).toHaveAttribute("data-play-mode", "stop");
+      expect(loopCtrl).toHaveAccessibleName(/播完暂停.*单集循环/);
       fireEvent.click(loopCtrl);
       expect(videoBefore.loop).toBe(true);
-      expect(loopCtrl.getAttribute("aria-pressed")).toBe("true");
+      expect(loopCtrl).toHaveAttribute("data-play-mode", "repeat-one");
       fireEvent.click(loopCtrl);
       expect(videoBefore.loop).toBe(false);
-      expect(loopCtrl.getAttribute("aria-pressed")).toBe("false");
+      expect(loopCtrl).toHaveAttribute("data-play-mode", "sequential");
+      expect(loopCtrl).toHaveAccessibleName(/顺序播放.*播完暂停/);
+      fireEvent.click(loopCtrl);
+      expect(loopCtrl).toHaveAttribute("data-play-mode", "stop");
+      expect(videoBefore.loop).toBe(false);
 
       // Clicking native fullscreen works synchronously even before `loadedmetadata` with `{ navigationUI: "hide" }`,
       // and falls back to <video>.webkitEnterFullscreen() if container requestFullscreen rejects
@@ -2073,7 +2147,7 @@ describe("12. Mobile WebUI Optimization (Drawer, Quick Sheet, Touch Menu & Swipe
     const loopCtrl1 = document.querySelector(".art-control-rvLoop") as HTMLElement;
     fireEvent.click(loopCtrl1);
     expect(video1.loop).toBe(true);
-    expect(loopCtrl1.getAttribute("aria-pressed")).toBe("true");
+    expect(loopCtrl1).toHaveAttribute("data-play-mode", "repeat-one");
 
     // Switch to 1920x1080 landscape video -> resets & adapts to 16:9, AND keeps loop ON!
     rerender(
@@ -2097,7 +2171,7 @@ describe("12. Mobile WebUI Optimization (Drawer, Quick Sheet, Touch Menu & Swipe
     const video2 = document.querySelector(".art-video-player video") as HTMLVideoElement;
     const loopCtrl2 = document.querySelector(".art-control-rvLoop") as HTMLElement;
     expect(video2.loop).toBe(true);
-    expect(loopCtrl2.getAttribute("aria-pressed")).toBe("true");
+    expect(loopCtrl2).toHaveAttribute("data-play-mode", "repeat-one");
     Object.defineProperty(video2, "videoWidth", { configurable: true, value: 1920 });
     Object.defineProperty(video2, "videoHeight", { configurable: true, value: 1080 });
     fireEvent(video2, new Event("loadedmetadata"));

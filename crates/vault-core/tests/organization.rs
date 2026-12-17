@@ -2,8 +2,8 @@ use std::io::Cursor;
 use std::sync::Arc;
 use vault_core::error::VaultError;
 use vault_core::models::{
-    DuplicateCleanup, DuplicateSelection, EntryKind, FileEntry, KdfParams, ListSortDir,
-    ListSortField, PagedListingQuery, RenameChange, RenameProblem,
+    DuplicateCleanup, DuplicateReviewRequest, DuplicateSelection, EntryKind, FileEntry, KdfParams,
+    ListSortDir, ListSortField, PagedListingQuery, RenameChange, RenameProblem,
 };
 use vault_core::vault::VaultManager;
 
@@ -919,4 +919,63 @@ async fn similar_pair_output_is_bounded_and_does_not_replace_the_exact_groups() 
         .pairs
         .iter()
         .all(|p| p.left.file.id != p.right.file.id));
+}
+
+#[tokio::test]
+async fn cached_matches_refresh_without_rescanning_and_stale_deletes_are_rejected() {
+    let (_d, v) = fresh().await;
+    let a = import(&v, "first.txt", b"12345").await;
+    let b = import(&v, "second.txt", b"abcde").await;
+    let _other = import(&v, "unrelated.bin", b"extra!").await;
+    let scan = v.scan_similar("review".into()).await.unwrap();
+    let request = DuplicateReviewRequest {
+        revision: scan.revision,
+        file_ids: vec![a.id.clone(), b.id.clone(), b.id.clone()],
+    };
+    assert!(v.duplicate_review(request.clone()).unwrap().files.is_none());
+    let previous = &scan.same_size_groups[0].versions;
+    let version = |id: &str| {
+        previous
+            .iter()
+            .flatten()
+            .find(|f| f.id == id)
+            .unwrap()
+            .content_version
+            .clone()
+    };
+    let dest = v.create_folder("archive", None).await.unwrap();
+    v.move_file(&a.id, Some(dest.id.clone())).await.unwrap();
+    v.rename_file(&a.id, "renamed.txt").await.unwrap();
+    v.update_text_file(&b.id, "vwxyz").await.unwrap();
+    let update = v.duplicate_review(request.clone()).unwrap();
+    let serialized = serde_json::to_string(&update).unwrap();
+    assert!(!serialized.contains(&a.blob_id) && !serialized.contains(&b.blob_id));
+    let current = update.files.unwrap();
+    assert_eq!(current.len(), 2);
+    let moved = &current.iter().find(|f| f.file.id == a.id).unwrap().file;
+    assert_eq!(moved.content_version, version(&a.id));
+    assert_eq!(moved.name, "renamed.txt");
+    assert_eq!(moved.folder_id, Some(dest.id));
+    let edited = &current.iter().find(|f| f.file.id == b.id).unwrap().file;
+    assert_ne!(edited.content_version, version(&b.id));
+    assert!(matches!(
+        v.delete_file_if_current(&b.id, Some(scan.revision)).await,
+        Err(VaultError::Conflict(_))
+    ));
+    assert!(v.get_file_entry(&b.id).is_ok());
+    v.delete_file_if_current(&a.id, Some(update.revision))
+        .await
+        .unwrap();
+    let remaining = v.duplicate_review(request.clone()).unwrap().files.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].file.id, b.id);
+    assert!(matches!(
+        v.delete_file_if_current(&b.id, Some(update.revision)).await,
+        Err(VaultError::Conflict(_))
+    ));
+    v.lock();
+    assert!(matches!(
+        v.duplicate_review(request),
+        Err(VaultError::Locked)
+    ));
 }

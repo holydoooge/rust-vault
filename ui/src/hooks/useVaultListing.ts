@@ -704,7 +704,7 @@ export function useVaultListing({
     };
   }, [previewKind, previousCursor, hasMoreRemoteFiles, pagedMeta.nextCursor, deferredSearch, kindFilter,
       currentFolderId, apiSortField, sortDir]);
-  const previewSiblings = usePreviewSiblings(
+  const { siblings: previewSiblings, nextPagePending } = usePreviewSiblings(
     previewFile, trashMode ? sortedTrashFiles : sortedFiles, previewQuery, previousCursor, refreshListing, showToast
   );
   const hasMoreFiles = continuous && (hasMoreLocalFiles || hasMoreRemoteFiles);
@@ -752,6 +752,7 @@ export function useVaultListing({
 
   return {
     previewSiblings,
+    nextPagePending,
     listing,
     listingRef,
     trashListing,

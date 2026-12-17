@@ -7,7 +7,7 @@ use crate::blob::{final_blob_path, open_blob_header, BlobRangeReader, BlobSeekRe
 use crate::error::{VaultError, VaultResult};
 use crate::models::{
     DuplicateCleanup, DuplicateGroup, DuplicateMember, DuplicateProgress, DuplicateReport,
-    FileEntry, SameSizeGroup,
+    DuplicateReview, DuplicateReviewRequest, FileEntry, SameSizeGroup, SimilarFile,
 };
 use crate::trash::{self, BatchMutationPlan};
 use chrono::Utc;
@@ -55,7 +55,7 @@ impl Drop for Running<'_> {
     }
 }
 
-fn stale() -> VaultError {
+pub(super) fn stale() -> VaultError {
     VaultError::Conflict("文件列表已变化，请重新扫描".into())
 }
 
@@ -131,6 +131,9 @@ impl From<&FileEntry> for DuplicateMember {
     fn from(f: &FileEntry) -> Self {
         Self {
             id: f.id.clone(),
+            // An edit writes a fresh random blob ID, a move or rename does not.
+            // Do not expose the storage key or a fingerprint of the file contents.
+            content_version: hex::encode(&Sha256::digest(f.blob_id.as_bytes())[..16]),
             name: f.name.clone(),
             kind: f.kind,
             mime_type: f.mime_type.clone(),
@@ -281,6 +284,33 @@ impl VaultManager {
             total_bytes: job.total_bytes,
             completed_bytes: job.bytes.load(Ordering::Relaxed),
         })
+    }
+
+    /// Refresh a client's previous results without reading any encrypted file.
+    pub fn duplicate_review(
+        &self,
+        request: DuplicateReviewRequest,
+    ) -> VaultResult<DuplicateReview> {
+        self.touch_activity();
+        let state = self.state.read().unwrap();
+        let VaultState::Unlocked { unlocked, .. } = &*state else {
+            return Err(VaultError::Locked);
+        };
+        let revision = unlocked.min_cursor_revision;
+        let files = (revision != request.revision).then(|| {
+            let wanted: HashSet<_> = request.file_ids.into_iter().collect();
+            unlocked
+                .index
+                .files
+                .iter()
+                .filter(|f| f.deleted_at.is_none() && wanted.contains(&f.id))
+                .map(|f| SimilarFile {
+                    file: f.into(),
+                    size: f.size,
+                })
+                .collect()
+        });
+        Ok(DuplicateReview { revision, files })
     }
 
     pub async fn scan_duplicates(&self, job_id: String) -> VaultResult<DuplicateReport> {

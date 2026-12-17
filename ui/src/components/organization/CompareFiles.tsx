@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ArrowLeftRight, Check, FileQuestion, Loader2, LocateFixed } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, ArrowLeftRight, Check, FileQuestion, Loader2, LocateFixed, Trash2 } from "lucide-react";
 import { vaultApi } from "../../api";
 import { useI18n } from "../../i18n";
 import { formatBytes, formatDate } from "../../utils";
-import type { CompareFile, FileKind, SameSizeGroup, SimilarReport } from "../../types";
+import type { CompareFile, SameSizeGroup, SimilarReport } from "../../types";
+import { useAppDialog } from "../AppDialog";
+import type { ResultPosition } from "./duplicateReview";
 import { MediaCover } from "../MediaCover";
 import { textExcerpts, type TextExcerpt } from "./textComparison";
 import { listClass, secondaryClass, type LocateFile, type PanelProps } from "./panel";
@@ -11,6 +13,9 @@ import { listClass, secondaryClass, type LocateFile, type PanelProps } from "./p
 interface Props {
   folderPath: PanelProps["folderPath"];
   onLocate?: LocateFile;
+  onTrash?: (file: CompareFile) => void;
+  trashDisabled: boolean;
+  position: ResultPosition;
   thumbnails: boolean;
 }
 
@@ -28,13 +33,34 @@ function exactSize(bytes: number) {
   return bytes < 1024 ? formatBytes(bytes) : `${formatBytes(bytes)} · ${bytes.toLocaleString()} B`;
 }
 
-function Locate({ file, onLocate }: Pick<Props, "onLocate"> & { file: CompareFile }) {
+export function FileActions({ file, onLocate, onTrash, trashDisabled }: Pick<Props, "onLocate" | "onTrash" | "trashDisabled"> & { file: CompareFile }) {
   const { t } = useI18n();
-  if (!onLocate) return null;
-  return <button type="button" className="inline-flex shrink-0 cursor-pointer p-2 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-emerald-300"
-    title={t("compare.locate")} aria-label={t("compare.locateFile", { name: file.name })} onClick={() => onLocate(file)}>
-    <LocateFixed className="size-4" />
-  </button>;
+  return <div className="flex items-center shrink-0">
+    {onLocate && <button type="button" className="inline-flex cursor-pointer p-2.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-emerald-300"
+      title={t("compare.locate")} aria-label={t("compare.locateFile", { name: file.name })} onClick={() => onLocate(file)}>
+      <LocateFixed className="size-4" />
+    </button>}
+    {onTrash && <button type="button" disabled={trashDisabled}
+      className="inline-flex cursor-pointer p-2.5 rounded-lg text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-30 disabled:cursor-default"
+      title={t("duplicates.trash")} aria-label={t("duplicates.trashFile", { name: file.name })} onClick={() => onTrash(file)}>
+      <Trash2 className="size-4" />
+    </button>}
+  </div>;
+}
+
+export function useReviewScroll(position: ResultPosition) {
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    if (el && position.scrollTop) el.scrollTop = position.scrollTop;
+  }, [position]);
+  return { ref, onScroll: (event: React.UIEvent<HTMLDivElement>) => { position.scrollTop = event.currentTarget.scrollTop; } };
+}
+
+export function useExpanded(position: ResultPosition, id: string) {
+  const [limit, setLimit] = useState(() => position.expanded?.get(id) ?? 50);
+  return [limit, () => {
+    (position.expanded ??= new Map()).set(id, limit + 50);
+    setLimit(limit + 50);
+  }] as const;
 }
 
 function Preview({ file, text }: { file: CompareFile; text?: TextExcerpt }) {
@@ -84,8 +110,9 @@ function Preview({ file, text }: { file: CompareFile; text?: TextExcerpt }) {
   return <video {...media} playsInline className="w-full h-[clamp(150px,30dvh,320px)] object-contain bg-black" />;
 }
 
-export function CompareView({ pair, folderPath, onLocate, onBack }: Props & { pair: Comparison; onBack: () => void }) {
+export function CompareView({ pair, folderPath, onLocate, onTrash, trashDisabled, onBack }: Props & { pair: Comparison; onBack: () => void }) {
   const { t } = useI18n();
+  const { isDialogOpen } = useAppDialog();
   const [texts, setTexts] = useState<TextExcerpt[]>([]);
   useEffect(() => {
     if (pair.left.kind !== "text" && pair.right.kind !== "text") return;
@@ -98,6 +125,7 @@ export function CompareView({ pair, folderPath, onLocate, onBack }: Props & { pa
     return () => { live = false; };
   }, [pair]);
   useEffect(() => {
+    if (isDialogOpen) return;
     const back = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || document.fullscreenElement) return;
       event.preventDefault();
@@ -105,7 +133,7 @@ export function CompareView({ pair, folderPath, onLocate, onBack }: Props & { pa
     };
     window.addEventListener("keydown", back, true);
     return () => window.removeEventListener("keydown", back, true);
-  }, [onBack]);
+  }, [onBack, isDialogOpen]);
   return <>
     <div className="flex gap-2 items-center flex-wrap justify-between shrink-0 text-xs">
       <button type="button" autoFocus className={secondaryClass} onClick={onBack}><ArrowLeft className="size-4" />{t("compare.back")}</button>
@@ -122,7 +150,7 @@ export function CompareView({ pair, folderPath, onLocate, onBack }: Props & { pa
           <div className="p-3 flex items-center gap-2">
             <span className="rounded-md bg-emerald-500/10 text-emerald-300 px-2 py-1 font-semibold">{i ? "B" : "A"}</span>
             <bdi className="min-w-0 break-all font-medium flex-1">{file.name}</bdi>
-            <Locate file={file} onLocate={onLocate} />
+            <FileActions file={file} onLocate={onLocate} onTrash={onTrash} trashDisabled={trashDisabled} />
           </div>
           <div className="flex items-center justify-center min-h-24 bg-zinc-950"><Preview file={file} text={texts[i]} /></div>
           <div className="p-3 space-y-1.5 text-zinc-400 break-all">
@@ -133,11 +161,11 @@ export function CompareView({ pair, folderPath, onLocate, onBack }: Props & { pa
         </article>
       ))}
     </div>
-    {pair.score !== undefined && <p className="text-[11px] text-zinc-400">{t("compare.manual")}</p>}
+    {pair.score !== undefined && <p className="text-[11px] text-zinc-400">{t(onTrash ? "compare.manual" : "tools.readOnly")}</p>}
   </>;
 }
 
-function Member({ file, folderPath, onLocate, thumbnails, badge, selected, onPick }: Props & {
+function Member({ file, folderPath, onLocate, onTrash, trashDisabled, thumbnails, badge, selected, onPick }: Props & {
   file: CompareFile; badge?: string; selected?: boolean; onPick?: () => void;
 }) {
   const { t } = useI18n();
@@ -160,7 +188,7 @@ function Member({ file, folderPath, onLocate, thumbnails, badge, selected, onPic
     {onPick ? <button type="button" className={`${style} cursor-pointer hover:bg-zinc-800 ${selected ? "bg-emerald-500/5" : ""}`}
       aria-pressed={!!selected} aria-label={t("compare.pick", { name: path })} onClick={onPick}>{contents}</button> :
       <div className={style}>{contents}</div>}
-    <Locate file={file} onLocate={onLocate} />
+    <FileActions file={file} onLocate={onLocate} onTrash={onTrash} trashDisabled={trashDisabled} />
   </div>;
 }
 
@@ -170,7 +198,7 @@ function SameSize({ group, onCompare, ...props }: ResultsProps & { group: SameSi
   const { t } = useI18n();
   const { versions, size } = group;
   const [picked, setPicked] = useState(() => versions.slice(0, 2).map((files, v) => ({ file: files[0], v })));
-  const [limit, setLimit] = useState(50);
+  const [limit, expand] = useExpanded(props.position, String(size));
   const total = versions.reduce((n, files) => n + files.length, group.unreadable.length);
   const entries = [];
   for (let v = 0; v < versions.length && entries.length < limit; v++) {
@@ -208,7 +236,7 @@ function SameSize({ group, onCompare, ...props }: ResultsProps & { group: SameSi
       </button>}
     </div>
     {entries}
-    {total > limit && <button type="button" className={secondaryClass} onClick={() => setLimit(limit+50)}>{t("tools.more", { count: total-limit })}</button>}
+    {total > limit && <button type="button" className={secondaryClass} onClick={expand}>{t("tools.more", { count: total-limit })}</button>}
   </section>;
 }
 
@@ -216,8 +244,10 @@ export function ReviewResults({ groups, similar, ...props }: ResultsProps & {
   groups?: SameSizeGroup[]; similar?: SimilarReport;
 }) {
   const { t } = useI18n();
-  const [limit, setLimit] = useState(25);
-  const [filter, setFilter] = useState<FileKind | "all" | "skipped">("all");
+  const { position } = props;
+  const scroll = useReviewScroll(position);
+  const [limit, setLimit] = useState(position.limit ?? 25);
+  const [requested, setFilter] = useState(position.filter ?? "all");
   const categories = useMemo(() => {
     const pairs = similar?.pairs ?? [];
     return (["image", "video", "audio", "text"] as const)
@@ -229,17 +259,24 @@ export function ReviewResults({ groups, similar, ...props }: ResultsProps & {
     ...(categories.length > 1 ? categories : []),
     ...(similar?.skipped.length ? [{ kind: "skipped" as const, count: similar.skipped.length }] : []),
   ];
+  const filter = filters.some(f => f.kind === requested) ? requested : "all";
   const matches = filter === "all" ? similar?.pairs : similar?.pairs.filter(p => p.left.kind === filter);
   const skipped = filter === "skipped" ? similar?.skipped : undefined;
   const count = groups?.length ?? skipped?.length ?? matches?.length ?? 0;
   return <>
     {similar ? <div className="space-y-1 shrink-0 text-xs leading-relaxed">
       <p className="text-zinc-300">{t("compare.analyzed", { count: similar.analyzed, skipped: similar.skipped.length })}</p>
-      <p className="text-zinc-400">{t("compare.manual")}</p>
+      {props.onTrash && <p className="text-zinc-400">{t("compare.manual")}</p>}
       {filters.length > 1 && <div className="flex flex-wrap gap-1 pt-1" role="group" aria-label={t("compare.filter")}>
         {filters.map(({ kind, count: n }) => (
           <button key={kind} type="button" aria-pressed={kind === filter}
-            onClick={() => { setFilter(kind); setLimit(25); }}
+            onClick={() => {
+              position.filter = kind;
+              position.limit = 25;
+              position.scrollTop = 0;
+              setFilter(kind);
+              setLimit(25);
+            }}
             className={`inline-flex gap-1 items-center rounded-lg cursor-pointer py-1.5 px-2 ${kind === filter
               ? "bg-emerald-500/10 text-emerald-300" : "bg-zinc-800/60 text-zinc-300 hover:bg-zinc-800"}`}>
             {kind === "all" || kind === "skipped" ? t(`compare.${kind}`) : t(`kind.${kind}`)}
@@ -250,7 +287,7 @@ export function ReviewResults({ groups, similar, ...props }: ResultsProps & {
       {similar.limited && <p role="alert" className="text-amber-300">{t("compare.limited")}</p>}
     </div> : <p className="text-xs text-zinc-400 leading-relaxed shrink-0">{t("compare.sizeHint")}</p>}
     {count === 0 ? <p className="text-zinc-400 text-center text-sm p-6">{t(similar ? "compare.noSimilar" : "compare.noSize")}</p> :
-      <div key={filter} className={`${listClass} rv-review-list basis-[min(50dvh,510px)]`}>
+      <div key={filter} {...scroll} className={`${listClass} rv-review-list basis-[min(50dvh,510px)]`}>
         {skipped?.slice(0, limit).map(({ file, reason }) => (
           <div className="p-1 text-xs" key={file.id}>
             <Member file={file} {...props} thumbnails={props.thumbnails && !!file.thumb_blob_id} badge={t(`compare.skip.${reason}`)} />
@@ -274,7 +311,7 @@ export function ReviewResults({ groups, similar, ...props }: ResultsProps & {
             </div>
           </section>
         ))}
-        {count > limit && <button type="button" className={`w-full ${secondaryClass}`} onClick={() => setLimit(limit+25)}>{t("tools.more", { count: count-limit })}</button>}
+        {count > limit && <button type="button" className={`w-full ${secondaryClass}`} onClick={() => { position.limit = limit + 25; setLimit(limit + 25); }}>{t("tools.more", { count: count-limit })}</button>}
       </div>}
   </>;
 }

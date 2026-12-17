@@ -421,6 +421,7 @@ export interface VideoQualitiesResponse {
   options: VideoQualityOption[];
 }
 
+export type VideoPlayMode = "stop" | "repeat-one" | "sequential";
 export type AudioPlayMode = "list-loop" | "single-loop" | "shuffle";
 export type AudioDesktopView = "split" | "cover" | "lyrics";
 
@@ -462,7 +463,7 @@ export interface SpaceUsage {
   missing_blobs: number;
 }
 
-export type DuplicateMember = Pick<FileEntry, "id" | "folder_id" | "name" | "created_at" | "kind" | "mime_type" | "thumb_blob_id">;
+export type DuplicateMember = Pick<FileEntry, "id" | "folder_id" | "name" | "created_at" | "kind" | "mime_type" | "thumb_blob_id"> & { content_version: string };
 export type CompareFile = DuplicateMember & { size: number };
 export interface SameSizeGroup {
   size: number;
@@ -487,6 +488,11 @@ export interface DuplicateReport {
     size: number;
     files: DuplicateMember[];
   }[];
+}
+
+export interface DuplicateReview {
+  revision: number;
+  files: CompareFile[] | null;
 }
 
 export interface DuplicateProgress {

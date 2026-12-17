@@ -264,6 +264,9 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
       await vaultApi.duplicateProgress("scan");
       await vaultApi.cancelDuplicateJob("scan");
       await vaultApi.trashDuplicates("verify", cleanup);
+      await vaultApi.duplicateReview(9, ["copy"]);
+      await vaultApi.deleteFile("copy", 9);
+      await vaultApi.deleteFile("normal");
       await vaultApi.listPaged(query);
     };
     setDesktopMode(true);
@@ -280,6 +283,9 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
       ["duplicate_progress", { jobId: "scan" }],
       ["cancel_duplicate_job", { jobId: "scan" }],
       ["trash_duplicates", { jobId: "verify", request: cleanup }],
+      ["duplicate_review", { request: { revision: 9, file_ids: ["copy"] } }],
+      ["delete_file", { fileId: "copy", revision: 9 }],
+      ["delete_file", { fileId: "normal" }],
       ["list_contents_paged", { query: expect.objectContaining(query) }],
     ]);
     setDesktopMode(false);
@@ -300,6 +306,9 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
       ["GET", "/api/duplicates/scan", null],
       ["DELETE", "/api/duplicates/scan", null],
       ["POST", "/api/duplicates/verify/trash", cleanup],
+      ["POST", "/api/duplicates/review/state", { revision: 9, file_ids: ["copy"] }],
+      ["DELETE", "/api/files/copy?revision=9", null],
+      ["DELETE", "/api/files/normal", null],
       ["GET", expect.stringContaining("/api/list/paged?page_start=150"), null],
     ]);
   });

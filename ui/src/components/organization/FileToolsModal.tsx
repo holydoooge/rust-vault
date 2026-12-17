@@ -7,6 +7,7 @@ import type { FolderEntry, RenameChange } from "../../types";
 import { useAppDialog } from "../AppDialog";
 import { BrowsingPreferences, type PreferenceProps } from "../BrowsingPreferences";
 import { RenamePanel } from "./RenamePanel";
+import type { DuplicateSession } from "./duplicateReview";
 import { DuplicatePanel } from "./DuplicatePanel";
 import { SpacePanel } from "./SpacePanel";
 import type { LocateFile } from "./panel";
@@ -15,6 +16,8 @@ export type FileToolsRequest = { type: "tools" } | { type: "rename"; entries: Re
 
 interface Props extends PreferenceProps {
   request: FileToolsRequest;
+  duplicateSession?: DuplicateSession;
+  onScanChanged?: (message: string) => void;
   allFolders: FolderEntry[];
   readOnly: boolean;
   onClose: () => void;
@@ -29,7 +32,7 @@ const tabs = [
   { id: "display", label: "display.title", icon: SlidersHorizontal },
 ] as const;
 
-export function FileToolsModal({ request, allFolders, readOnly, onClose, onChanged, onLocate, ...prefs }: Props) {
+export function FileToolsModal({ request, allFolders, readOnly, onClose, onChanged, onLocate, duplicateSession, onScanChanged, ...prefs }: Props) {
   const { t, locale } = useI18n();
   const { isDialogOpen } = useAppDialog();
   const titleId = useId();
@@ -66,7 +69,7 @@ export function FileToolsModal({ request, allFolders, readOnly, onClose, onChang
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-5 bg-black/65 backdrop-blur-sm"
       onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
       <div role="dialog" ref={modal} aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
-        className={`rv-file-tools flex flex-col w-full min-w-0 ${request.type === "tools" && (tab === "space" || tab === "duplicates") ? "max-w-[910px]" : "max-w-2xl"} max-h-[95dvh] gap-3 p-3 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl text-zinc-100 outline-none overflow-y-auto`}>
+        className={`rv-file-tools flex flex-col w-full min-w-0 ${request.type === "tools" && tab === "space" ? "max-w-[1400px]" : request.type === "tools" && tab === "duplicates" ? "max-w-[910px]" : "max-w-2xl"} max-h-[95dvh] gap-3 p-3 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl text-zinc-100 outline-none overflow-y-auto`}>
         <div className="flex items-center justify-between shrink-0">
           <h3 id={titleId} className="flex items-center gap-2 font-semibold text-sm">
             <Icon className="size-4 text-emerald-400" />
@@ -94,7 +97,8 @@ export function FileToolsModal({ request, allFolders, readOnly, onClose, onChang
                 </button>
               ))}
             </div>
-            <DuplicatePanel {...props} visible={tab === "duplicates"} thumbnails={prefs.library.fileThumbnails} onLocate={onLocate} />
+            <DuplicatePanel {...props} session={duplicateSession} onChanged={onScanChanged ?? onChanged}
+              visible={tab === "duplicates"} thumbnails={prefs.library.fileThumbnails} onLocate={onLocate} />
             {tab === "space" && <SpacePanel folderPath={folderPath} onLocate={onLocate} />}
             {tab === "repair" && <RenamePanel {...props} />}
             {tab === "display" && <BrowsingPreferences {...prefs} />}

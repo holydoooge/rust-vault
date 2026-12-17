@@ -9,6 +9,7 @@ import type {
   RenameChange,
   RenameIssue,
   DuplicateReport,
+  SpaceUsage,
   DuplicateCleanup,
   DuplicateProgress,
   AudioPlaybackMeta,
@@ -800,6 +801,16 @@ export const vaultApi = {
   async batchRename(changes: RenameChange[], repair = false): Promise<number> {
     if (isTauriDesktop()) return invoke("batch_rename", { changes, repair });
     return fetchJson("/api/batch/rename", { method: "POST", body: JSON.stringify({ changes, repair }) });
+  },
+
+  async spaceUsage(): Promise<SpaceUsage> {
+    if (isTauriDesktop()) return invoke("space_usage");
+    return fetchJson("/api/space");
+  },
+
+  async scanSimilar(jobId: string): Promise<DuplicateReport> {
+    if (isTauriDesktop()) return invoke("scan_similar", { jobId });
+    return fetchJson(`/api/duplicates/${encodeURIComponent(jobId)}/similar`, { method: "POST" });
   },
 
   async scanDuplicates(jobId: string): Promise<DuplicateReport> {

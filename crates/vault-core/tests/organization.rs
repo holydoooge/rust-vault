@@ -573,3 +573,350 @@ async fn locate_respects_folder_slots_sort_scope_and_bidirectional_cursors() {
         assert_eq!(next.files[0].id, files[expected].id);
     }
 }
+
+#[tokio::test]
+async fn equal_sizes_keep_every_version_including_mixed_and_unreadable_groups() {
+    let (_dir, v) = fresh().await;
+    let mut ids = std::collections::HashSet::new();
+    for i in 0..8u8 {
+        let file = import(&v, &format!("version{i}.bin"), &[i; 12]).await;
+        ids.insert(file.id);
+    }
+    let quick = v.scan_duplicates("eight".into()).await.unwrap();
+    assert!(quick.groups.is_empty());
+    assert!(quick.similar.is_none());
+    assert_eq!(quick.checked_files, 8);
+    assert_eq!(quick.same_size_groups.len(), 1);
+    let g = &quick.same_size_groups[0];
+    assert_eq!(g.versions.len(), 8);
+    assert_eq!(g.size, 12);
+    for f in g.versions.iter().flatten() {
+        assert!(ids.remove(&f.id));
+    }
+    assert!(ids.is_empty());
+    let clone = import(&v, "copy.bin", &[0; 12]).await;
+    let missing = import(&v, "missing.bin", &[9; 12]).await;
+    std::fs::remove_file(vault_core::blob::final_blob_path(
+        &v.blobs_dir(),
+        &missing.blob_id,
+    ))
+    .unwrap();
+    let mixed = v.scan_duplicates("mixed".into()).await.unwrap();
+    assert_eq!(mixed.groups.len(), 1);
+    assert!(mixed.groups[0].files.iter().any(|f| f.id == clone.id));
+    assert_eq!(mixed.same_size_groups[0].versions.len(), 8);
+    assert_eq!(
+        mixed.same_size_groups[0].versions.iter().flatten().count(),
+        9
+    );
+    assert_eq!(mixed.same_size_groups[0].unreadable[0].id, missing.id);
+    assert_eq!(mixed.unreadable_files, 1);
+}
+
+#[tokio::test]
+async fn space_uses_only_indexed_blobs_counts_thumbnails_and_separates_trash() {
+    use vault_core::blob::final_blob_path;
+    let (_dir, v) = fresh().await;
+    let folder = v.create_folder("archive", None).await.unwrap();
+    let file = v
+        .import_from_reader(
+            Cursor::new(b"abc".to_vec()),
+            "note.txt",
+            Some(folder.id.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+    let file = v.save_thumbnail(&file.id, vec![1, 2, 3, 4]).await.unwrap();
+    let deleted = import(&v, "removed.bin", b"trash").await;
+    v.delete_file(&deleted.id).await.unwrap();
+    let dir = v.blobs_dir();
+    let len = |id: &str| std::fs::metadata(final_blob_path(&dir, id)).unwrap().len();
+    std::fs::write(final_blob_path(&dir, "orphan"), b"orphan").unwrap();
+    let report = v.space_usage().await.unwrap();
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].size, 3);
+    assert_eq!(report.folders.len(), 1);
+    assert_eq!(report.files[0].folder_id.as_ref(), Some(&folder.id));
+    assert_eq!(
+        report.files[0].disk_size,
+        len(&file.blob_id) + len(file.thumb_blob_id.as_ref().unwrap())
+    );
+    assert_eq!(report.trash_size, 5);
+    assert_eq!(report.trash_disk_size, len(&deleted.blob_id));
+    assert_eq!(report.missing_blobs, 0);
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(!json.contains("removed.bin") && !json.contains(&file.blob_id));
+    std::fs::remove_file(final_blob_path(&dir, &file.blob_id)).unwrap();
+    assert_eq!(v.space_usage().await.unwrap().missing_blobs, 1);
+    v.lock();
+    assert!(matches!(v.space_usage().await, Err(VaultError::Locked)));
+    assert!(matches!(
+        v.scan_similar("locked".into()).await,
+        Err(VaultError::Locked)
+    ));
+}
+
+#[tokio::test]
+async fn perceptual_images_and_text_are_separate_from_verified_copies() {
+    let (_dir, v) = fresh().await;
+    let mut colors = image::RgbImage::from_fn(192, 128, |x, y| {
+        image::Rgb([x as u8, (y * 2) as u8, (x / 8 * 10) as u8])
+    });
+    let mut a = Cursor::new(Vec::new());
+    colors.write_to(&mut a, image::ImageFormat::Png).unwrap();
+    let img = import(&v, "first.png", a.get_ref()).await;
+    import(&v, "exact.png", a.get_ref()).await;
+    let mut b = Cursor::new(Vec::new());
+    image::imageops::resize(&colors, 96, 64, image::imageops::FilterType::Triangle)
+        .write_to(&mut b, image::ImageFormat::Jpeg)
+        .unwrap();
+    let jpeg = import(&v, "resized.jpeg", b.get_ref()).await;
+    image::imageops::invert(&mut colors);
+    let mut c = Cursor::new(Vec::new());
+    colors.write_to(&mut c, image::ImageFormat::Png).unwrap();
+    import(&v, "negative.png", c.get_ref()).await;
+    import(&v, "bad.jpg", b"this file cannot be decoded as an image").await;
+    let text =
+        "一份用于检查相似文本的文档。The quick brown fox jumps over the lazy dog. Line two.\n";
+    let note = import(&v, "note.txt", text.as_bytes()).await;
+    let edited = text
+        .to_uppercase()
+        .replace("TWO", "TOO")
+        .replace(' ', "\r\n ");
+    let utf16: Vec<u8> = std::iter::once(0xfeff)
+        .chain(edited.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let utf = import(&v, "other.txt", &utf16).await;
+    let removed = import(&v, "removed.txt", edited.as_bytes()).await;
+    v.delete_file(&removed.id).await.unwrap();
+    import(
+        &v,
+        "unrelated.md",
+        b"unrelated content with different meaning",
+    )
+    .await;
+    let report = v.scan_similar("deep".into()).await.unwrap();
+    assert_eq!(report.groups.len(), 1);
+    let wire = serde_json::to_string(&report).unwrap();
+    assert!(
+        !wire.contains(&img.blob_id)
+            && !wire.contains("quick brown")
+            && !wire.contains("removed.txt")
+    );
+    let similar = report.similar.unwrap();
+    let pairs: Vec<_> = similar
+        .pairs
+        .iter()
+        .map(|p| (&p.left.file.name, &p.right.file.name, p.score))
+        .collect();
+    assert_eq!(pairs.len(), 2, "{pairs:?}, skipped {:?}", similar.skipped);
+    assert_eq!(similar.skipped.len(), 1);
+    assert_eq!(similar.skipped[0].file.file.name, "bad.jpg");
+    assert_eq!(
+        similar.skipped[0].reason,
+        vault_core::models::SampleFailure::Decode
+    );
+    assert!(pairs
+        .iter()
+        .any(|&(a, b, _)| a == &img.name && b == &jpeg.name));
+    assert!(pairs
+        .iter()
+        .any(|&(a, b, _)| a == &note.name && b == &utf.name));
+    assert!(pairs[0].2 >= pairs[1].2);
+    for pair in similar.pairs {
+        let req = DuplicateCleanup {
+            revision: report.revision,
+            groups: vec![DuplicateSelection {
+                keep_id: pair.left.file.id,
+                file_ids: vec![pair.right.file.id.clone()],
+            }],
+        };
+        assert!(v.trash_duplicates("reject".into(), req).await.is_err());
+        assert!(v
+            .get_file_entry(&pair.right.file.id)
+            .unwrap()
+            .deleted_at
+            .is_none());
+    }
+}
+
+#[cfg(feature = "ffmpeg-transcode")]
+fn test_wav(rate: u32, tone: f32, volume: f32) -> Vec<u8> {
+    let count = rate * 4;
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + count * 2).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
+    out.extend(b"\x02\0\x10\0data");
+    out.extend((count * 2).to_le_bytes());
+    for i in 0..count {
+        let t = i as f32 / rate as f32;
+        let sample = (t * std::f32::consts::TAU * tone * (1. + t.floor() * 0.125)).sin();
+        out.extend(((sample * volume) as i16).to_le_bytes());
+    }
+    out
+}
+
+#[cfg(feature = "ffmpeg-transcode")]
+#[tokio::test]
+async fn media_samples_distinguish_sound_and_video_from_tags_and_byte_size() {
+    use vault_core::transcoder::generate_test_mp4_bytes;
+    let (_dir, v) = fresh().await;
+    import(&v, "song.wav", &test_wav(16000, 440., 18000.)).await;
+    import(&v, "quieter.wav", &test_wav(22050, 440., 6000.)).await;
+    import(&v, "different.wav", &test_wav(16000, 1550., 18000.)).await;
+    import(&v, "silence.wav", &test_wav(16000, 0., 0.)).await;
+    let original = generate_test_mp4_bytes(320, 180, 4).unwrap();
+    let mut remuxed = original.clone();
+    remuxed.extend(b"\0\0\0\x0cfreeTEST");
+    import(&v, "clip.mp4", &original).await;
+    import(&v, "remux.mp4", &remuxed).await;
+    import(
+        &v,
+        "short.mp4",
+        &generate_test_mp4_bytes(320, 180, 2).unwrap(),
+    )
+    .await;
+    let scan = v.scan_similar("media".into()).await.unwrap();
+    assert!(scan.groups.is_empty());
+    let report = scan.similar.unwrap();
+    let pairs: Vec<_> = report
+        .pairs
+        .iter()
+        .map(|p| {
+            (
+                p.left.file.name.as_str(),
+                p.right.file.name.as_str(),
+                p.score,
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs.len(),
+        2,
+        "{pairs:?}, analyzed {}, skipped {:?}",
+        report.analyzed,
+        report.skipped
+    );
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].file.file.name, "silence.wav");
+    assert_eq!(
+        report.skipped[0].reason,
+        vault_core::models::SampleFailure::Empty
+    );
+    assert!(pairs
+        .iter()
+        .any(|&(a, b, _)| a == "song.wav" && b == "quieter.wav"));
+    assert!(pairs
+        .iter()
+        .any(|&(a, b, _)| a == "clip.mp4" && b == "remux.mp4"));
+}
+
+#[tokio::test]
+async fn deep_scan_handles_cancellation_lock_and_changes_in_membership() {
+    let (_dir, v) = fresh().await;
+    let body = "A private sample for cancellable deep review. ".repeat(2048);
+    let f = import(&v, "notes.txt", body.as_bytes()).await;
+    for operation in ["cancel", "change", "lock"] {
+        let job = v.scan_similar(operation.into());
+        tokio::pin!(job);
+        tokio::select! {
+            biased;
+            _ = &mut job => panic!("sampling must yield to the blocking reader"),
+            _ = std::future::ready(()) => {}
+        }
+        let progress = v.duplicate_progress(operation).unwrap();
+        assert_eq!(progress.total_files, 1);
+        assert_eq!((progress.total_bytes, progress.completed_bytes), (0, 0));
+        assert!(matches!(
+            v.scan_duplicates("fast".into()).await,
+            Err(VaultError::Conflict(_))
+        ));
+        match operation {
+            "change" => {
+                v.rename_file(&f.id, "updated.txt").await.unwrap();
+                assert!(matches!(job.await, Err(VaultError::Conflict(_))));
+            }
+            "lock" => {
+                v.lock();
+                assert!(job.await.is_err());
+                v.unlock("Temporary Test Vault 42").await.unwrap();
+            }
+            _ => {
+                assert!(v.cancel_duplicate_job(operation));
+                assert!(matches!(job.await, Err(VaultError::Cancelled(_))));
+            }
+        }
+        assert!(v.duplicate_progress(operation).is_none());
+    }
+    assert_eq!(v.read_text_file(&f.id).await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn deep_scan_uses_the_supported_copy_and_explains_omissions() {
+    use vault_core::models::SampleFailure;
+    let (_dir, v) = fresh().await;
+    let data = b"Small variations to this example should be easy to find in a text document.";
+    import(&v, "unknown.bin", data).await;
+    let text = import(&v, "example.txt", data).await;
+    import(&v, "similar.md", &data.to_ascii_uppercase()).await;
+    import(&v, "empty.txt", b"  \n ").await;
+    let lost = import(&v, "corrupt.txt", b"this blob is missing").await;
+    std::fs::remove_file(vault_core::blob::final_blob_path(
+        &v.blobs_dir(),
+        &lost.blob_id,
+    ))
+    .unwrap();
+    let report = v.scan_similar("mixed".into()).await.unwrap();
+    assert_eq!(report.groups.len(), 1);
+    assert_eq!(report.same_size_groups[0].versions.len(), 2);
+    let similar = report.similar.unwrap();
+    assert_eq!(similar.analyzed, 2);
+    assert_eq!(similar.skipped.len(), 2);
+    assert!(similar
+        .skipped
+        .iter()
+        .any(|s| s.file.file.id == lost.id && s.reason == SampleFailure::Unreadable));
+    assert!(similar
+        .skipped
+        .iter()
+        .any(|s| s.file.file.name == "empty.txt" && s.reason == SampleFailure::Empty));
+    assert_eq!(similar.pairs.len(), 1);
+    assert_eq!(similar.pairs[0].left.file.id, text.id);
+    assert_eq!(similar.pairs[0].score, 100);
+    // Even an equal-size pair with a score of 100 must not be accepted for cleanup.
+    let request = DuplicateCleanup {
+        revision: report.revision,
+        groups: vec![DuplicateSelection {
+            keep_id: text.id.clone(),
+            file_ids: vec![similar.pairs[0].right.file.id.clone()],
+        }],
+    };
+    assert!(v.trash_duplicates("review".into(), request).await.is_err());
+    assert_eq!(v.read_text_file(&text.id).await.unwrap().as_bytes(), data);
+}
+
+#[tokio::test]
+async fn similar_pair_output_is_bounded_and_does_not_replace_the_exact_groups() {
+    let (_dir, v) = fresh().await;
+    for i in 0..47 {
+        // Distinct bytes but the same normalized text generates 1,081 pairs.
+        let text = format!("Sample of recurring text.{}", " ".repeat(i));
+        import(&v, &format!("{i}.txt"), text.as_bytes()).await;
+    }
+    import(&v, "copy.txt", b"Sample of recurring text.").await;
+    let report = v.scan_similar("bounded".into()).await.unwrap();
+    assert_eq!(report.groups.len(), 1);
+    assert!(report.same_size_groups.is_empty());
+    let similar = report.similar.unwrap();
+    assert_eq!(similar.analyzed, 47);
+    assert!(similar.limited);
+    assert_eq!(similar.pairs.len(), 1000);
+    assert!(similar
+        .pairs
+        .iter()
+        .all(|p| p.left.file.id != p.right.file.id));
+}

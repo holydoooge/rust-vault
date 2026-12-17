@@ -1,3 +1,5 @@
+export type LocateFile = (file: { id: string; folder_id: string | null }) => void;
+
 export interface PanelProps {
   readOnly: boolean;
   folderPath: (id: string | null) => string;

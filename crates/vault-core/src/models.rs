@@ -1002,6 +1002,10 @@ pub struct DuplicateGroup {
 pub struct DuplicateReport {
     pub revision: u64,
     pub groups: Vec<DuplicateGroup>,
+    #[serde(default)]
+    pub same_size_groups: Vec<SameSizeGroup>,
+    #[serde(default)]
+    pub similar: Option<SimilarReport>,
     pub total_files: usize,
     pub checked_files: usize,
     pub unreadable_files: usize,
@@ -1025,4 +1029,76 @@ pub struct DuplicateSelection {
 pub struct DuplicateCleanup {
     pub revision: u64,
     pub groups: Vec<DuplicateSelection>,
+}
+
+/// Each inner list is one unique content version. No hashes leave the vault.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SameSizeGroup {
+    pub size: u64,
+    pub versions: Vec<Vec<DuplicateMember>>,
+    pub unreadable: Vec<DuplicateMember>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarFile {
+    #[serde(flatten)]
+    pub file: DuplicateMember,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarPair {
+    pub left: SimilarFile,
+    pub right: SimilarFile,
+    pub score: u8,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SampleFailure {
+    Unreadable,
+    TooLarge,
+    Decode,
+    Empty,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkippedSample {
+    pub file: SimilarFile,
+    pub reason: SampleFailure,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct SimilarReport {
+    pub analyzed: usize,
+    pub skipped: Vec<SkippedSample>,
+    pub limited: bool,
+    pub pairs: Vec<SimilarPair>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceFile {
+    pub id: String,
+    pub name: String,
+    pub folder_id: Option<String>,
+    pub kind: FileKind,
+    pub size: u64,
+    pub disk_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceFolder {
+    pub id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct SpaceUsage {
+    pub files: Vec<SpaceFile>,
+    pub folders: Vec<SpaceFolder>,
+    pub trash_files: usize,
+    pub trash_size: u64,
+    pub trash_disk_size: u64,
+    pub missing_blobs: usize,
 }

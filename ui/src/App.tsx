@@ -1926,6 +1926,17 @@ export default function App() {
     if (entries.length) setFileTools({ type: "rename", entries });
   };
 
+  const locateFile = (file: Pick<FileEntry, "id" | "folder_id">) => {
+    setFileTools(null);
+    setTrashMode(false);
+    setTrashFolderId(null);
+    setKindFilter(null);
+    setSearch("");
+    setSearchExpanded(false);
+    revealInFolder(file);
+    setCurrentFolderId(file.folder_id);
+  };
+
   const finishFileTools = async (result: string) => {
     setFileTools(null);
     clearSelection();
@@ -2177,13 +2188,7 @@ export default function App() {
         label: t("menu.locateParent", { name: parentName }),
         icon: <Folder className="w-3.5 h-3.5 text-amber-400" />,
         onSelect: () => {
-          setTrashMode(false);
-          setTrashFolderId(null);
-          setKindFilter(null);
-          setSearch("");
-          setSearchExpanded(false);
-          revealInFolder(file);
-          setCurrentFolderId(file.folder_id);
+          locateFile(file);
         },
       });
     }
@@ -5619,6 +5624,7 @@ export default function App() {
               library={library}
               updateLibrary={updateLibrary}
               onClose={() => setFileTools(null)}
+              onLocate={locateFile}
               onChanged={finishFileTools}
             />
           )}

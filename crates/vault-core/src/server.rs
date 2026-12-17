@@ -2,7 +2,7 @@ use crate::blob::BlobRangeReader;
 use crate::error::{VaultError, VaultResult};
 use crate::models::{
     DuplicateCleanup, DuplicateProgress, DuplicateReport, FileKind, LanServerStatus, RenameChange,
-    RenameIssue,
+    RenameIssue, SpaceUsage,
 };
 use crate::tls::{
     build_rustls_config, detect_lan_endpoints, ensure_rustls_provider, ensure_tls_certificate,
@@ -1281,6 +1281,23 @@ async fn api_batch_rename(
     Ok(Json(vault.batch_rename(&req.changes, req.repair).await?))
 }
 
+async fn api_space_usage(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+) -> VaultResult<Json<SpaceUsage>> {
+    require_lan_auth(&vault, &headers)?;
+    Ok(Json(vault.space_usage().await?))
+}
+
+async fn api_scan_similar(
+    State(vault): State<Arc<VaultManager>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> VaultResult<Json<DuplicateReport>> {
+    require_lan_auth(&vault, &headers)?;
+    Ok(Json(vault.scan_similar(id).await?))
+}
+
 async fn api_scan_duplicates(
     State(vault): State<Arc<VaultManager>>,
     headers: HeaderMap,
@@ -1473,6 +1490,8 @@ pub fn build_lan_router(vault: Arc<VaultManager>) -> Router {
         .route("/api/trash/folders/{id}", delete(api_purge_folder))
         .route("/api/batch/move", post(api_batch_move))
         .route("/api/names/repairs", get(api_name_repairs))
+        .route("/api/space", get(api_space_usage))
+        .route("/api/duplicates/{id}/similar", post(api_scan_similar))
         .route(
             "/api/duplicates/{id}",
             get(api_duplicate_progress)

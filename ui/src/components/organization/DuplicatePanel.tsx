@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Search, Trash2 } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Copy, Loader2, LocateFixed, ScanSearch, Search, Trash2 } from "lucide-react";
 import { vaultApi } from "../../api";
 import { useI18n } from "../../i18n";
 import { formatBytes, formatDate } from "../../utils";
 import type { DuplicateCleanup, DuplicateProgress, DuplicateReport } from "../../types";
 import { MediaCover } from "../MediaCover";
 import { useAppDialog } from "../AppDialog";
-import { actionClass, footerClass, listClass, secondaryClass, type PanelProps } from "./panel";
+import { actionClass, footerClass, listClass, secondaryClass, type LocateFile, type PanelProps } from "./panel";
+import { CompareView, ReviewResults, type Comparison } from "./CompareFiles";
 
-function DuplicateGroup({ group, folderPath, selected, toggle, readOnly, thumbnails }: {
+function DuplicateGroup({ group, folderPath, selected, toggle, readOnly, thumbnails, onLocate }: {
+  onLocate?: LocateFile;
   group: DuplicateReport["groups"][number];
   folderPath: PanelProps["folderPath"];
   selected: Set<string>;
@@ -32,7 +34,8 @@ function DuplicateGroup({ group, folderPath, selected, toggle, readOnly, thumbna
         const checked = selected.has(file.id);
         const keep = !checked && last;
         return (
-          <label key={file.id} className={`flex items-center gap-2.5 rounded-lg p-2 [&>[data-media-cover]]:w-14 [&>[data-media-cover]]:h-10 sm:[&>[data-media-cover]]:w-[72px] sm:[&>[data-media-cover]]:h-12 ${
+          <div key={file.id} className="flex items-center gap-1">
+          <label className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-2 [&>[data-media-cover]]:w-14 [&>[data-media-cover]]:h-10 sm:[&>[data-media-cover]]:w-[72px] sm:[&>[data-media-cover]]:h-12 ${
             checked ? "bg-rose-500/10" : keep ? "bg-emerald-500/5" : "hover:bg-zinc-800"
           } ${readOnly || keep ? "" : "cursor-pointer"}`}>
             {!readOnly && <input type="checkbox" checked={checked} disabled={keep}
@@ -47,6 +50,11 @@ function DuplicateGroup({ group, folderPath, selected, toggle, readOnly, thumbna
             </span>
             {keep && <span className="text-emerald-400 shrink-0">{t("duplicates.keep")}</span>}
           </label>
+          {onLocate && <button type="button" className="p-2 shrink-0 rounded-lg text-zinc-400 hover:text-emerald-300 hover:bg-zinc-800 cursor-pointer"
+            aria-label={t("compare.locateFile", { name: file.name })} title={t("compare.locate")} onClick={() => onLocate(file)}>
+            <LocateFixed className="size-4" />
+          </button>}
+          </div>
         );
       })}
       {files.length > limit && <button className={secondaryClass} onClick={() => setLimit(limit + 50)}>
@@ -59,9 +67,16 @@ function DuplicateGroup({ group, folderPath, selected, toggle, readOnly, thumbna
 type Job = { id: string; cancelling: boolean };
 const requestStop = (id: string) => vaultApi.cancelDuplicateJob(id).catch(() => false);
 
-export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged, thumbnails }: PanelProps & { thumbnails: boolean }) {
+type ResultTab = "exact" | "sizes" | "similar";
+
+export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged, thumbnails, onLocate, visible }: PanelProps & {
+  thumbnails: boolean; onLocate?: LocateFile; visible: boolean;
+}) {
   const { t } = useI18n();
   const { confirm } = useAppDialog();
+  const [tab, setTab] = useState<ResultTab>("exact");
+  const [pair, setPair] = useState<Comparison>();
+  const [operation, setOperation] = useState<"scan" | "deep" | "verify">("scan");
   const [report, setReport] = useState<DuplicateReport>();
   const [progress, setProgress] = useState<DuplicateProgress | null>(null);
   const [error, setError] = useState<"failed" | "stale" | "running" | "cancelled" | null>(null);
@@ -69,6 +84,17 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
   const [limit, setLimit] = useState(50);
   const [stopping, setStopping] = useState(false);
   const active = useRef<Job | null>(null);
+  const sourceButton = useRef<HTMLElement | null>(null);
+  const compare = (files: Comparison, source: HTMLElement) => {
+    sourceButton.current = source;
+    setPair(files);
+  };
+  useLayoutEffect(() => {
+    if (!pair && sourceButton.current) {
+      sourceButton.current.focus();
+      sourceButton.current = null;
+    }
+  }, [pair]);
 
   useEffect(() => () => {
     const job = active.current;
@@ -76,20 +102,16 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
     if (job) void requestStop(job.id);
   }, []);
 
-  const run = async (request?: DuplicateCleanup) => {
+  const run = async (request?: DuplicateCleanup, deep = false) => {
     if (active.current || (request && readOnly)) return;
     const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
     const job: Job = { id, cancelling: false };
     active.current = job;
+    setOperation(request ? "verify" : deep ? "deep" : "scan");
     setStopping(false);
     setBusy(true);
     setProgress(null);
     setError(null);
-    if (!request) {
-      setReport(undefined);
-      setSelected(new Set());
-      setLimit(50);
-    }
     let polling = false;
     const timer = window.setInterval(async () => {
       if (polling || active.current !== job) return;
@@ -111,8 +133,15 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
         const count = await vaultApi.trashDuplicates(id, request);
         if (active.current === job) onChanged(t("duplicates.done", { count }));
       } else {
-        const result = await vaultApi.scanDuplicates(id);
-        if (active.current === job) setReport(result);
+        const result = await (deep ? vaultApi.scanSimilar(id) : vaultApi.scanDuplicates(id));
+        if (active.current === job) {
+          if (job.cancelling) { setError("cancelled"); return; }
+          setReport(result);
+          setSelected(new Set());
+          setLimit(50);
+          setTab(result.similar?.pairs.length ? "similar" : result.groups.length ? "exact" :
+            result.same_size_groups?.length ? "sizes" : deep ? "similar" : "exact");
+        }
       }
     } catch (err) {
       if (active.current === job) {
@@ -164,77 +193,121 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
     await run({ revision: report.revision, groups });
   };
 
+  if (!visible) return null;
   const count = report?.groups.length ?? 0;
-  return (
-    <>
-      <p className="shrink-0 text-xs leading-relaxed text-zinc-400">{t("duplicates.help")}</p>
-      {busy ? (
-        <div className="space-y-3 py-4 px-2">
-          <div role="status" className="flex items-center gap-2 text-sm text-zinc-200">
-            <Loader2 className="size-4 animate-spin text-emerald-400" />
-            {t(stopping ? "duplicates.stopping" : report ? "duplicates.verifying" : "duplicates.scanning")}
-          </div>
-          <progress className="w-full accent-emerald-500"
-            max={progress?.total_bytes || progress?.total_files || 1}
-            value={progress ? progress.total_bytes ? progress.completed_bytes : progress.completed_files : undefined} />
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-zinc-400 tabular-nums">
-              {progress && `${progress.completed_files} / ${progress.total_files} · ${formatBytes(progress.completed_bytes)} / ${formatBytes(progress.total_bytes)}`}
-            </span>
-            <button type="button" className={secondaryClass} disabled={stopping} onClick={() => {
-              const job = active.current;
-              if (job) {
-                job.cancelling = true;
-                setStopping(true);
-                void requestStop(job.id);
-              }
-            }}>{t("common.cancel")}</button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="flex items-center justify-between flex-wrap gap-2 shrink-0">
-            {report && (
-              <div className="space-y-1">
-                <p className="text-sm text-emerald-300">
-                  {count ? t("duplicates.summary", { count, size: formatBytes(possible) }) : t("duplicates.none")}
-                </p>
-                <p className="text-[11px] text-zinc-400">{t("duplicates.checked", {
-                  total: report.total_files, count: report.checked_files,
-                })}</p>
-              </div>
-            )}
-            <button type="button" className={report ? secondaryClass : actionClass} onClick={() => void run()}>
-              <Search className="size-3.5" />{t(report ? "duplicates.rescan" : "duplicates.scan")}
-            </button>
-          </div>
-          {error && <p role="alert" className="text-xs text-amber-300">{t(`duplicates.${error}`)}</p>}
-          {!!report?.unreadable_files && <p role="alert" className="text-xs text-amber-300">
-            {t("duplicates.unreadable", { count: report.unreadable_files })}
-          </p>}
-          {!!count && (
-            <>
-              <p className="text-xs text-zinc-400 shrink-0">{t(readOnly ? "tools.readOnly" : "duplicates.select")}</p>
-              <div className={listClass} style={{ flexBasis: "min(45dvh, 480px)" }}>
-                {report!.groups.slice(0, limit).map((group) => (
-                  <DuplicateGroup key={group.files[0].id} group={group} selected={selected}
-                    toggle={toggle} folderPath={folderPath} readOnly={readOnly} thumbnails={thumbnails} />
-                ))}
-                {count > limit && <button className={`w-full ${secondaryClass}`} onClick={() => setLimit(limit + 50)}>
-                  {t("tools.more", { count: count - limit })}
-                </button>}
-              </div>
-              {!readOnly && <div className={footerClass}>
-                <span>{t("duplicates.picked", { count: selected.size, size: formatBytes(picked) })}</span>
-                <button type="button" disabled={!selected.size || error === "stale"} onClick={cleanup}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-xl text-white bg-rose-600 hover:bg-rose-500 cursor-pointer disabled:cursor-default disabled:opacity-40">
-                  <Trash2 className="size-3.5" />{t("duplicates.trash")}
-                </button>
-              </div>}
-            </>
-          )}
-        </>
-      )}
-    </>
+  const common = { folderPath, onLocate, thumbnails };
+  const sizes = report?.same_size_groups ?? [];
+  const tabs = [
+    { id: "exact", count },
+    { id: "sizes", count: sizes.length },
+    ...(report?.similar ? [{ id: "similar", count: report.similar.pairs.length } as const] : []),
+  ] as const;
+
+  if (busy) return (
+    <div className="space-y-3 py-4 px-2">
+      <div role="status" className="flex items-center gap-2 text-sm text-zinc-200">
+        <Loader2 className="size-4 animate-spin text-emerald-400" />
+        {t(stopping ? "duplicates.stopping" : operation === "verify" ? "duplicates.verifying"
+          : operation === "deep" ? "compare.scanning" : "duplicates.scanning")}
+      </div>
+      <progress className="w-full accent-emerald-500"
+        max={progress?.total_bytes || progress?.total_files || 1}
+        value={progress ? progress.total_bytes ? progress.completed_bytes : progress.completed_files : undefined} />
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-zinc-400 tabular-nums">
+          {progress && `${progress.completed_files} / ${progress.total_files}`}
+          {!!progress?.total_bytes && ` · ${formatBytes(progress.completed_bytes)} / ${formatBytes(progress.total_bytes)}`}
+        </span>
+        <button type="button" className={secondaryClass} disabled={stopping} onClick={() => {
+          const job = active.current;
+          if (job) {
+            job.cancelling = true;
+            setStopping(true);
+            void requestStop(job.id);
+          }
+        }}>{t("common.cancel")}</button>
+      </div>
+    </div>
   );
+
+  const errorMessage = error && <p role="alert" className="text-xs text-amber-300">{t(`duplicates.${error}`)}</p>;
+  if (!report) return <>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <section className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-4 flex flex-col items-start gap-3">
+        <h4 className="flex gap-2 items-center font-medium text-sm"><Copy className="size-4 text-emerald-400" />{t("compare.quick")}</h4>
+        <p className="text-xs text-zinc-400 leading-relaxed flex-1">{t("duplicates.help")}</p>
+        <button type="button" className={actionClass} onClick={() => void run()}>
+          <Search className="size-3.5" />{t("duplicates.scan")}
+        </button>
+      </section>
+      <section className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-4 flex flex-col items-start gap-3">
+        <h4 className="flex gap-2 items-center font-medium text-sm"><ScanSearch className="size-4 text-emerald-400" />{t("compare.similar")}</h4>
+        <p className="text-xs text-zinc-400 leading-relaxed flex-1">{t("compare.deepHint")}</p>
+        <button type="button" className={secondaryClass} onClick={() => void run(undefined, true)}>
+          <ScanSearch className="size-3.5" />{t("compare.deep")}
+        </button>
+      </section>
+    </div>
+    {errorMessage}
+  </>;
+
+  return <>
+    {pair && <CompareView pair={pair} {...common} onBack={() => setPair(undefined)} />}
+    <div className={pair ? "hidden" : "contents"} hidden={!!pair}>
+      <div className="flex items-center justify-between flex-wrap gap-2 shrink-0">
+        <div className="space-y-1">
+          <p className="text-sm text-emerald-300">
+            {count ? <>
+              {t("compare.exact")} · <span>{t(count === 1 ? "duplicates.oneGroup" : "duplicates.summary", {
+                count, size: formatBytes(possible),
+              })}</span>
+            </> : t("duplicates.none")}
+          </p>
+          <p className="text-[11px] text-zinc-400">{t("duplicates.checked", {
+            total: report.total_files, count: report.checked_files,
+          })}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={secondaryClass} onClick={() => void run()}>
+            <Search className="size-3.5" />{t("duplicates.rescan")}
+          </button>
+          <button type="button" title={t("compare.deepHint")} className={secondaryClass} onClick={() => void run(undefined, true)}>
+            <ScanSearch className="size-3.5" />{t("compare.deep")}
+          </button>
+        </div>
+      </div>
+      {errorMessage}
+      {!!report.unreadable_files && <p role="alert" className="text-xs text-amber-300">
+        {t("duplicates.unreadable", { count: report.unreadable_files })}
+      </p>}
+      <div className="flex flex-wrap items-center shrink-0 gap-1 border-b border-zinc-800 pb-2 text-xs">
+        {tabs.map(({id, count: n}) => <button key={id} type="button" aria-pressed={id === tab}
+          className={`flex items-center gap-1 sm:gap-2 py-2 px-1.5 sm:px-2 rounded-lg cursor-pointer ${id === tab ? "text-emerald-300 bg-emerald-500/10" : "text-zinc-400 hover:text-zinc-200"}`}
+          onClick={() => setTab(id)}>
+          {t(`compare.${id}`)}<span className="text-[11px] tabular-nums font-semibold">{n}</span>
+        </button>)}
+      </div>
+      {tab === "exact" && !!count && <>
+        <p className="text-xs text-zinc-400 shrink-0">{t(readOnly ? "tools.readOnly" : "duplicates.select")}</p>
+        <div className={`${listClass} rv-review-list basis-[min(45dvh,480px)]`}>
+          {report.groups.slice(0, limit).map(group => (
+            <DuplicateGroup key={group.files[0].id} group={group} selected={selected} {...common}
+              toggle={toggle} readOnly={readOnly} />
+          ))}
+          {count > limit && <button type="button" className={`w-full ${secondaryClass}`} onClick={() => setLimit(limit+50)}>
+            {t("tools.more", { count: count-limit })}
+          </button>}
+        </div>
+        {!readOnly && <div className={footerClass}>
+          <span>{t("duplicates.picked", { count: selected.size, size: formatBytes(picked) })}</span>
+          <button type="button" disabled={!selected.size || error === "stale"} onClick={cleanup}
+            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-xl text-white bg-rose-600 hover:bg-rose-500 cursor-pointer disabled:cursor-default disabled:opacity-40">
+            <Trash2 className="size-3.5" />{t("duplicates.trash")}
+          </button>
+        </div>}
+      </>}
+      {tab === "sizes" && <ReviewResults key="sizes" groups={sizes} {...common} onCompare={compare} />}
+      {tab === "similar" && report.similar && <ReviewResults key="similar" similar={report.similar} {...common} onCompare={compare} />}
+    </div>
+  </>;
 }

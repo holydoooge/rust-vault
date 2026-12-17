@@ -1,11 +1,13 @@
-//! On-demand exact duplicate detection. Only authenticated plaintext chunks are
+//! On-demand duplicate detection. Only authenticated plaintext chunks are
 //! hashed. Neither digests nor cleartext are persisted or sent to clients.
+mod similarity;
+
 use super::{VaultManager, VaultState};
 use crate::blob::{final_blob_path, open_blob_header, BlobRangeReader, BlobSeekReader};
 use crate::error::{VaultError, VaultResult};
 use crate::models::{
     DuplicateCleanup, DuplicateGroup, DuplicateMember, DuplicateProgress, DuplicateReport,
-    FileEntry,
+    FileEntry, SameSizeGroup,
 };
 use crate::trash::{self, BatchMutationPlan};
 use chrono::Utc;
@@ -20,7 +22,7 @@ use zeroize::Zeroizing;
 
 pub(super) struct Job {
     id: String,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
     total_files: usize,
     total_bytes: u64,
     files: AtomicUsize,
@@ -81,7 +83,9 @@ impl Source {
             while let Some(chunk) = reader.next_bytes()? {
                 job.check()?;
                 hash.update(&chunk);
-                job.bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                if job.total_bytes > 0 {
+                    job.bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                }
             }
         }
         Ok(hash.finalize().into())
@@ -117,6 +121,107 @@ impl Source {
     }
 }
 
+#[derive(Default)]
+struct SizeBucket {
+    versions: HashMap<[u8; 32], Vec<DuplicateMember>>,
+    unreadable: Vec<DuplicateMember>,
+}
+
+impl From<&FileEntry> for DuplicateMember {
+    fn from(f: &FileEntry) -> Self {
+        Self {
+            id: f.id.clone(),
+            name: f.name.clone(),
+            kind: f.kind,
+            mime_type: f.mime_type.clone(),
+            thumb_blob_id: f.thumb_blob_id.clone(),
+            folder_id: f.folder_id.clone(),
+            created_at: f.created_at,
+        }
+    }
+}
+
+fn by_age(a: &DuplicateMember, b: &DuplicateMember) -> std::cmp::Ordering {
+    a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id))
+}
+
+fn inspect_files(
+    source: Source,
+    files: Vec<(FileEntry, bool)>,
+    job: &Job,
+    deep: bool,
+    revision: u64,
+    total_files: usize,
+) -> VaultResult<DuplicateReport> {
+    let mut buckets: HashMap<u64, SizeBucket> = HashMap::new();
+    let mut similar = deep.then(similarity::Matcher::default);
+    let mut report = DuplicateReport {
+        revision,
+        total_files,
+        checked_files: 0,
+        unreadable_files: 0,
+        groups: vec![],
+        same_size_groups: vec![],
+        similar: None,
+    };
+    for (f, check_size) in files {
+        job.check()?;
+        let mut analyze = deep && similarity::supported(f.kind);
+        if check_size {
+            report.checked_files += 1;
+            let bucket = buckets.entry(f.size).or_default();
+            match source.digest(&f, job) {
+                Ok(hash) => {
+                    let version = bucket.versions.entry(hash).or_default();
+                    // A .bin copy can precede its correctly named .txt or .jpg.
+                    // Only a representative of the same kind can stand in for it.
+                    analyze = analyze && !version.iter().any(|member| member.kind == f.kind);
+                    version.push((&f).into());
+                }
+                Err(VaultError::Cancelled(reason)) => return Err(VaultError::Cancelled(reason)),
+                Err(_) => {
+                    report.unreadable_files += 1;
+                    bucket.unreadable.push((&f).into());
+                    analyze = false;
+                }
+            }
+        }
+        if let (true, Some(matcher)) = (analyze, &mut similar) {
+            matcher.add(&source, &f, job)?;
+        }
+        job.files.fetch_add(1, Ordering::Relaxed);
+    }
+    for (size, bucket) in buckets {
+        job.check()?;
+        let mut versions: Vec<_> = bucket.versions.into_values().collect();
+        for files in &mut versions {
+            files.sort_unstable_by(by_age);
+            if files.len() > 1 {
+                report.groups.push(DuplicateGroup {
+                    size,
+                    files: files.clone(),
+                });
+            }
+        }
+        if versions.len() > 1 || !bucket.unreadable.is_empty() {
+            versions.sort_unstable_by(|a, b| by_age(&a[0], &b[0]));
+            report.same_size_groups.push(SameSizeGroup {
+                size,
+                versions,
+                unreadable: bucket.unreadable,
+            });
+        }
+    }
+    report
+        .groups
+        .sort_unstable_by(|a, b| b.size.cmp(&a.size).then(a.files[0].id.cmp(&b.files[0].id)));
+    report
+        .same_size_groups
+        .sort_unstable_by_key(|g| std::cmp::Reverse(g.size));
+    report.similar = similar.map(similarity::Matcher::finish);
+    Ok(report)
+}
+
 impl VaultManager {
     fn start_duplicate_job(
         &self,
@@ -142,7 +247,7 @@ impl VaultManager {
         }
         let job = Arc::new(Job {
             id,
-            stop: AtomicBool::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
             total_files,
             total_bytes,
             files: AtomicUsize::new(0),
@@ -179,6 +284,14 @@ impl VaultManager {
     }
 
     pub async fn scan_duplicates(&self, job_id: String) -> VaultResult<DuplicateReport> {
+        self.scan_files(job_id, false).await
+    }
+
+    pub async fn scan_similar(&self, job_id: String) -> VaultResult<DuplicateReport> {
+        self.scan_files(job_id, true).await
+    }
+
+    async fn scan_files(&self, job_id: String, deep: bool) -> VaultResult<DuplicateReport> {
         self.touch_activity();
         let epoch = self.current_session_epoch();
         let (revision, source, files, total_files) = {
@@ -199,7 +312,13 @@ impl VaultManager {
                 *counts.entry(f.size).or_insert(0usize) += 1;
                 total_files += 1;
             }
-            let files: Vec<_> = live().filter(|f| counts[&f.size] > 1).cloned().collect();
+            let files: Vec<_> = live()
+                .filter_map(|f| {
+                    let same_size = counts[&f.size] > 1;
+                    (same_size || deep && similarity::supported(f.kind))
+                        .then(|| (f.clone(), same_size))
+                })
+                .collect();
             (
                 unlocked.min_cursor_revision,
                 Source {
@@ -210,55 +329,18 @@ impl VaultManager {
                 total_files,
             )
         };
-        let checked_files = files.len();
-        let bytes = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
-        let running = self.start_duplicate_job(job_id, epoch, checked_files, bytes)?;
+        // Deep scans seek within media, so file count is the meaningful progress unit.
+        let bytes = if deep {
+            0
+        } else {
+            files
+                .iter()
+                .fold(0u64, |n, (f, _)| n.saturating_add(f.size))
+        };
+        let running = self.start_duplicate_job(job_id, epoch, files.len(), bytes)?;
         let job = running.job.clone();
         let report = tokio::task::spawn_blocking(move || {
-            let mut matches: HashMap<(u64, [u8; 32]), Vec<DuplicateMember>> = HashMap::new();
-            let mut unreadable_files = 0;
-            for f in files {
-                match source.digest(&f, &job) {
-                    Ok(digest) => {
-                        matches
-                            .entry((f.size, digest))
-                            .or_default()
-                            .push(DuplicateMember {
-                                id: f.id,
-                                name: f.name,
-                                kind: f.kind,
-                                mime_type: f.mime_type,
-                                thumb_blob_id: f.thumb_blob_id,
-                                folder_id: f.folder_id,
-                                created_at: f.created_at,
-                            })
-                    }
-                    Err(VaultError::Cancelled(reason)) => {
-                        return Err(VaultError::Cancelled(reason))
-                    }
-                    Err(_) => unreadable_files += 1,
-                }
-                job.files.fetch_add(1, Ordering::Relaxed);
-            }
-            let mut groups = Vec::new();
-            for ((size, _), mut files) in matches {
-                if files.len() < 2 {
-                    continue;
-                }
-                files
-                    .sort_unstable_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
-                groups.push(DuplicateGroup { size, files });
-            }
-            groups.sort_unstable_by(|a, b| {
-                b.size.cmp(&a.size).then(a.files[0].id.cmp(&b.files[0].id))
-            });
-            Ok(DuplicateReport {
-                revision,
-                groups,
-                total_files,
-                checked_files,
-                unreadable_files,
-            })
+            inspect_files(source, files, &job, deep, revision, total_files)
         })
         .await
         .map_err(|e| VaultError::Internal(e.to_string()))??;

@@ -17,9 +17,9 @@ export function useDialogFocus(active = true, paused = false, initial?: RefObjec
     const trap = (event: KeyboardEvent) => {
       const modal = ref.current;
       if (!modal || event.key !== "Tab" || event.defaultPrevented || event.isComposing) return;
-      const controls = modal.querySelectorAll<HTMLElement>(
-        'button:enabled:not([tabindex="-1"]),input:enabled:not([tabindex="-1"]),[tabindex="0"]:not(:disabled)'
-      );
+      const controls = Array.from(modal.querySelectorAll<HTMLElement>(
+        'button:enabled:not([tabindex="-1"]),input:enabled:not([tabindex="-1"]),[tabindex="0"]:not(:disabled),video[controls],audio[controls]'
+      )).filter(el => !el.closest("[hidden]"));
       const first = controls[0];
       const last = controls[controls.length - 1];
       const focus = document.activeElement;

@@ -992,3 +992,21 @@
   outline: 2px solid rgb(52 211 153 / 85%);
   outline-offset: -2px;
 }
+
+/* Short landscape windows need one scroll area instead of a one-row inner list. */
+@media (max-height: 620px) {
+  .rv-file-tools {
+    gap: 0.5rem;
+    padding: 0.625rem;
+  }
+
+  .rv-file-tools .rv-review-list,
+  .rv-file-tools .rv-compare-grid {
+    flex: none;
+    overflow: visible;
+  }
+
+  .rv-file-tools .rv-compare-grid {
+    min-height: auto;
+  }
+}

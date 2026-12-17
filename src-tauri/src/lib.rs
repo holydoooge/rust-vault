@@ -12,8 +12,9 @@ use vault_core::models::{
     AudioPlaybackMeta, DuplicateCleanup, DuplicateProgress, DuplicateReport, ExportSummary,
     FileDetailsResponse, FileEntry, FileKind, FilesImportSummary, FolderEntry, FolderImportSummary,
     GeneratedRecoveryKey, LanServerStatus, ListingResponse, PagedListingQuery,
-    PagedListingResponse, PathsImportSummary, RenameChange, RenameIssue, TextReadResponse,
-    TrashListingResponse, VaultConfig, VaultHealthReport, VaultStatus, VideoQualitiesResponse,
+    PagedListingResponse, PathsImportSummary, RenameChange, RenameIssue, SpaceUsage,
+    TextReadResponse, TrashListingResponse, VaultConfig, VaultHealthReport, VaultStatus,
+    VideoQualitiesResponse,
 };
 use vault_core::server::{LanServerController, LocalMediaServer};
 use vault_core::tls::ensure_rustls_provider;
@@ -870,6 +871,19 @@ async fn batch_rename(
 }
 
 #[tauri::command]
+async fn space_usage(state: State<'_, AppState>) -> Result<SpaceUsage, String> {
+    state.vault.space_usage().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn scan_similar(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<DuplicateReport, String> {
+    state.vault.scan_similar(job_id).await.map_err(err_str)
+}
+
+#[tauri::command]
 async fn scan_duplicates(
     state: State<'_, AppState>,
     job_id: String,
@@ -1374,6 +1388,8 @@ pub fn run() {
             preview_rename,
             preview_name_repairs,
             batch_rename,
+            space_usage,
+            scan_similar,
             scan_duplicates,
             duplicate_progress,
             cancel_duplicate_job,

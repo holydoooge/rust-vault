@@ -258,6 +258,8 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
       await vaultApi.previewNameRepairs();
       await vaultApi.previewRename(plan);
       await vaultApi.batchRename(plan, true);
+      await vaultApi.spaceUsage();
+      await vaultApi.scanSimilar("deep");
       await vaultApi.scanDuplicates("scan");
       await vaultApi.duplicateProgress("scan");
       await vaultApi.cancelDuplicateJob("scan");
@@ -272,6 +274,8 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
       ["preview_name_repairs"],
       ["preview_rename", { changes: plan }],
       ["batch_rename", { changes: plan, repair: true }],
+      ["space_usage"],
+      ["scan_similar", { jobId: "deep" }],
       ["scan_duplicates", { jobId: "scan" }],
       ["duplicate_progress", { jobId: "scan" }],
       ["cancel_duplicate_job", { jobId: "scan" }],
@@ -290,6 +294,8 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
       ["GET", "/api/names/repairs", null],
       ["POST", "/api/batch/rename/preview", { changes: plan }],
       ["POST", "/api/batch/rename", { changes: plan, repair: true }],
+      ["GET", "/api/space", null],
+      ["POST", "/api/duplicates/deep/similar", null],
       ["POST", "/api/duplicates/scan", null],
       ["GET", "/api/duplicates/scan", null],
       ["DELETE", "/api/duplicates/scan", null],

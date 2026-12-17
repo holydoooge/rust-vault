@@ -1,4 +1,5 @@
 mod duplicates;
+mod space;
 use crate::blob::{
     cleanup_staged_blob, decrypt_all_to_vec, decrypt_to_path_atomic,
     encrypt_stream_to_staging_blob, final_blob_path, open_blob_header, promote_staged_blob,

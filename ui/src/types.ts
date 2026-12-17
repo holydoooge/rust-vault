@@ -453,14 +453,39 @@ export interface RenameIssue {
   problem: "invalid" | "conflict" | "stale";
 }
 
+export interface SpaceUsage {
+  files: (Pick<FileEntry, "id" | "name" | "kind" | "size" | "folder_id"> & { disk_size: number })[];
+  folders: Pick<FolderEntry, "id" | "name" | "parent_id">[];
+  trash_files: number;
+  trash_size: number;
+  trash_disk_size: number;
+  missing_blobs: number;
+}
+
+export type DuplicateMember = Pick<FileEntry, "id" | "folder_id" | "name" | "created_at" | "kind" | "mime_type" | "thumb_blob_id">;
+export type CompareFile = DuplicateMember & { size: number };
+export interface SameSizeGroup {
+  size: number;
+  versions: DuplicateMember[][];
+  unreadable: DuplicateMember[];
+}
+export interface SimilarReport {
+  analyzed: number;
+  skipped: { file: CompareFile; reason: "unreadable" | "too_large" | "decode" | "empty" }[];
+  limited: boolean;
+  pairs: { left: CompareFile; right: CompareFile; score: number }[];
+}
+
 export interface DuplicateReport {
+  same_size_groups?: SameSizeGroup[];
+  similar?: SimilarReport | null;
   revision: number;
   total_files: number;
   checked_files: number;
   unreadable_files: number;
   groups: {
     size: number;
-    files: Pick<FileEntry, "id" | "folder_id" | "name" | "created_at" | "kind" | "mime_type" | "thumb_blob_id">[];
+    files: DuplicateMember[];
   }[];
 }
 

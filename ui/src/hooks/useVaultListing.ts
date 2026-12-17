@@ -159,7 +159,7 @@ export function useVaultListing({
   const setPage = useCallback((number: number) => {
     setPosition({ scope: pageScope, number: Math.max(1, number) });
   }, [pageScope]);
-  const revealInFolder = (file: FileEntry) => {
+  const revealInFolder = (file: Pick<FileEntry, "id" | "folder_id">) => {
     setPosition({
       scope: scopeFor(file.folder_id, null, "", false, null, sortField === "deleted_at" ? "name" : sortField),
       number: 1, locate: file.id,

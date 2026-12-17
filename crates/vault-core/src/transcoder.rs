@@ -8,6 +8,8 @@
 //! - Instant lock/revocation scrubbing: calling `TranscodeManager::clear_all()` atomically cancels
 //!   all active transcode workers via `AVIOInterruptCB` and wipes all cached segments & metadata.
 
+pub(crate) mod samples;
+
 use crate::blob::{BlobHeader, BlobSeekReader};
 use crate::error::{VaultError, VaultResult};
 pub use crate::media_engine::{looks_like_synced_lrc, sniff_image_mime, ExtractedAudioMedia};
@@ -501,6 +503,16 @@ unsafe extern "C" fn cancel_interrupt_cb(opaque: *mut c_void) -> c_int {
     }
 }
 
+unsafe extern "C" fn deny_external_input(
+    _: *mut ff::AVFormatContext,
+    _: *mut *mut ff::AVIOContext,
+    _: *const c_char,
+    _: c_int,
+    _: *mut *mut ff::AVDictionary,
+) -> c_int {
+    ff::AVERROR(ff::EACCES)
+}
+
 struct AvFormatInput {
     fmt_ctx: *mut ff::AVFormatContext,
     avio_ctx: *mut ff::AVIOContext,
@@ -554,6 +566,9 @@ impl AvFormatInput {
             }
 
             (*fmt_ctx).pb = avio_ctx;
+            // A vault blob is self-contained. Do not let a demuxer open any
+            // paths or network URLs embedded in a playlist or container.
+            (*fmt_ctx).io_open = Some(deny_external_input);
             (*fmt_ctx).flags |= ff::AVFMT_FLAG_CUSTOM_IO as c_int;
             (*fmt_ctx).interrupt_callback = ff::AVIOInterruptCB {
                 callback: Some(cancel_interrupt_cb),

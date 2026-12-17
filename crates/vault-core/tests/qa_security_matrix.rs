@@ -1,7 +1,7 @@
 //! Comprehensive QA Security, API Contract, Edge-Case & Recycle-Bin Invariant Test Matrix.
 //! Covers:
-//!  1. Complete LAN HTTP API authentication matrix (20 routes x unauthenticated 401 / locked 423)
-//!  2. Complete LAN Read-Only enforcement matrix (15 mutating routes 403 / 5 read routes allowed)
+//!  1. Complete LAN HTTP API authentication matrix (unauthenticated 401 / locked 423)
+//!  2. Complete LAN Read-Only enforcement matrix (mutating routes 403 / read routes allowed)
 //!  3. HTTP HEAD & Range streaming edge cases (200, 206, suffix range, 416, 0-byte empty file)
 //!  4. LocalMediaServer ticket scoping & immediate lock revocation
 //!  5. Path traversal, invalid filenames & multipart traversal sanitization
@@ -14,6 +14,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use std::io::Cursor;
 use std::net::SocketAddr;
+use std::slice::from_ref;
 use tempfile::TempDir;
 use tower::ServiceExt;
 use vault_core::models::{KdfParams, VaultConfig};
@@ -104,7 +105,7 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
     let app = build_lan_router(vault.clone());
     let peer: SocketAddr = "192.168.10.22:50000".parse().unwrap();
 
-    // All 20 protected endpoints
+    // All protected endpoints
     let protected_routes: Vec<(Method, String, Option<&str>)> = vec![
         (Method::GET, "/api/names/repairs".into(), None),
         (
@@ -113,6 +114,8 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
             Some(r#"{"changes":[]}"#),
         ),
         (Method::POST, "/api/duplicates/qa".into(), None),
+        (Method::POST, "/api/duplicates/qa/similar".into(), None),
+        (Method::GET, "/api/space".into(), None),
         (Method::GET, "/api/duplicates/qa".into(), None),
         (Method::DELETE, "/api/duplicates/qa".into(), None),
         (Method::GET, "/api/list".into(), None),
@@ -378,7 +381,24 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
     );
 
     // Read-only allowed endpoints MUST still return 200 OK
+    let deep = app
+        .clone()
+        .oneshot(make_req(
+            Method::POST,
+            "/api/duplicates/qa/similar",
+            Some(&session),
+            None,
+            peer,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(deep.status(), StatusCode::OK);
+    assert!(deep.headers()["cache-control"]
+        .to_str()
+        .unwrap()
+        .contains("no-store"));
     for uri in [
+        "/api/space".to_string(),
         "/api/names/repairs".to_string(),
         "/api/duplicates/qa".to_string(),
         "/api/list".to_string(),
@@ -835,7 +855,7 @@ async fn qa_atomic_batch_operations_and_folder_export() {
 
     // 3. Defense-in-depth: batch_purge_items MUST ignore active (non-trashed) items!
     let active_purge = vault
-        .batch_purge_items(&[f1.id.clone()], &[dir_b.id.clone()])
+        .batch_purge_items(from_ref(&f1.id), from_ref(&dir_b.id))
         .await
         .unwrap();
     assert_eq!(
@@ -853,7 +873,7 @@ async fn qa_atomic_batch_operations_and_folder_export() {
 
     // 4. Batch soft-delete DirA (contains f2) + f3
     let deleted = vault
-        .batch_delete_items(&[f3.id.clone()], &[dir_a.id.clone()])
+        .batch_delete_items(from_ref(&f3.id), from_ref(&dir_a.id))
         .await
         .unwrap();
     assert!(deleted >= 3); // dir_a + f2 + f3
@@ -864,13 +884,13 @@ async fn qa_atomic_batch_operations_and_folder_export() {
 
     // Cannot batch move into trashed DirA!
     assert!(vault
-        .batch_move_files(&[f1.id.clone()], Some(dir_a.id.clone()))
+        .batch_move_files(from_ref(&f1.id), Some(dir_a.id.clone()))
         .await
         .is_err());
 
     // 5. Batch restore DirA + f3 atomically
     let restored = vault
-        .batch_restore_items(&[f3.id.clone()], &[dir_a.id.clone()])
+        .batch_restore_items(from_ref(&f3.id), from_ref(&dir_a.id))
         .await
         .unwrap();
     assert!(restored >= 3);
@@ -886,7 +906,7 @@ async fn qa_atomic_batch_operations_and_folder_export() {
 
     // 6. Batch delete again & batch purge -> verify zero orphan blobs & thumbs on disk!
     vault
-        .batch_delete_items(&[f3.id.clone()], &[dir_a.id.clone()])
+        .batch_delete_items(from_ref(&f3.id), from_ref(&dir_a.id))
         .await
         .unwrap();
     let f2_blob = vault.blobs_dir().join(format!("{}.vblob", f2.blob_id));
@@ -898,7 +918,7 @@ async fn qa_atomic_batch_operations_and_folder_export() {
     assert!(f2_blob.exists() && f3_blob.exists() && f3_thumb_blob.exists());
 
     let purged = vault
-        .batch_purge_items(&[f3.id.clone()], &[dir_a.id.clone()])
+        .batch_purge_items(from_ref(&f3.id), from_ref(&dir_a.id))
         .await
         .unwrap();
     assert!(purged >= 3);
@@ -1255,7 +1275,7 @@ async fn qa_browse_inside_trashed_folder_and_purge_single_nested_file() {
         .blobs_dir()
         .join(format!("{}.vblob", batch_del_file.blob_id));
     vault
-        .batch_purge_items(&[batch_del_file.id.clone()], &[])
+        .batch_purge_items(from_ref(&batch_del_file.id), &[])
         .await
         .unwrap();
     assert!(!batch_blob.exists());
@@ -1728,7 +1748,7 @@ async fn qa_recursive_folder_and_mixed_export_preserves_tree_skips_trash_and_blo
     let summary = vault
         .export_items_to_dir_with_progress(
             &[],
-            &[project.id.clone()],
+            from_ref(&project.id),
             export_tmp.path().to_path_buf(),
             move |p| {
                 let _ = tx.send(p);
@@ -1765,7 +1785,7 @@ async fn qa_recursive_folder_and_mixed_export_preserves_tree_skips_trash_and_blo
 
     // 2. Exporting the same folder again auto-deduplicates to `Project (1)` without clobbering
     let summary2 = vault
-        .export_items_to_dir(&[], &[project.id.clone()], export_tmp.path().to_path_buf())
+        .export_items_to_dir(&[], from_ref(&project.id), export_tmp.path().to_path_buf())
         .await
         .unwrap();
     assert_eq!(
@@ -1807,13 +1827,13 @@ async fn qa_recursive_folder_and_mixed_export_preserves_tree_skips_trash_and_blo
 
     // 4. Security guard: exporting plaintext into the vault directory itself or its subdirs is rejected
     let err_root = vault
-        .export_items_to_dir(&[f_root.id.clone()], &[], vault_tmp.path().to_path_buf())
+        .export_items_to_dir(from_ref(&f_root.id), &[], vault_tmp.path().to_path_buf())
         .await
         .unwrap_err();
     assert!(err_root.to_string().contains("保险箱自身密文目录"));
 
     let err_blobs = vault
-        .export_items_to_dir(&[], &[project.id.clone()], vault_tmp.path().join("blobs"))
+        .export_items_to_dir(&[], from_ref(&project.id), vault_tmp.path().join("blobs"))
         .await
         .unwrap_err();
     assert!(err_blobs.to_string().contains("保险箱自身密文目录"));
@@ -2410,7 +2430,7 @@ async fn rv006_rv013_atomic_export_preserves_target_and_deep_aead_catches_equal_
     let batch_out = out_dir.path().join("batch_dest");
     std::fs::create_dir_all(&batch_out).unwrap();
     let batch_res = vault
-        .export_items_to_dir_with_progress(&[entry.id.clone()], &[], batch_out.clone(), |_| {})
+        .export_items_to_dir_with_progress(from_ref(&entry.id), &[], batch_out.clone(), |_| {})
         .await;
     assert!(
         batch_res.is_err(),
@@ -3642,7 +3662,7 @@ async fn qa_f1_batch_delete_restore_purge_count_contract() {
 
     // Contract: batch_delete_items returns total affected items (1 folder + 2 nested files + 1 solo = 4)
     let del_count = vault
-        .batch_delete_items(&[solo.id.clone()], &[parent.id.clone()])
+        .batch_delete_items(from_ref(&solo.id), from_ref(&parent.id))
         .await
         .unwrap();
     assert_eq!(del_count, 4);
@@ -3650,7 +3670,7 @@ async fn qa_f1_batch_delete_restore_purge_count_contract() {
     // Repeating batch_delete_items on already-trashed items returns 0 and skips commit
     let index_before_del_noop = std::fs::read(&index_path).unwrap();
     let del_repeat = vault
-        .batch_delete_items(&[solo.id.clone()], &[parent.id.clone()])
+        .batch_delete_items(from_ref(&solo.id), from_ref(&parent.id))
         .await
         .unwrap();
     assert_eq!(del_repeat, 0);
@@ -3658,14 +3678,14 @@ async fn qa_f1_batch_delete_restore_purge_count_contract() {
 
     // Contract: batch_restore_items returns total restored items (4); repeat returns 0 & skips commit
     let res_count = vault
-        .batch_restore_items(&[solo.id.clone()], &[parent.id.clone()])
+        .batch_restore_items(from_ref(&solo.id), from_ref(&parent.id))
         .await
         .unwrap();
     assert_eq!(res_count, 4);
 
     let index_before_res_noop = std::fs::read(&index_path).unwrap();
     let res_repeat = vault
-        .batch_restore_items(&[solo.id.clone()], &[parent.id.clone()])
+        .batch_restore_items(from_ref(&solo.id), from_ref(&parent.id))
         .await
         .unwrap();
     assert_eq!(res_repeat, 0);
@@ -3673,18 +3693,18 @@ async fn qa_f1_batch_delete_restore_purge_count_contract() {
 
     // Contract: batch_purge_items returns total purged items (4); repeat returns 0 & skips commit
     vault
-        .batch_delete_items(&[solo.id.clone()], &[parent.id.clone()])
+        .batch_delete_items(from_ref(&solo.id), from_ref(&parent.id))
         .await
         .unwrap();
     let purge_count = vault
-        .batch_purge_items(&[solo.id.clone()], &[parent.id.clone()])
+        .batch_purge_items(from_ref(&solo.id), from_ref(&parent.id))
         .await
         .unwrap();
     assert_eq!(purge_count, 4);
 
     let index_before_purge_noop = std::fs::read(&index_path).unwrap();
     let purge_repeat = vault
-        .batch_purge_items(&[solo.id.clone()], &[parent.id.clone()])
+        .batch_purge_items(from_ref(&solo.id), from_ref(&parent.id))
         .await
         .unwrap();
     assert_eq!(purge_repeat, 0);

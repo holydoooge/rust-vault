@@ -1759,6 +1759,45 @@ describe("12. Mobile WebUI Optimization (Drawer, Quick Sheet, Touch Menu & Swipe
     await waitFor(() => expect(onSelectFile).toHaveBeenCalledWith(img2));
   });
 
+  it("offers in-player episode controls alongside the desktop header and skips non-videos", async () => {
+    const first: FileEntry = { ...sampleActiveFile, id: "a", name: "a.mp4", kind: "video", mime_type: "video/mp4" };
+    const last = { ...first, id: "b", name: "b.mp4" };
+    const siblings = [first, sampleActiveFile, last];
+    const onSelectFile = vi.fn();
+    mockVaultApi.getStreamUrl.mockImplementation(async (id: string) => `/api/files/${id}/stream`);
+    const preview = (file: FileEntry, entries = siblings) => (
+      <DialogProvider>
+        <PreviewModal file={file} siblings={entries} isDesktop readOnly={false}
+          onClose={vi.fn()} onSelectFile={onSelectFile} onFileUpdated={vi.fn()} />
+      </DialogProvider>
+    );
+    const { rerender } = render(preview(first));
+    const next = await screen.findByRole("button", { name: "下一集" });
+    const player = next.closest(".art-video-player")!;
+    expect(player).toBeInTheDocument();
+    expect(screen.getByTitle("下一个")).toBeEnabled();
+    const previous = screen.getByRole("button", { name: "上一集" });
+    expect(previous).toBeDisabled();
+    fireEvent.click(next);
+    expect(onSelectFile).toHaveBeenCalledExactlyOnceWith(last);
+
+    rerender(preview(last));
+    await waitFor(() => expect(player.querySelector("video")?.src).toContain("/api/files/b/stream"));
+    expect(next).toBeDisabled();
+    expect(previous).toBeEnabled();
+    fireEvent.click(player.querySelector(".art-control-fullscreenWeb")!);
+    expect(player).toHaveClass("art-fullscreen-web");
+    expect(screen.queryByTitle("上一个")).toBeNull();
+    fireEvent.click(previous);
+    expect(onSelectFile).toHaveBeenLastCalledWith(first);
+    expect(onSelectFile).toHaveBeenCalledTimes(2);
+
+    rerender(preview(first, [first, sampleActiveFile]));
+    await waitFor(() => expect(player.querySelector("video")?.src).toContain("/api/files/a/stream"));
+    expect(player).toHaveClass("art-fullscreen-web");
+    expect(player.querySelector(".rv-episode-controls")).toBeNull();
+  });
+
   it("auto-rotates landscape videos in mobile Web Fullscreen without a manual rotate control", async () => {
     const onClose = vi.fn();
     const vid: FileEntry = {

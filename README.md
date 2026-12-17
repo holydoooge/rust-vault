@@ -48,7 +48,7 @@ These screenshots show the English Windows app with a separate demo vault. The l
 | --- | --- |
 | Organize files | Drag in files or entire folders while preserving their structure. Pin folders, search, move or export items in bulk, and restore items from the Recycle Bin. |
 | Browse photos | Step through images in the current sort order, zoom, rotate, and inspect dimensions and EXIF metadata. |
-| Play media | Play videos at their original quality or transcode them on the fly with FFmpeg. On mobile, tap the video to reveal previous and next buttons on either side of the center. Music playback includes album art and synchronized lyrics. |
+| Play media | Play videos at their original quality or transcode them on the fly with FFmpeg. Move the pointer over a video or tap the screen to show the previous and next buttons on either side of the play button. Music playback includes album art and synchronized lyrics. |
 | Edit text | Preview Markdown alongside the source, format JSON, and preserve supported text encodings when saving. |
 | Manage the vault | Set an idle timeout, check file integrity, and generate an offline recovery key. |
 

@@ -1373,7 +1373,44 @@ try {
     throw new Error("Expected opaque WebUI preview hash: " + directPreviewUrl);
   }
 
-  // Switch to sibling video clip_two.mp4
+  // Exercise wide-screen controls with real pointer input, including window fullscreen.
+  const clickEpisode = async (label) => {
+    const wake = await ev(`(() => {
+      const r = document.querySelector('.art-video-player').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 3 };
+    })()`);
+    const mouse = (type, point, button = "none") =>
+      send("Input.dispatchMouseEvent", { type, ...point, button, clickCount: button === "none" ? 0 : 1 });
+    await mouse("mouseMoved", wake);
+    const point = await waitFor(`() => {
+      const b = document.querySelector('.rv-episode-controls button[aria-label="${label}"]:enabled');
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return r.width >= 44 && r.height >= 44 && b.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    }`, "desktop pointer target " + label);
+    await mouse("mouseMoved", point);
+    await mouse("mousePressed", point, "left");
+    await mouse("mouseReleased", point, "left");
+  };
+  await ev(`window.desktopVideo = document.querySelector('.art-video-player video'); true`);
+  await clickEpisode("下一集");
+  await waitFor(`() => {
+    const v = document.querySelector('.art-video-player video');
+    return v === window.desktopVideo && v.videoHeight > v.videoWidth && !v.paused && v.currentTime > 0.1;
+  }`, "desktop in-player next video");
+  await ev(`document.querySelector('.art-control-fullscreenWeb').click()`);
+  await waitFor(`() => !!document.querySelector('.art-fullscreen-web')`, "desktop window fullscreen");
+  await clickEpisode("上一集");
+  await waitFor(`() => {
+    const v = document.querySelector('.art-fullscreen-web video');
+    return v === window.desktopVideo && v.videoWidth > v.videoHeight && !v.paused && v.currentTime > 0.1;
+  }`, "desktop previous video keeps fullscreen");
+  await ev(`document.querySelector('.art-control-fullscreenWeb').click()`);
+  console.log("[LAZY-E2E] Desktop mouse navigation and window fullscreen verified");
+
+  // The original header remains available outside fullscreen.
+  await waitFor(`() => !!document.querySelector('button[title="下一个"]:enabled')`, "desktop header next");
   await ev(`document.querySelector('button[title="下一个"]').click()`);
   const switchedVideo = await waitFor(`async () => {
     const hdr = document.body.innerText.includes('clip_two.mp4');

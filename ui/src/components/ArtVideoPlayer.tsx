@@ -1712,19 +1712,20 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
           data-art-player-host=""
           className={`rv-art-player w-full h-full ${className}`}
         />
-        {playerHostEl && !isDesktop && (onPrevious || onNext) && createPortal(
+        {playerHostEl && (onPrevious || onNext) && createPortal(
           <div
             className="rv-episode-controls"
-            data-mobile={detectMobileDevice() || undefined}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
           >
-            <button type="button" aria-label={t("video.previousEpisode")} disabled={!onPrevious}
+            <button type="button" aria-label={t("video.previousEpisode")}
+              title={t("video.previousEpisode")} disabled={!onPrevious}
               onClick={(e) => { e.stopPropagation(); onPrevious?.(); }}>
               <SkipBack size={21} fill="currentColor" />
             </button>
-            <button type="button" aria-label={t("video.nextEpisode")} disabled={!onNext}
+            <button type="button" aria-label={t("video.nextEpisode")}
+              title={t("video.nextEpisode")} disabled={!onNext}
               onClick={(e) => { e.stopPropagation(); onNext?.(); }}>
               <SkipForward size={21} fill="currentColor" />
             </button>

@@ -54,7 +54,7 @@ These screenshots show the English Windows app with a separate demo vault. The l
 
 ### Organizing a large vault
 
-These notes describe the current source tree. The published [RustVault 0.1.2](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.2) build may lack some of these features.
+[RustVault 0.1.3](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.3) adds storage maps, deep scans for similar files and batch cleanup. Open **File tools** in the sidebar to get started.
 
 - **Browse** by name in ascending order. The footer shows the total and page number. Enter a page number to jump, choose 50, 100 (default), or 200 items per page, or switch to continuous scrolling. On narrow screens, use the arrow beside the second column to change its field.
 - **Import and move** using the folder tree. In **All Files**, choose the current folder or pick another destination from the tree after dropping files. From a category or search result, choose the destination first. Dropping keeps the source files on disk.

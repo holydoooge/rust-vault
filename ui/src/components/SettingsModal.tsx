@@ -79,9 +79,9 @@ function localizeLanAdapterLabel(label: string): string {
 export type SettingsTab = "general" | "lan" | "security" | "about";
 
 const FALLBACK_APP_VERSION =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.1.2";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.1.3";
 const APP_BUILD_DATE =
-  typeof __BUILD_DATE__ !== "undefined" ? __BUILD_DATE__ : "2026-12-17";
+  typeof __BUILD_DATE__ !== "undefined" ? __BUILD_DATE__ : "2026-12-18";
 
 export interface HealthCheckTaskState {
   running: boolean;

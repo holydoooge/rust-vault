@@ -45,8 +45,9 @@ fn default_pref_language() -> String {
     "zh-CN".to_string()
 }
 
+const APP_TITLE: &str = "RustVault";
+
 struct DesktopLocaleStrings {
-    window_title: &'static str,
     tray_show: &'static str,
     tray_lock: &'static str,
     tray_quit: &'static str,
@@ -55,19 +56,16 @@ struct DesktopLocaleStrings {
 fn desktop_locale_strings(locale: &str) -> DesktopLocaleStrings {
     match locale.trim() {
         "en" | "en-US" | "en-GB" => DesktopLocaleStrings {
-            window_title: "RustVault · Local Encrypted File Vault",
             tray_show: "Show Main Window",
             tray_lock: "Lock Vault Now",
             tray_quit: "Quit RustVault",
         },
         "ja" | "ja-JP" => DesktopLocaleStrings {
-            window_title: "RustVault · ローカル暗号化ファイル金庫",
             tray_show: "メインウィンドウを表示",
             tray_lock: "今すぐロック",
             tray_quit: "RustVault を終了",
         },
         _ => DesktopLocaleStrings {
-            window_title: "RustVault · 本地加密文件保险箱",
             tray_show: "显示主窗口",
             tray_lock: "立即锁定保险箱",
             tray_quit: "完全退出 RustVault",
@@ -96,6 +94,7 @@ pub struct AppBehaviorSettings {
 struct LibraryPreferences {
     file_thumbnails: bool,
     folder_thumbnails: bool,
+    blur_thumbnails: bool,
     continuous: bool,
     page_size: u16,
 }
@@ -105,6 +104,7 @@ impl Default for LibraryPreferences {
         Self {
             file_thumbnails: true,
             folder_thumbnails: true,
+            blur_thumbnails: false,
             continuous: false,
             page_size: 100,
         }
@@ -353,13 +353,7 @@ fn set_app_language(
         } else {
             normalized
         });
-    let s = desktop_locale_strings(effective);
-
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_title(s.window_title);
-    }
     if let Some(tray) = app.tray_by_id("rustvault-tray") {
-        let _ = tray.set_tooltip(Some(s.window_title));
         if let Ok(menu) = build_tray_menu(&app, effective) {
             let _ = tray.set_menu(Some(menu));
         }
@@ -1249,7 +1243,6 @@ pub fn run() {
             } else {
                 prefs.language.as_str()
             };
-            let loc_strings = desktop_locale_strings(initial_locale);
             let tray_menu = build_tray_menu(app.handle(), initial_locale)?;
 
             let vault_tray = Arc::clone(&vault);
@@ -1258,7 +1251,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::with_id("rustvault-tray")
                 .menu(&tray_menu)
-                .tooltip(loc_strings.window_title)
+                .tooltip(APP_TITLE)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "tray_show" => show_and_focus_main_window(app),
@@ -1299,7 +1292,7 @@ pub fn run() {
             // Build main window in Incognito (InPrivate) mode so WebView2 does not leave disk cache/history!
             let mut window_builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title(loc_strings.window_title)
+                    .title(APP_TITLE)
                     .inner_size(1260.0, 820.0)
                     .min_inner_size(760.0, 560.0)
                     .theme(theme_str_to_tauri(&prefs.theme))
@@ -1477,12 +1470,15 @@ mod tests {
             r#"{"vault_dir":"vault","theme":"dark","language":"ja","library":{"continuous":true,"pageSize":50}}"#,
         ).unwrap();
         assert!(prefs.library.file_thumbnails && prefs.library.folder_thumbnails);
+        assert!(!prefs.library.blur_thumbnails);
         prefs.library.file_thumbnails = false;
+        prefs.library.blur_thumbnails = true;
         let value = serde_json::to_value(prefs).unwrap();
         assert_eq!(
             value["library"],
             serde_json::json!({
-                "fileThumbnails": false, "folderThumbnails": true, "continuous": true, "pageSize": 50
+                "fileThumbnails": false, "folderThumbnails": true, "blurThumbnails": true,
+                "continuous": true, "pageSize": 50
             })
         );
         assert_eq!(value["theme"], "dark");

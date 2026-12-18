@@ -59,7 +59,7 @@ function SpaceDashboard({ data, onLocate, folderPath, onRefresh }: Props & {
   };
   const locate = detail.file;
   return (
-    <section className="space-y-2 sm:space-y-3 min-w-0 text-xs shrink-0" aria-label={t("space.title")}>
+    <section className="flex flex-col gap-2 sm:gap-3 min-w-0 text-xs shrink-0 md:flex-1 md:min-h-0" aria-label={t("space.title")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <span className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-400"><HardDrive className="size-5" /></span>
@@ -117,8 +117,8 @@ function SpaceDashboard({ data, onLocate, folderPath, onRefresh }: Props & {
         </span>)}
         <span className="md:ml-auto">{t("space.hint")}</span>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_clamp(232px,22vw,310px)] gap-3">
-        <div className="min-w-0">
+      <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_clamp(232px,22vw,310px)] gap-3 md:grid-rows-[minmax(0,1fr)] md:flex-1 md:min-h-[285px]">
+        <div className="min-w-0 min-h-0 flex flex-col">
           <SpaceTreemap active={active} title={title} highlight={focus?.at(-1)} onHover={setHover} onSelect={select} />
           <div className="flex items-center gap-2 px-1 min-w-0 min-h-10 tabular-nums text-zinc-300">
             {!focus ? <span className="text-[11px] text-zinc-400 leading-snug">{t("space.inspect")}</span> : <>
@@ -136,7 +136,7 @@ function SpaceDashboard({ data, onLocate, folderPath, onRefresh }: Props & {
             </>}
           </div>
         </div>
-        <div key={`${mode}-${metric}-${trail.map(n => n.key).join("/")}`} className="min-w-0 overflow-y-auto overscroll-contain divide-y divide-zinc-800 max-h-[31dvh] md:max-h-none md:h-[clamp(245px,calc(95dvh-355px),670px)]">
+        <div key={`${mode}-${metric}-${trail.map(n => n.key).join("/")}`} className="min-w-0 overflow-y-auto overscroll-contain divide-y divide-zinc-800 max-h-[31dvh] md:max-h-none md:mb-10 md:min-h-0">
           {rows.slice(0,limit).map(node => {
             const Icon = node.file ? File : node.kind ? Layers : FolderOpen;
             return <button key={node.key} type="button"

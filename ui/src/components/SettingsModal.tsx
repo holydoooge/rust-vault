@@ -1,7 +1,7 @@
+import { TabbedDialog } from "./TabbedDialog";
 import { BrowsingPreferences, type PreferenceProps } from "./BrowsingPreferences";
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  X,
   Clock,
   KeyRound,
   FolderOpen,
@@ -279,7 +279,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onVaultRepaired,
 }) => {
   const { t, setLanguage } = useI18n();
-  const { confirm, isDialogOpen } = useAppDialog();
+  const { confirm } = useAppDialog();
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
   // App behavior settings (shared cleanly across General & LAN tabs without UI duplication)
@@ -399,17 +399,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     status.config.allow_lan_unlock,
     status.config.idle_lock_minutes,
   ]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isDialogOpen) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDialogOpen, onClose]);
 
   const switchTab = (tab: SettingsTab) => {
     setActiveTab(tab);
@@ -812,9 +801,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: boolean;
+    badgeTitle?: string;
   }> = [
     { id: "general", label: t("settings.tabGeneral"), icon: Settings },
-    { id: "lan", label: t("settings.tabLan"), icon: Wifi, badge: Boolean(lanStatus?.running) },
+    { id: "lan", label: t("settings.tabLan"), icon: Wifi, badge: Boolean(lanStatus?.running), badgeTitle: t("settings.lanOnlineTitle") },
     { id: "security", label: t("settings.tabSecurity"), icon: ShieldCheck, badge: healthRunning },
     { id: "about", label: t("settings.tabAbout"), icon: Info },
   ];
@@ -830,76 +820,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={() => {
-        if (!busy && !lanBusy) onClose();
-      }}
-    >
-      <div
-        className="w-full max-w-xl rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header + Tab Bar */}
-        <div className="px-6 pt-4 pb-3 border-b border-zinc-800 space-y-3 shrink-0">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
-                <Settings className="w-4 h-4" />
-              </div>
-              <h2 className="text-base font-semibold text-zinc-100">{t("settings.title")}</h2>
-            </div>
-            <button
-              type="button"
-              aria-label={t("settings.closeAria")}
-              onClick={onClose}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label={t("settings.tabsAria")}
-            className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-zinc-950/80 border border-zinc-800/90"
-          >
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const selected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => switchTab(tab.id)}
-                  className={`flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap transition cursor-pointer ${
-                    selected
-                      ? "bg-zinc-800 text-zinc-100 shadow-sm"
-                      : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60"
-                  }`}
-                >
-                  <Icon
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      selected ? "text-emerald-400" : "text-zinc-500"
-                    }`}
-                  />
-                  <span className="truncate">{tab.label}</span>
-                  {tab.badge && (
-                    <span
-                      title={tab.id === "lan" ? t("settings.lanOnlineTitle") : undefined}
-                      className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)] shrink-0"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Tab Body */}
-        <div className="p-6 space-y-6 overflow-y-auto flex-1">
+    <TabbedDialog icon={Settings} title={t("settings.title")} closeLabel={t("settings.closeAria")}
+      tabs={tabs} tabsLabel={t("settings.tabsAria")} active={activeTab} onSelect={switchTab}
+      busy={busy || lanBusy} onClose={onClose}>
+        <div className="w-full max-w-4xl mx-auto space-y-6 [overflow-wrap:anywhere]">
           {status.backup_warning && (
             <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
@@ -2170,7 +2094,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             );
           })()}
         </div>
-      </div>
-    </div>
+    </TabbedDialog>
   );
 };

@@ -505,11 +505,13 @@ export interface DuplicateProgress {
 export interface DuplicateCleanup {
   revision: number;
   groups: { keep_id: string; file_ids: string[] }[];
+  manual_ids?: string[];
 }
 
 export interface LibraryPreferences {
   fileThumbnails: boolean;
   folderThumbnails: boolean;
+  blurThumbnails: boolean;
   continuous: boolean;
   pageSize: 50 | 100 | 200;
 }

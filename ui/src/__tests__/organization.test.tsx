@@ -130,7 +130,7 @@ describe("Filename rules", () => {
     const plan = [{ ...file, new_name: "Pic.1 (2).png" }];
     api.previewNameRepairs.mockResolvedValue(plan);
     const { tools, user, onChanged, onClose } = setup();
-    await user.click(tools.getByRole("button", { name: "重名修复" }));
+    await user.click(tools.getByRole("tab", { name: "重名修复" }));
     expect(await tools.findByText("Pic.1 (2).png")).toBeInTheDocument();
     expect(tools.getByText("/Photos")).toBeInTheDocument();
     expect(api.batchRename).not.toHaveBeenCalled();
@@ -148,7 +148,7 @@ describe("Filename rules", () => {
     api.previewNameRepairs.mockResolvedValueOnce([{ ...file, new_name: "Pic.1 (1).png" }]);
     api.batchRename.mockRejectedValueOnce(new Error("重名列表已变化，请重新预览"));
     const { tools, user, onChanged } = setup();
-    await user.click(tools.getByRole("button", { name: "重名修复" }));
+    await user.click(tools.getByRole("tab", { name: "重名修复" }));
     await user.click(await tools.findByRole("button", { name: "一键修复" }));
     await user.click(screen.getByRole("button", { name: "确认修复" }));
     expect(await tools.findByRole("alert")).toHaveTextContent("未能应用改名");
@@ -173,6 +173,47 @@ describe("Duplicate cleanup", () => {
       expect(api.getThumbUrl).not.toHaveBeenCalled();
       expect(row.querySelector("img")).toBeNull();
     }
+  });
+
+  it("keeps the same panel and keyboard navigation across file tools, resetting only the scroll area", async () => {
+    const { user, tools, onClose } = setup();
+    const panel = tools.getByRole("tabpanel");
+    const tab = tools.getByRole("tab", { name: "重复文件" });
+    tab.focus();
+    panel.scrollTop = 200;
+    await user.keyboard("{ArrowRight}");
+    expect(tools.getByRole("tab", { name: "空间分析" })).toHaveFocus();
+    expect(tools.getByRole("tabpanel")).toBe(panel);
+    expect(panel.scrollTop).toBe(0);
+    await user.keyboard("{End}");
+    expect(tools.getByRole("tab", { name: "浏览设置" })).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(tab).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("filters exact groups by each represented type, keeps mixed copies together and clears hidden checks", async () => {
+    const [a,b,c] = report.groups[0].files;
+    api.scanDuplicates.mockResolvedValueOnce({ ...report, groups: [
+      { size: 100, files: [a, { ...b, kind: "other" }] },
+      { size: 201, files: [{ ...c, kind: "pdf" }, { ...c, id: "d", name: "doc.pdf", kind: "pdf" }] },
+    ] });
+    const { user, tools } = setup();
+    await user.click(tools.getByRole("button", { name: "开始扫描" }));
+    const filters = within(await tools.findByRole("group", { name: "按文件类型筛选" }));
+    await user.click(filters.getByRole("button", { name: /其他/ }));
+    expect(tools.getAllByRole("checkbox")).toHaveLength(2);
+    expect(tools.getByText(/按组筛选/)).toBeInTheDocument();
+    await user.click(tools.getByLabelText("/Other.jpeg"));
+    expect(tools.getByLabelText("/Photos/Photo.png")).toBeDisabled();
+    await user.click(filters.getByRole("button", { name: /PDF/ }));
+    expect(tools.getByRole("button", { name: "移入回收站" })).toBeDisabled();
+    expect(tools.queryByLabelText("/Other.jpeg")).toBeNull();
+    await user.click(filters.getByRole("button", { name: /全部/ }));
+    expect(tools.getAllByRole("checkbox")).toHaveLength(4);
+    expect(tools.getByLabelText("/Other.jpeg")).not.toBeChecked();
+    expect(api.scanDuplicates).toHaveBeenCalledTimes(1);
   });
 
   it("reports recoverable space and paths, reserves a keeper and asks before sending the checked subset", async () => {
@@ -249,7 +290,7 @@ describe("Duplicate cleanup", () => {
     expect(tools.queryByRole("checkbox")).toBeNull();
     expect(tools.queryByRole("button", { name: "移入回收站" })).toBeNull();
     api.previewNameRepairs.mockResolvedValue([{ ...file, new_name: "other.png" }]);
-    await user.click(tools.getByRole("button", { name: "重名修复" }));
+    await user.click(tools.getByRole("tab", { name: "重名修复" }));
     await tools.findByText("other.png");
     expect(tools.queryByRole("button", { name: "一键修复" })).toBeNull();
   });
@@ -306,6 +347,103 @@ describe("File comparison", () => {
     expect(api.trashDuplicates).not.toHaveBeenCalled();
   });
 
+  it("separates comparison circles from cleanup boxes and submits one mixed verified and manual batch", async () => {
+    const [a,b,c,d] = versions.flat();
+    api.scanDuplicates.mockResolvedValueOnce({ ...equal,
+      groups: [{ size: 512, files: [a,b] }],
+      same_size_groups: [{ size: 512, versions: [[a,b],[c],[d]], unreadable: [] }],
+    });
+    const { user, tools, onChanged } = setup();
+    await user.click(tools.getByRole("button", { name: "开始扫描" }));
+    await user.click(await tools.findByRole("button", { name: /同大小对比/ }));
+    expect(tools.getByRole("button", { name: /文本/ })).toBeInTheDocument();
+    await user.click(tools.getByRole("checkbox", { name: "/Photos/note-1.txt" }));
+    expect(tools.getByRole("checkbox", { name: "/Photos/note-0.txt" })).toBeDisabled();
+    expect(tools.getAllByRole("button", { name: /选择对比文件/ })[1]).toHaveAttribute("aria-pressed", "false");
+    await user.click(tools.getByRole("button", { name: "并排对比" }));
+    await user.click(tools.getByRole("checkbox", { name: "/Photos/note-2.txt" }));
+    await user.click(tools.getByRole("button", { name: "返回结果" }));
+    expect(tools.getByText("已选 2 份 · 1.0 KB")).toBeInTheDocument();
+    await user.click(tools.getByRole("button", { name: "移入回收站" }));
+    const confirm = within(screen.getByRole("dialog", { name: "移入回收站" }));
+    expect(confirm.getByText(/其中 1 份/)).toHaveTextContent(
+      "请先人工核对 /Photos/note-2.txt 将与保留的副本逐字节复核 /Photos/note-1.txt"
+    );
+    await user.click(confirm.getByRole("button", { name: "取消" }));
+    expect(api.trashDuplicates).not.toHaveBeenCalled();
+    expect(tools.getByRole("checkbox", { name: "/Photos/note-2.txt" })).toBeChecked();
+    await user.click(tools.getByRole("button", { name: "移入回收站" }));
+    await user.click(within(screen.getByRole("dialog", { name: "移入回收站" })).getByRole("button", { name: "移入回收站" }));
+    expect(api.trashDuplicates).toHaveBeenCalledTimes(1);
+    expect(api.trashDuplicates).toHaveBeenCalledWith(expect.any(String), {
+      revision: 45, groups: [{ keep_id: a.id, file_ids: [b.id] }], manual_ids: [c.id],
+    });
+    expect(api.deleteFile).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledWith("已将 2 份文件移入回收站");
+    await tools.findByText("2 个文件 · 2 个内容版本");
+    expect(tools.queryByText("/Photos/note-1.txt")).toBeNull();
+    expect(tools.queryByText("/Photos/note-2.txt")).toBeNull();
+    expect(api.scanDuplicates).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts overlapping deep matches only once and protects the last member of each family", async () => {
+    const [a,b,c,d] = versions.flat().map(f => ({ ...f, size: 512 }));
+    api.scanSimilar.mockResolvedValueOnce({ ...equal, similar: {
+      analyzed: 4, limited: false, skipped: [{ file: d, reason: "empty" }],
+      pairs: [{ left: a, right: b, score: 98 }, { left: b, right: c, score: 95 }],
+    } });
+    const { user, tools } = setup();
+    await user.click(tools.getByRole("button", { name: "深度扫描" }));
+    await tools.findByText("相似度 98 分");
+    const repeated = tools.getAllByRole("checkbox", { name: "/Photos/note-1.txt" });
+    await user.click(repeated[0]);
+    expect(repeated[1]).toBeChecked();
+    expect(tools.getByText("已选 1 份 · 512 B")).toBeInTheDocument();
+    await user.click(tools.getByRole("button", { name: "清空勾选" }));
+    expect(repeated[0]).not.toBeChecked();
+    await user.click(tools.getByRole("checkbox", { name: "/Photos/note-0.txt" }));
+    await user.click(repeated[1]);
+    expect(tools.getByRole("checkbox", { name: "/Photos/note-2.txt" })).toBeDisabled();
+    await user.click(tools.getByRole("button", { name: /已跳过/ }));
+    expect(tools.getByRole("button", { name: "移入回收站" })).toBeDisabled();
+    await user.click(tools.getByRole("button", { name: /匹配结果/ }));
+    await user.click(tools.getAllByRole("checkbox", { name: "/Photos/note-1.txt" })[1]);
+    await user.click(tools.getByRole("checkbox", { name: "/Photos/note-2.txt" }));
+    await user.click(tools.getByRole("button", { name: "移入回收站" }));
+    await user.click(within(screen.getByRole("dialog", { name: "移入回收站" })).getByRole("button", { name: "移入回收站" }));
+    expect(api.trashDuplicates).toHaveBeenCalledTimes(1);
+    expect(api.trashDuplicates).toHaveBeenCalledWith(expect.any(String), {
+      revision: 45, groups: [], manual_ids: [b.id,c.id],
+    });
+    expect(api.scanSimilar).toHaveBeenCalledTimes(1);
+    expect(tools.getByText("没有足够的有效内容")).toBeInTheDocument();
+  });
+
+  it("classifies skipped files independently and never counts them as verified", async () => {
+    const [a,b] = versions.flat().map(f => ({ ...f, size: 512 }));
+    const thumbnail = { ...report.groups[0].files[0], size: 123 };
+    api.scanSimilar.mockResolvedValueOnce({ ...equal, same_size_groups: [], similar: {
+      analyzed: 0, limited: false, pairs: [], skipped: [
+        { file: a, reason: "empty" }, { file: b, reason: "too_large" }, { file: thumbnail, reason: "decode" },
+      ],
+    } });
+    const { user, tools } = setup();
+    await user.click(tools.getByRole("button", { name: "深度扫描" }));
+    await user.click(await tools.findByRole("button", { name: /文本/ }));
+    expect(tools.queryByText("/Photos/Photo.png")).toBeNull();
+    for (const item of tools.getAllByRole("checkbox")) await user.click(item);
+    await user.click(tools.getByRole("button", { name: "移入回收站" }));
+    const confirm = within(screen.getByRole("dialog", { name: "移入回收站" }));
+    expect(confirm.getByText(/其中 2 份/)).toBeInTheDocument();
+    await user.click(confirm.getByRole("button", { name: "移入回收站" }));
+    expect(api.trashDuplicates).toHaveBeenCalledWith(expect.any(String), {
+      revision: 45, groups: [], manual_ids: [a.id, b.id],
+    });
+    await tools.findByText("/Photos/Photo.png");
+    expect(tools.getAllByRole("checkbox")).toHaveLength(1);
+    expect(api.scanSimilar).toHaveBeenCalledTimes(1);
+  });
+
   it("replaces a selection from the same variant and keeps unreadable files out of comparisons", async () => {
     const [[a], [b], [c], [missing]] = versions;
     api.scanDuplicates.mockResolvedValueOnce({ ...equal, unreadable_files: 1,
@@ -337,18 +475,21 @@ describe("File comparison", () => {
     expect(tools.getAllByRole("button", { name: "并排对比" })).toHaveLength(2);
     expect(api.getStreamUrl).not.toHaveBeenCalled();
     const filters = within(tools.getByRole("group", { name: "按类型筛选疑似重复" }));
-    await user.click(filters.getByRole("button", { name: /已跳过/ }));
+    const status = within(tools.getByRole("group", { name: "扫描状态" }));
+    await user.click(status.getByRole("button", { name: /已跳过/ }));
     expect(tools.getByText("没有足够的有效内容")).toBeInTheDocument();
     expect(tools.queryByRole("button", { name: "并排对比" })).toBeNull();
+    expect(filters.getByRole("button", { name: /文本/ })).toBeInTheDocument();
+    await user.click(status.getByRole("button", { name: /匹配结果/ }));
     await user.click(filters.getByRole("button", { name: /图片/ }));
     expect(tools.queryByText("文本片段")).toBeNull();
     await user.click(tools.getByRole("button", { name: "并排对比" }));
     expect(await tools.findByRole("img", { name: a.name })).toHaveAttribute("src", "/stream/original");
     expect(api.getStreamUrl).toHaveBeenCalledTimes(2);
     await user.click(tools.getByRole("button", { name: "返回结果" }));
-    await user.click(tools.getByRole("button", { name: "空间分析" }));
+    await user.click(tools.getByRole("tab", { name: "空间分析" }));
     await tools.findByText("3.0 KB");
-    await user.click(tools.getByRole("button", { name: "重复文件" }));
+    await user.click(tools.getByRole("tab", { name: "重复文件" }));
     expect(tools.getByText("相似度 96 分")).toBeInTheDocument();
     expect(api.scanSimilar).toHaveBeenCalledTimes(1);
     expect(api.scanDuplicates).not.toHaveBeenCalled();
@@ -487,7 +628,7 @@ describe("File comparison", () => {
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await tools.findByText("8 个文件 · 8 个内容版本");
     await user.click(tools.getByRole("button", { name: "深度扫描" }));
-    expect(tools.getByRole("button", { name: "空间分析" })).toBeDisabled();
+    expect(tools.getByRole("tab", { name: "空间分析" })).toBeDisabled();
     await user.click(tools.getByRole("button", { name: "取消" }));
     expect(api.cancelDuplicateJob).toHaveBeenCalledWith(api.scanSimilar.mock.calls[0][0]);
     await act(async () => finish(report));
@@ -500,7 +641,7 @@ describe("Storage inspector", () => {
   it("drills down and changes size metric and grouping on one snapshot, even in read-only mode", async () => {
     const { user, tools, onLocate } = setup({ type: "tools" }, true);
     expect(api.spaceUsage).not.toHaveBeenCalled();
-    await user.click(tools.getByRole("button", { name: "空间分析" }));
+    await user.click(tools.getByRole("tab", { name: "空间分析" }));
     await tools.findByText("3.0 KB");
     expect(tools.getByText("9.0 KB")).toBeInTheDocument();
     await user.click(tools.getByRole("button", { name: /Photos/ }));
@@ -526,7 +667,7 @@ describe("Storage inspector", () => {
       files: [], folders: [], trash_files: 2, trash_size: 3, trash_disk_size: 4, missing_blobs: 1,
     });
     const { user, tools } = setup();
-    await user.click(tools.getByRole("button", { name: "空间分析" }));
+    await user.click(tools.getByRole("tab", { name: "空间分析" }));
     await user.click(await tools.findByRole("button", { name: "重试" }));
     expect(await tools.findByText("保险箱中还没有文件")).toBeInTheDocument();
     expect(tools.getByRole("alert")).toHaveTextContent("缩略图无法读取大小");

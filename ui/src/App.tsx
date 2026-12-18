@@ -2713,13 +2713,11 @@ export default function App() {
           </div>
           <div>
             <div className="text-sm font-semibold tracking-tight leading-none">RustVault</div>
-            <div className="text-[10px] text-emerald-400/80 mt-1">
-              {isDesktop
-                ? t("app.taglineDesktop")
-                : readOnly
-                  ? t("app.taglineWebReadOnly")
-                  : t("app.taglineWeb")}
-            </div>
+            {!isDesktop && (
+              <div className="text-[10px] text-emerald-400/80 mt-1">
+                {t(readOnly ? "app.taglineWebReadOnly" : "app.taglineWeb")}
+              </div>
+            )}
           </div>
         </div>
         {isDrawer && (
@@ -3081,7 +3079,8 @@ export default function App() {
   );
 
   return (
-    <div className="h-[100dvh] flex bg-zinc-950 text-zinc-100 overflow-hidden">
+    <div className="h-[100dvh] flex bg-zinc-950 text-zinc-100 overflow-hidden"
+      data-blur-thumbnails={!libraryReady || library.blurThumbnails || undefined}>
       {/* Hidden web file & folder inputs for LAN upload */}
       <input
         ref={webFileInputRef}

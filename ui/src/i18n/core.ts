@@ -92,10 +92,7 @@ function notifyListeners(): void {
 export function applyLocaleToDocument(locale: AppLocale): void {
   if (typeof document === "undefined") return;
   document.documentElement.lang = locale;
-  const title = DICTIONARIES[locale]["app.pageTitle"];
-  if (title) {
-    document.title = title;
-  }
+  document.title = "RustVault";
 }
 
 export function getCurrentLanguagePref(): LanguagePref {

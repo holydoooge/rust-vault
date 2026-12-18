@@ -463,6 +463,7 @@ const MediaCoverInner: React.FC<MediaCoverProps> = ({
         <div
           ref={containerRef}
           data-media-cover=""
+          data-compact=""
           className="relative w-10 h-7 rounded-md overflow-hidden bg-zinc-950 border border-zinc-800 shrink-0"
         >
           <img

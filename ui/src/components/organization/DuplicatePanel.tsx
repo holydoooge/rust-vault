@@ -2,68 +2,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Copy, Loader2, RefreshCw, ScanSearch, Search, Trash2 } from "lucide-react";
 import { vaultApi } from "../../api";
 import { useI18n } from "../../i18n";
-import { formatBytes, formatDate } from "../../utils";
-import type { CompareFile, DuplicateCleanup, DuplicateProgress, DuplicateReport } from "../../types";
-import { MediaCover } from "../MediaCover";
+import { formatBytes } from "../../utils";
+import type { CompareFile, DuplicateCleanup, DuplicateProgress } from "../../types";
 import { useAppDialog } from "../AppDialog";
-import { actionClass, footerClass, listClass, secondaryClass, type LocateFile, type PanelProps } from "./panel";
+import { actionClass, footerClass, secondaryClass, type LocateFile, type PanelProps } from "./panel";
 import { reconcileReport, reviewedFileIds, type DuplicateSession, type ResultPosition, type ResultTab } from "./duplicateReview";
-import { CompareView, FileActions, ReviewResults, useExpanded, useReviewScroll, type Comparison } from "./CompareFiles";
-
-function DuplicateGroup({ group, folderPath, selected, toggle, readOnly, thumbnails, onLocate, onTrash, trashDisabled, position }: {
-  onLocate?: LocateFile;
-  onTrash?: (file: CompareFile) => void;
-  trashDisabled: boolean;
-  position: ResultPosition;
-  group: DuplicateReport["groups"][number];
-  folderPath: PanelProps["folderPath"];
-  selected: Set<string>;
-  toggle: (id: string) => void;
-  readOnly: boolean;
-  thumbnails: boolean;
-}) {
-  const { t } = useI18n();
-  const { files, size } = group;
-  const [limit, expand] = useExpanded(position, files[0].id);
-  const last = files.filter((f) => !selected.has(f.id)).length === 1;
-  return (
-    <section className="px-3 py-2 space-y-1 text-xs">
-      <h4 className="flex flex-wrap gap-1 items-center justify-between py-1 font-medium">
-        <span>{t("duplicates.group", { count: files.length, size: formatBytes(size) })}</span>
-        <span className="text-emerald-400">{t("duplicates.saving", { size: formatBytes((files.length - 1) * size) })}</span>
-      </h4>
-      {files.slice(0, limit).map((file) => {
-        const dir = folderPath(file.folder_id);
-        const path = (dir === "/" ? dir : dir + "/") + file.name;
-        const checked = selected.has(file.id);
-        const keep = !checked && last;
-        return (
-          <div key={file.id} className="flex items-center gap-1">
-          <label className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-2 [&>[data-media-cover]]:w-14 [&>[data-media-cover]]:h-10 sm:[&>[data-media-cover]]:w-[72px] sm:[&>[data-media-cover]]:h-12 ${
-            checked ? "bg-rose-500/10" : keep ? "bg-emerald-500/5" : "hover:bg-zinc-800"
-          } ${readOnly || keep ? "" : "cursor-pointer"}`}>
-            {!readOnly && <input type="checkbox" checked={checked} disabled={keep}
-              aria-label={path} onChange={() => toggle(file.id)} className="size-4 shrink-0 accent-rose-500" />}
-            <MediaCover file={file} compact readOnly thumbnails={thumbnails} />
-            <span className="min-w-0 flex-1 space-y-1">
-              <bdi className="block break-all text-zinc-200">{path}</bdi>
-              <span className="flex flex-wrap gap-x-2 text-[11px] text-zinc-400">
-                <span>{formatDate(file.created_at)}</span>
-                <span>#{file.id.slice(0, 8)}</span>
-              </span>
-            </span>
-            {keep && <span className="text-emerald-400 shrink-0">{t("duplicates.keep")}</span>}
-          </label>
-          <FileActions file={{ ...file, size }} onLocate={onLocate} onTrash={onTrash} trashDisabled={keep || trashDisabled} />
-          </div>
-        );
-      })}
-      {files.length > limit && <button className={secondaryClass} onClick={expand}>
-        {t("tools.more", { count: files.length - limit })}
-      </button>}
-    </section>
-  );
-}
+import { CompareView, fullPath, type Comparison } from "./CompareFiles";
+import { ReviewResults } from "./ReviewResults";
+import { planCleanup, reviewFamilies } from "./reviewSelection";
 
 type Job = { id: string; cancelling: boolean };
 const requestStop = (id: string) => vaultApi.cancelDuplicateJob(id).catch(() => false);
@@ -83,11 +29,15 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
   const [report, setReport] = useState(session.report);
   const [refreshKey, setRefreshKey] = useState(0);
   const [review, setReview] = useState<"checking" | "failed" | "saved" | null>(session.report ? "checking" : null);
-  const scroll = useReviewScroll(positions.exact);
   const [progress, setProgress] = useState<DuplicateProgress | null>(null);
   const [error, setError] = useState<"failed" | "stale" | "running" | "cancelled" | null>(null);
-  const [selected, setSelected] = useState(() => new Set<string>());
-  const [limit, setLimit] = useState(positions.exact.limit ?? 50);
+  const [selected, setSelected] = useState(() => new Map<string, CompareFile>());
+  const clear = () => setSelected(new Map());
+  const families = useMemo(() => report && reviewFamilies(report, tab), [report, tab]);
+  const plan = useMemo(() => report && families && planCleanup(report.revision, families, selected),
+    [report, families, selected]);
+  const possible = useMemo(() => report?.groups.reduce((bytes, group) =>
+    bytes + group.size * (group.files.length - 1), 0) ?? 0, [report]);
   const [stopping, setStopping] = useState(false);
   const active = useRef<Job | null>(null);
   const sourceButton = useRef<HTMLElement | null>(null);
@@ -121,7 +71,7 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
       session.report = next;
       setReport(next);
       if (next !== previous) {
-        setSelected(new Set());
+        clear();
         setPair(undefined);
       }
       setReview("saved");
@@ -139,13 +89,14 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
     const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
     const job: Job = { id, cancelling: false };
     active.current = job;
-    setOperation(typeof request === "string" ? "trash" : request ? "verify" : deep ? "deep" : "scan");
+    const trashOnly = typeof request === "string" || request?.groups.length === 0;
+    setOperation(trashOnly ? "trash" : request ? "verify" : deep ? "deep" : "scan");
     setStopping(false);
     setBusy(true);
     setProgress(null);
     setError(null);
     let polling = false;
-    const timer = typeof request === "string" ? undefined : window.setInterval(async () => {
+    const timer = trashOnly ? undefined : window.setInterval(async () => {
       if (polling || active.current !== job) return;
       polling = true;
       try {
@@ -163,7 +114,9 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
     try {
       if (request && report) {
         const manual = typeof request === "string";
-        const removed = new Set(manual ? [request] : request.groups.flatMap(g => g.file_ids));
+        const removed = new Set(manual ? [request] : [
+          ...request.groups.flatMap(g => g.file_ids), ...(request.manual_ids ?? []),
+        ]);
         let count = 1;
         if (manual) await vaultApi.deleteFile(request, report.revision);
         else count = await vaultApi.trashDuplicates(id, request);
@@ -172,10 +125,11 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
         const next = reconcileReport(report, { revision: report.revision, files: null }, removed);
         session.report = next;
         setReport(next);
-        setSelected(new Set());
+        clear();
         setPair(undefined);
         refresh();
-        onChanged(manual ? t("duplicates.trashedOne") : t("duplicates.done", { count }));
+        onChanged(manual ? t("duplicates.trashedOne")
+          : t(request.manual_ids?.length ? "duplicates.reviewedDone" : "duplicates.done", { count }));
       } else {
         const scanned = await (deep ? vaultApi.scanSimilar(id) : vaultApi.scanDuplicates(id));
         if (active.current !== job) return;
@@ -199,8 +153,7 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
         setPositions(session.positions);
         setReview(retained ? "saved" : null);
         setReport(result);
-        setSelected(new Set());
-        setLimit(50);
+        clear();
         setTab(nextTab);
       }
     } catch (err) {
@@ -220,45 +173,41 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
     }
   };
 
-  const toggle = (id: string) => setSelected((previous) => {
-    const next = new Set(previous);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+  const toggle = (file: CompareFile) => setSelected(previous => {
+    const next = new Map(previous);
+    if (!next.delete(file.id)) next.set(file.id, file);
     return next;
   });
-  const { possible, picked } = useMemo(() => {
-    let possible = 0, picked = 0;
-    for (const group of report?.groups ?? []) {
-      possible += group.size * (group.files.length - 1);
-      for (const file of group.files) if (selected.has(file.id)) picked += group.size;
-    }
-    return { possible, picked };
-  }, [report, selected]);
 
   const cleanup = async () => {
-    if (busy || !canTrash || !report || !selected.size) return;
-    const groups: DuplicateCleanup["groups"] = [];
-    for (const group of report.groups) {
-      const file_ids = group.files.filter((file) => selected.has(file.id)).map((file) => file.id);
-      if (!file_ids.length) continue;
-      const keep = group.files.find((file) => !selected.has(file.id));
-      if (!keep) return;
-      groups.push({ keep_id: keep.id, file_ids });
+    if (busy || !canTrash || !plan?.request) return;
+    const { request, bytes } = plan;
+    const message = t(request.manual_ids ? "duplicates.confirmReviewed" : "duplicates.confirm", {
+      count: selected.size, size: formatBytes(bytes), unverified: request.manual_ids?.length ?? 0,
+    });
+    const manual = new Set(request.manual_ids);
+    const paths: string[] = [];
+    const verified: string[] = [];
+    for (const file of selected.values()) {
+      (manual.has(file.id) ? paths : verified).push(fullPath(folderPath, file));
     }
+    const details = paths.length && verified.length
+      ? [t("duplicates.manualHeading"), ...paths, "", t("duplicates.exactHeading"), ...verified]
+      : paths.length ? paths : verified;
     if (!await confirm({
       title: t("duplicates.trash"),
-      message: t("duplicates.confirm", { count: selected.size, size: formatBytes(picked) }),
+      message: [message, details.join("\n")].join("\n\n"),
       confirmText: t("duplicates.trash"),
       danger: true,
     })) return;
-    await run({ revision: report.revision, groups });
+    await run(request);
   };
 
   const trashOne = async (file: CompareFile) => {
     if (busy || !canTrash || !report) return;
     const group = report.groups.find(g => g.files.some(f => f.id === file.id));
     const keep = group?.files.find(f => f.id !== file.id);
-    const path = `${folderPath(file.folder_id).replace(/\/$/, "")}/${file.name}`;
+    const path = fullPath(folderPath, file);
     if (!await confirm({
       title: t("duplicates.trash"),
       message: t(keep ? "duplicates.confirmCopy" : "duplicates.confirmOne", { path, size: formatBytes(file.size) }),
@@ -275,6 +224,7 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
   const common = {
     folderPath, onLocate, thumbnails, position: positions[tab],
     onTrash: readOnly ? undefined : trashOne, trashDisabled: !canTrash,
+    selection: !readOnly && plan ? { files: selected, keep: plan.keep, toggle, clear } : undefined,
   };
   const sizes = report?.same_size_groups ?? [];
   const tabs = [
@@ -282,6 +232,9 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
     { id: "sizes", count: sizes.length },
     ...(report?.similar ? [{ id: "similar", count: report.similar.pairs.length } as const] : []),
   ] as const;
+
+  const hasRows = !!tabs.find(item => item.id === tab)?.count
+    || (tab === "similar" && !!report?.similar?.skipped.length);
 
   if (busy && operation === "trash") return <p role="status" className="text-sm text-zinc-300 flex gap-2 items-center py-5">
     <Loader2 className="size-4 animate-spin" />{t("duplicates.trashing")}
@@ -315,17 +268,17 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
 
   const errorMessage = error && <p role="alert" className="text-xs text-amber-300">{t(`duplicates.${error}`)}</p>;
   if (!report) return <>
-    <div className="grid gap-3 sm:grid-cols-2">
-      <section className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-4 flex flex-col items-start gap-3">
+    <div className="grid gap-3 sm:grid-cols-2 w-full max-w-4xl mx-auto">
+      <section className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-4 sm:p-6 flex flex-col items-start gap-3 sm:gap-4">
         <h4 className="flex gap-2 items-center font-medium text-sm"><Copy className="size-4 text-emerald-400" />{t("compare.quick")}</h4>
-        <p className="text-xs text-zinc-400 leading-relaxed flex-1">{t("duplicates.help")}</p>
+        <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed flex-1">{t("duplicates.help")}</p>
         <button type="button" className={actionClass} onClick={() => void run()}>
           <Search className="size-3.5" />{t("duplicates.scan")}
         </button>
       </section>
-      <section className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-4 flex flex-col items-start gap-3">
+      <section className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-4 sm:p-6 flex flex-col items-start gap-3 sm:gap-4">
         <h4 className="flex gap-2 items-center font-medium text-sm"><ScanSearch className="size-4 text-emerald-400" />{t("compare.similar")}</h4>
-        <p className="text-xs text-zinc-400 leading-relaxed flex-1">{t("compare.deepHint")}</p>
+        <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed flex-1">{t("compare.deepHint")}</p>
         <button type="button" className={secondaryClass} onClick={() => void run(undefined, true)}>
           <ScanSearch className="size-3.5" />{t("compare.deep")}
         </button>
@@ -375,32 +328,27 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
       <div className="flex flex-wrap items-center shrink-0 gap-1 border-b border-zinc-800 pb-2 text-xs">
         {tabs.map(({id, count: n}) => <button key={id} type="button" aria-pressed={id === tab}
           className={`flex items-center gap-1 sm:gap-2 py-2 px-1.5 sm:px-2 rounded-lg cursor-pointer ${id === tab ? "text-emerald-300 bg-emerald-500/10" : "text-zinc-400 hover:text-zinc-200"}`}
-          onClick={() => { session.tab = id; setTab(id); }}>
+          onClick={() => { if (id !== tab) clear(); session.tab = id; setTab(id); }}>
           {t(`compare.${id}`)}<span className="text-[11px] tabular-nums font-semibold">{n}</span>
         </button>)}
       </div>
-      {tab === "exact" && !count && <p className="text-zinc-400 text-center text-sm p-6">{t("duplicates.noMatches")}</p>}
-      {tab === "exact" && !!count && <>
-        <p className="text-xs text-zinc-400 shrink-0">{t(readOnly ? "tools.readOnly" : "duplicates.select")}</p>
-        <div {...scroll} className={`${listClass} rv-review-list basis-[min(45dvh,480px)]`}>
-          {report.groups.slice(0, limit).map(group => (
-            <DuplicateGroup key={group.files[0].id} group={group} selected={selected} {...common}
-              toggle={toggle} readOnly={readOnly} />
-          ))}
-          {count > limit && <button type="button" className={`w-full ${secondaryClass}`} onClick={() => { positions.exact.limit = limit + 50; setLimit(limit + 50); }}>
-            {t("tools.more", { count: count-limit })}
+      <ReviewResults key={`${tab}-${report.revision}`} report={report} tab={tab} {...common} onCompare={compare} />
+    </div>
+    {!readOnly && (selected.size > 0 || (!pair && hasRows)) && (
+      <div className={`${footerClass} rv-review-actions bg-zinc-900`}>
+        <span aria-live="polite" className="tabular-nums">
+          {t("duplicates.picked", { count: selected.size, size: formatBytes(plan?.bytes ?? 0) })}
+        </span>
+        <div className="flex flex-wrap gap-1.5 ml-auto">
+          {!!selected.size && <button type="button" onClick={clear} className={secondaryClass}>
+            {t("duplicates.clear")}
           </button>}
-        </div>
-        {!readOnly && <div className={footerClass}>
-          <span>{t("duplicates.picked", { count: selected.size, size: formatBytes(picked) })}</span>
-          <button type="button" disabled={!selected.size || !canTrash} onClick={cleanup}
+          <button type="button" disabled={!plan?.request || !canTrash} onClick={cleanup}
             className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-xl text-white bg-rose-600 hover:bg-rose-500 cursor-pointer disabled:cursor-default disabled:opacity-40">
             <Trash2 className="size-3.5" />{t("duplicates.trash")}
           </button>
-        </div>}
-      </>}
-      {tab === "sizes" && <ReviewResults key={`sizes-${report.revision}`} groups={sizes} {...common} onCompare={compare} />}
-      {tab === "similar" && report.similar && <ReviewResults key={`similar-${report.revision}`} similar={report.similar} {...common} onCompare={compare} />}
-    </div>
+        </div>
+      </div>
+    )}
   </>;
 }

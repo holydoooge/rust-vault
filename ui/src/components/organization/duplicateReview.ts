@@ -4,7 +4,8 @@ export type ResultTab = "exact" | "sizes" | "similar";
 export interface ResultPosition {
   limit?: number;
   scrollTop?: number;
-  filter?: FileKind | "all" | "skipped";
+  filter?: FileKind | "all";
+  skipped?: boolean;
   expanded?: Map<string, number>;
 }
 

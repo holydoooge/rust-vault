@@ -7,6 +7,7 @@ export const LIBRARY_SETTINGS_KEY = "rustvault.library";
 export const DEFAULT_LIBRARY: LibraryPreferences = {
   fileThumbnails: true,
   folderThumbnails: true,
+  blurThumbnails: false,
   continuous: false,
   pageSize: 100,
 };
@@ -15,6 +16,7 @@ function normalize(value?: Partial<LibraryPreferences> | null): LibraryPreferenc
   return {
     fileThumbnails: value?.fileThumbnails !== false,
     folderThumbnails: value?.folderThumbnails !== false,
+    blurThumbnails: value?.blurThumbnails === true,
     continuous: value?.continuous === true,
     pageSize: value?.pageSize === 50 || value?.pageSize === 200 ? value.pageSize : 100,
   };
@@ -28,7 +30,7 @@ function readBrowserPrefs() {
   }
 }
 
-// Desktop runs in a private WebView. Store only these four display options in
+// Desktop runs in a private WebView. Store these display options in
 // app preferences. LAN browsers have independent, device-local preferences.
 export function useLibraryPreferences(desktop: boolean, showToast: (msg: string, tone: "err") => void) {
   const [library, setLibrary] = useState(() => desktop ? DEFAULT_LIBRARY : readBrowserPrefs());

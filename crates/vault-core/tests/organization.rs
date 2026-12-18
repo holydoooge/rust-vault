@@ -298,6 +298,7 @@ async fn exact_duplicates_only_verified_again_before_soft_delete() {
     assert_eq!(item.thumb_blob_id, a.thumb_blob_id);
     assert!(!serde_json::to_string(&scan).unwrap().contains(&a.blob_id));
     let req = |keep: &FileEntry, remove: &FileEntry| DuplicateCleanup {
+        manual_ids: Vec::new(),
         revision: scan.revision,
         groups: vec![DuplicateSelection {
             keep_id: keep.id.clone(),
@@ -336,6 +337,70 @@ async fn exact_duplicates_only_verified_again_before_soft_delete() {
 }
 
 #[tokio::test]
+async fn reviewed_cleanup_commits_manual_and_verified_files_atomically() {
+    let (_d, v) = fresh().await;
+    let keep = import(&v, "a.txt", b"alpha").await;
+    let copy = import(&v, "b.txt", b"alpha").await;
+    let other = import(&v, "c.txt", b"bravo").await;
+    let manual = import(&v, "d.txt", b"delta").await;
+    let trashed = import(&v, "gone.txt", b"gone").await;
+    v.delete_file(&trashed.id).await.unwrap();
+    let scan = v.scan_duplicates("scan".into()).await.unwrap();
+    let legacy: DuplicateCleanup = serde_json::from_value(serde_json::json!({
+        "revision": scan.revision,
+        "groups": [{"keep_id": keep.id, "file_ids": [copy.id]}],
+    }))
+    .unwrap();
+    assert!(legacy.manual_ids.is_empty());
+    let request = |ids: Vec<String>| DuplicateCleanup {
+        manual_ids: ids,
+        ..legacy.clone()
+    };
+    for invalid in [
+        keep.id.as_str(),
+        &copy.id,
+        &manual.id,
+        &trashed.id,
+        "missing",
+        "",
+    ] {
+        let req = request(vec![manual.id.clone(), invalid.to_string()]);
+        assert!(v.trash_duplicates("bad".into(), req).await.is_err());
+    }
+    let mut mismatch = request(vec![manual.id.clone()]);
+    mismatch.groups[0].file_ids = vec![other.id.clone()];
+    assert!(v
+        .trash_duplicates("mismatch".into(), mismatch)
+        .await
+        .is_err());
+    for file in [&copy, &other, &manual, &keep] {
+        assert!(v.get_file_entry(&file.id).unwrap().deleted_at.is_none());
+    }
+    let mixed = request(vec![manual.id.clone()]);
+    assert_eq!(v.trash_duplicates("mixed".into(), mixed).await.unwrap(), 2);
+    for file in [&copy, &manual] {
+        assert!(v.get_file_entry(&file.id).unwrap().deleted_at.is_some());
+    }
+    let mut reviewed = DuplicateCleanup {
+        revision: scan.revision,
+        groups: vec![],
+        manual_ids: vec![other.id.clone()],
+    };
+    assert!(v
+        .trash_duplicates("old".into(), reviewed.clone())
+        .await
+        .is_err());
+    assert!(v.get_file_entry(&other.id).unwrap().deleted_at.is_none());
+    reviewed.revision = v.scan_duplicates("new".into()).await.unwrap().revision;
+    assert_eq!(
+        v.trash_duplicates("manual".into(), reviewed).await.unwrap(),
+        1
+    );
+    assert!(v.get_file_entry(&other.id).unwrap().deleted_at.is_some());
+    assert!(v.get_file_entry(&keep.id).unwrap().deleted_at.is_none());
+}
+
+#[tokio::test]
 async fn zero_byte_items_and_unreadable_blobs_are_handled_safely() {
     let (_d, v) = fresh().await;
     let a = import(&v, "one", b"").await;
@@ -350,6 +415,7 @@ async fn zero_byte_items_and_unreadable_blobs_are_handled_safely() {
     let path = v.blobs_dir().join(format!("{}.vblob", a.blob_id));
     std::fs::write(path, b"broken keeper").unwrap();
     let req = DuplicateCleanup {
+        manual_ids: Vec::new(),
         revision: scan.revision,
         groups: vec![DuplicateSelection {
             keep_id: a.id,
@@ -491,6 +557,7 @@ async fn duplicate_jobs_support_progress_cancellation_and_lock_without_mutations
     let cleanup = v.trash_duplicates(
         "verify".into(),
         DuplicateCleanup {
+            manual_ids: Vec::new(),
             revision: report.revision,
             groups: vec![DuplicateSelection {
                 keep_id: first.id.clone(),
@@ -727,6 +794,7 @@ async fn perceptual_images_and_text_are_separate_from_verified_copies() {
     assert!(pairs[0].2 >= pairs[1].2);
     for pair in similar.pairs {
         let req = DuplicateCleanup {
+            manual_ids: Vec::new(),
             revision: report.revision,
             groups: vec![DuplicateSelection {
                 keep_id: pair.left.file.id,
@@ -889,6 +957,7 @@ async fn deep_scan_uses_the_supported_copy_and_explains_omissions() {
     assert_eq!(similar.pairs[0].score, 100);
     // Even an equal-size pair with a score of 100 must not be accepted for cleanup.
     let request = DuplicateCleanup {
+        manual_ids: Vec::new(),
         revision: report.revision,
         groups: vec![DuplicateSelection {
             keep_id: text.id.clone(),

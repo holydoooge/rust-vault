@@ -1,5 +1,5 @@
 {
-  "name": "RustVault · 本地加密文件保险箱",
+  "name": "RustVault",
   "short_name": "RustVault",
   "description": "局域网零盘符端到端加密文件保险箱 WebUI",
   "start_url": "/",

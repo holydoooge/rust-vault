@@ -401,6 +401,14 @@ impl VaultManager {
                 return Err(VaultError::InvalidInput("重复文件选择无效".into()));
             }
         }
+        let exact_count = remove.len();
+        // Explicit choices and verified copies are committed together, never
+        // partially. A manual selection must not remove a keeper or repeat an ID.
+        for id in &request.manual_ids {
+            if id.is_empty() || !remove.insert(id.clone()) {
+                return Err(VaultError::InvalidInput("重复文件选择无效".into()));
+            }
+        }
         if remove.is_empty() || request.groups.iter().any(|g| remove.contains(&g.keep_id)) {
             return Err(VaultError::InvalidInput("每组至少保留一份文件".into()));
         }
@@ -419,7 +427,14 @@ impl VaultManager {
                 .filter(|f| f.deleted_at.is_none())
                 .map(|f| (f.id.as_str(), f))
                 .collect();
-            let mut pairs = Vec::with_capacity(remove.len());
+            if request
+                .manual_ids
+                .iter()
+                .any(|id| !live.contains_key(id.as_str()))
+            {
+                return Err(stale());
+            }
+            let mut pairs = Vec::with_capacity(exact_count);
             for group in &request.groups {
                 let keep = *live.get(group.keep_id.as_str()).ok_or_else(stale)?;
                 for id in &group.file_ids {
@@ -439,14 +454,16 @@ impl VaultManager {
             .iter()
             .fold(0u64, |n, (_, f)| n.saturating_add(f.size));
         let running = self.start_duplicate_job(job_id, epoch, pairs.len(), bytes)?;
-        let job = running.job.clone();
-        tokio::task::spawn_blocking(move || {
-            pairs
-                .iter()
-                .try_for_each(|(a, b)| source.verify_pair(a, b, &job))
-        })
-        .await
-        .map_err(|e| VaultError::Internal(e.to_string()))??;
+        if !pairs.is_empty() {
+            let job = running.job.clone();
+            tokio::task::spawn_blocking(move || {
+                pairs
+                    .iter()
+                    .try_for_each(|(a, b)| source.verify_pair(a, b, &job))
+            })
+            .await
+            .map_err(|e| VaultError::Internal(e.to_string()))??;
+        }
 
         let _guard = self.io_mutex.lock().await;
         let mut st = self.state.write().unwrap();

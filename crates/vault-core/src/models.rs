@@ -1043,7 +1043,11 @@ pub struct DuplicateSelection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DuplicateCleanup {
     pub revision: u64,
+    /// Verified against a retained copy before any file is trashed.
     pub groups: Vec<DuplicateSelection>,
+    /// Explicitly selected by the user, with no claim of byte equality.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_ids: Vec<String>,
 }
 
 /// Each inner list is one unique content version. No hashes leave the vault.

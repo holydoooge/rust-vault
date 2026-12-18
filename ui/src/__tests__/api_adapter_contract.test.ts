@@ -251,7 +251,7 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
 
   it("sends mixed moves, rename plans, duplicate jobs and page offsets with the correct transport names", async () => {
     const plan = [{ kind: "folder" as const, id: "folder", parent_id: null, old_name: "A", new_name: "B" }];
-    const cleanup = { revision: 9, groups: [{ keep_id: "first", file_ids: ["copy"] }] };
+    const cleanup = { revision: 9, manual_ids: ["manual"], groups: [{ keep_id: "first", file_ids: ["copy"] }] };
     const query = { page_start: 150, limit: 50, sort_field: "name" as const, sort_dir: "asc" as const };
     const call = async () => {
       await vaultApi.batchMoveFiles(["x"], null, ["folder"]);

@@ -285,7 +285,7 @@ function renderWithDialog(ui: React.ReactElement) {
   return render(<DialogProvider>{ui}</DialogProvider>);
 }
 
-const standardPrefs = { fileThumbnails: true, folderThumbnails: true, continuous: false, pageSize: 100 };
+const standardPrefs = { fileThumbnails: true, folderThumbnails: true, blurThumbnails: false, continuous: false, pageSize: 100 };
 function useContinuousPages() {
   mockVaultApi.getLibraryPreferences.mockResolvedValue({ ...standardPrefs, continuous: true });
 }
@@ -685,22 +685,22 @@ describe("2. Recycle Bin & Destructive Action Confirmation Safety", () => {
 
     // Rotate recovery key: cancel -> 0 calls
     await user.click(screen.getByRole("button", { name: /重新生成恢复密钥/ }));
-    const dlg1 = await screen.findByRole("dialog");
+    const dlg1 = await screen.findByRole("dialog", { name: "重新生成应急恢复密钥" });
     expect(mockVaultApi.generateRecoveryKey).not.toHaveBeenCalled();
     await user.click(within(dlg1).getByRole("button", { name: "取消" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "重新生成应急恢复密钥" })).not.toBeInTheDocument());
     expect(mockVaultApi.generateRecoveryKey).not.toHaveBeenCalled();
 
     // Revoke recovery key: cancel -> 0 calls, confirm -> 1 call
     await user.click(screen.getByRole("button", { name: /停用/ }));
-    const dlg2 = await screen.findByRole("dialog");
+    const dlg2 = await screen.findByRole("dialog", { name: "停用应急恢复密钥" });
     expect(mockVaultApi.revokeRecoveryKey).not.toHaveBeenCalled();
     await user.click(within(dlg2).getByRole("button", { name: "取消" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "停用应急恢复密钥" })).not.toBeInTheDocument());
     expect(mockVaultApi.revokeRecoveryKey).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: /停用/ }));
-    const dlg3 = await screen.findByRole("dialog");
+    const dlg3 = await screen.findByRole("dialog", { name: "停用应急恢复密钥" });
     await user.click(within(dlg3).getByRole("button", { name: "确认停用" }));
     await waitFor(() => expect(mockVaultApi.revokeRecoveryKey).toHaveBeenCalledTimes(1));
 
@@ -708,14 +708,14 @@ describe("2. Recycle Bin & Destructive Action Confirmation Safety", () => {
     await user.click(screen.getByRole("tab", { name: /内网 WebUI/ }));
     const regenBtn = await screen.findByRole("button", { name: /重签证书/ });
     await user.click(regenBtn);
-    const lanDlg = await screen.findByRole("dialog");
+    const lanDlg = await screen.findByRole("dialog", { name: "重新签发自签名 HTTPS 证书" });
     expect(mockVaultApi.regenerateLanCert).not.toHaveBeenCalled();
     await user.click(within(lanDlg).getByRole("button", { name: "取消" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "重新签发自签名 HTTPS 证书" })).not.toBeInTheDocument());
     expect(mockVaultApi.regenerateLanCert).not.toHaveBeenCalled();
 
     await user.click(regenBtn);
-    const lanDlg2 = await screen.findByRole("dialog");
+    const lanDlg2 = await screen.findByRole("dialog", { name: "重新签发自签名 HTTPS 证书" });
     await user.click(within(lanDlg2).getByRole("button", { name: "重签证书" }));
     await waitFor(() => expect(mockVaultApi.regenerateLanCert).toHaveBeenCalledTimes(1));
   });
@@ -4888,7 +4888,7 @@ describe("23. Internationalization (zh-CN / en / ja) & Desktop Window Fullscreen
     await user.click(await screen.findByTestId("lang-opt-en"));
     await waitFor(() => {
       expect(document.documentElement.lang).toBe("en");
-      expect(document.title).toBe("RustVault · Local Encrypted File Vault");
+      expect(document.title).toBe("RustVault");
       expect(screen.getByRole("button", { name: /^All Files/ })).toBeInTheDocument();
       expect(screen.getByRole("tab", { name: "About" })).toBeInTheDocument();
       expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
@@ -4900,7 +4900,7 @@ describe("23. Internationalization (zh-CN / en / ja) & Desktop Window Fullscreen
     await user.click(await screen.findByTestId("lang-opt-ja"));
     await waitFor(() => {
       expect(document.documentElement.lang).toBe("ja");
-      expect(document.title).toBe("RustVault · ローカル暗号化ファイル保管庫");
+      expect(document.title).toBe("RustVault");
       expect(screen.getByRole("button", { name: /^すべてのファイル/ })).toBeInTheDocument();
       expect(screen.getByRole("tab", { name: "情報" })).toBeInTheDocument();
     });
@@ -6043,6 +6043,40 @@ describe("Library controls and organization tools", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
+  it("keeps the privacy blur across both settings entry points and disables it when all thumbnails are off", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    expect(screen.queryByText(/无痕窗口/)).not.toBeInTheDocument();
+    expect(document.querySelector("[data-blur-thumbnails]")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "文件工具" }));
+    const tools = within(await screen.findByRole("dialog", { name: "文件工具" }));
+    await user.click(tools.getByRole("tab", { name: "浏览设置" }));
+    const blur = tools.getByRole("checkbox", { name: "模糊缩略图" });
+    expect(blur).not.toBeChecked();
+    await user.click(blur);
+    await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenLastCalledWith({
+      ...standardPrefs, blurThumbnails: true,
+    }));
+    expect(screen.getByTitle("notes.md").closest("[data-blur-thumbnails]")).not.toBeNull();
+    await user.click(tools.getByLabelText("显示文件缩略图"));
+    expect(blur).toBeEnabled();
+    await user.click(tools.getByLabelText("显示文件夹缩略图"));
+    expect(blur).toBeDisabled();
+    expect(blur).toBeChecked();
+    await user.click(tools.getByRole("button", { name: "关闭" }));
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const settings = within(await screen.findByRole("dialog", { name: "设置" }));
+    await user.click(settings.getByLabelText("显示文件缩略图"));
+    const restored = settings.getByRole("checkbox", { name: "模糊缩略图" });
+    expect(restored).toBeChecked();
+    await user.click(restored);
+    expect(document.querySelector("[data-blur-thumbnails]")).toBeNull();
+    await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenLastCalledWith({
+      ...standardPrefs, folderThumbnails: false,
+    }));
+  });
+
   it("persists separate thumbnail settings without changing the selected directory", async () => {
     const user = userEvent.setup();
     renderWithDialog(<App />);
@@ -6050,7 +6084,7 @@ describe("Library controls and organization tools", () => {
     await user.click(screen.getByRole("button", { name: "文件工具" }));
     const tools = within(await screen.findByRole("dialog", { name: "文件工具" }));
     expect(mockVaultApi.scanDuplicates).not.toHaveBeenCalled();
-    await user.click(tools.getByRole("button", { name: "浏览设置" }));
+    await user.click(tools.getByRole("tab", { name: "浏览设置" }));
     await user.click(tools.getByLabelText("显示文件缩略图"));
     await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenCalledWith({
       ...standardPrefs, fileThumbnails: false,
@@ -6096,7 +6130,7 @@ describe("Library controls and organization tools", () => {
     expect(mockVaultApi.getThumbUrl).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "文件工具" }));
     const tools = within(await screen.findByRole("dialog", { name: "文件工具" }));
-    await user.click(tools.getByRole("button", { name: "浏览设置" }));
+    await user.click(tools.getByRole("tab", { name: "浏览设置" }));
     await user.click(tools.getByLabelText("显示文件缩略图"));
     showCovers();
     await waitFor(() => expect(getFile()).toBeTruthy());

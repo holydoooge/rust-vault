@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { EyeOff, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { LibraryPreferences } from "../types";
 import { OptionMenu } from "./OptionMenu";
@@ -33,6 +33,7 @@ function PageMenu({ library, updateLibrary, compact }: PreferenceProps & { compa
 export function BrowsingPreferences(props: PreferenceProps) {
   const { t } = useI18n();
   const { library, updateLibrary } = props;
+  const thumbnailsOff = !library.fileThumbnails && !library.folderThumbnails;
   return (
     <section className="space-y-3 text-xs">
       <div className="flex flex-wrap gap-2 items-center justify-between">
@@ -42,15 +43,28 @@ export function BrowsingPreferences(props: PreferenceProps) {
         </h4>
         <PageMenu {...props} />
       </div>
-      <div className="flex flex-wrap gap-x-6 gap-y-3">
+      <div className="grid sm:grid-cols-2 gap-2">
         {(["fileThumbnails", "folderThumbnails"] as const).map((key) => (
-          <label className="inline-flex gap-2 items-center cursor-pointer text-zinc-200" key={key}>
+          <label className="inline-flex gap-2.5 items-center cursor-pointer text-zinc-200 rounded-xl bg-zinc-950/60 border border-zinc-800 p-3.5" key={key}>
             <input type="checkbox" checked={library[key]} onChange={(e) => updateLibrary({ [key]: e.target.checked })}
               className="w-4 h-4 cursor-pointer accent-emerald-500" />
             {t(key === "fileThumbnails" ? "display.files" : "display.folders")}
           </label>
         ))}
       </div>
+      <label className={`flex gap-2.5 items-center rounded-xl border p-3.5 ${
+        thumbnailsOff ? "opacity-55 cursor-default border-zinc-800" : "cursor-pointer border-zinc-800 bg-zinc-950/60"
+      }`}>
+        <input type="checkbox" aria-label={t("display.blur")} disabled={thumbnailsOff}
+          checked={library.blurThumbnails} onChange={(e) => updateLibrary({ blurThumbnails: e.target.checked })}
+          className="size-4 shrink-0 cursor-pointer disabled:cursor-default accent-emerald-500" />
+        <span className="space-y-1">
+          <span className="flex items-center gap-1.5 font-medium text-zinc-200">
+            {t("display.blur")}<EyeOff className="size-3.5 text-emerald-400" />
+          </span>
+          <span className="block text-[11px] text-zinc-400 leading-relaxed">{t("display.blurHint")}</span>
+        </span>
+      </label>
       <p className="text-[11px] text-zinc-400">{t("display.help")}</p>
     </section>
   );

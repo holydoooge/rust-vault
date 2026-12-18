@@ -140,7 +140,7 @@ export function SpaceTreemap({ active, title, highlight, onHover, onSelect }: Pr
   const focus = highlight && tiles.find(t => t.node === highlight);
   return (
     <div role="group" aria-label={t("space.map")} ref={chart}
-      className="relative min-w-0 w-full h-[clamp(220px,39dvh,390px)] md:h-[clamp(245px,calc(95dvh-355px),670px)] overflow-hidden rounded-xl bg-zinc-950">
+      className="relative min-w-0 w-full h-[clamp(220px,39dvh,390px)] md:flex-1 md:h-auto md:min-h-[245px] overflow-hidden rounded-xl bg-zinc-950">
       {active.bytes ? <canvas ref={canvas} aria-hidden="true" className="block w-full h-full cursor-pointer"
         onPointerMove={event => {
           if (event.pointerType === "touch") return;

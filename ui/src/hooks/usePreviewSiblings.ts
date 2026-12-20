@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FileEntry, PagedListingQuery } from "../types";
 import { vaultApi } from "../api";
+import { imageLookahead } from "../imagePreload";
 
 interface Continuation {
   query: PagedListingQuery;
@@ -85,9 +86,10 @@ export function usePreviewSiblings(
 
   useEffect(() => {
     const index = file ? siblings.findIndex(item => item.id === file.id) : -1;
-    needHead(!!query && !!previousCursor && index < 2);
+    const lookahead = file?.kind === "image" ? imageLookahead : 2;
+    needHead(!!query && !!previousCursor && index < lookahead);
     // A Web deep link may point beyond the loaded page.
-    needTail(!!query && (index < 0 || index >= siblings.length - 2));
+    needTail(!!query && (index < 0 || index >= siblings.length - lookahead));
   }, [file, query, siblings, previousCursor, needHead, needTail]);
 
   return { siblings, nextPagePending };

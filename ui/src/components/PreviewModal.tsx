@@ -197,15 +197,23 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
   const resetImageView = React.useCallback(() => {
     setZoom(1);
-    setRotation(0);
+    // Reset to the nearest upright orientation without unwinding whole turns.
+    setRotation((angle) => Math.round(angle / 360) * 360);
   }, []);
 
   // A predecoded neighbour can become visible before a passive effect runs.
-  React.useLayoutEffect(resetImageView, [file.id, resetImageView]);
+  React.useLayoutEffect(() => {
+    setZoom(1);
+    setRotation(0);
+  }, [file.id]);
 
   const textFormat = useMemo(() => detectTextFormat(file), [file.name, file.mime_type, locale]);
-  const sameKindList = siblings.filter((s) => s.kind === file.kind);
+  const sameKindList = useMemo(() => siblings.filter((s) => s.kind === file.kind), [siblings, file.kind]);
   const currentIdx = sameKindList.findIndex((s) => s.id === file.id);
+  const photoNeighbours = useMemo(
+    () => imageNeighbours(sameKindList, file.kind === "image" ? currentIdx : -1),
+    [sameKindList, file.kind, currentIdx]
+  );
   const hasPrev = currentIdx > 0;
   const hasNext = currentIdx >= 0 && currentIdx < sameKindList.length - 1;
 
@@ -859,7 +867,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setRotation((r) => (r + 90) % 360)}
+                onClick={() => setRotation((angle) => angle + 90)}
                 className="p-1 text-zinc-400 hover:text-zinc-100 cursor-pointer"
                 title={t("preview.rotateTitle")}
               >
@@ -1007,7 +1015,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             file={file}
             zoom={zoom}
             rotation={rotation}
-            {...imageNeighbours(sameKindList, currentIdx)}
+            neighbours={photoNeighbours}
             onStep={navigate}
             onDoubleClick={() => zoom === 1 ? setZoom(2) : resetImageView()}
           />

@@ -1,11 +1,13 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   frameKey,
   planImagePreloads,
   useImageBudget,
   type DecodedPhoto,
+  type ImageCost,
   type ImageCosts,
   type Neighbours,
+  type PreloadSlot,
 } from "../imagePreload";
 import type { FileEntry } from "../types";
 
@@ -21,17 +23,35 @@ interface Display {
   current: DecodedPhoto;
   from?: FileEntry;
   settled: boolean;
+  slots: PreloadSlot[];
   results: ImageCosts;
 }
 
-// All phases share one keyed list. Selecting a neighbour promotes its actual
-// image (including an in-flight request). Dropping a key releases the stream.
+// Retain known dimensions for nearby photos, even if only one fits at a time.
+// Dropping a frame releases its stream, so it must lose its decoded flag too.
+function schedule(state: Display, neighbours: Neighbours, budget: number): Display {
+  const slots = planImagePreloads(state.current, state.from, neighbours, budget, state.results);
+  const results: ImageCosts = {};
+  if (budget) {
+    const mounted = new Set(slots.map(slot => frameKey(slot.file)));
+    for (const entry of [...neighbours.before, ...neighbours.after]) {
+      const id = frameKey(entry);
+      const cost = state.results[id];
+      if (cost !== undefined) results[id] = cost?.decoded && !mounted.has(id) ? { ...cost, decoded: false } : cost;
+    }
+  }
+  return { ...state, slots, results };
+}
+
 export function useImageFrames(file: FileEntry, neighbours: Neighbours) {
   const [display, setDisplay] = useState<Display | null>(null);
   const budget = useImageBudget();
+  const key = frameKey(file);
   const shown = display?.current;
-  const ready = shown && frameKey(shown.file) === frameKey(file);
+  const ready = shown && frameKey(shown.file) === key;
 
+  // The fade gates zoom animations only. Decode the next photos immediately,
+  // even if the user steps faster than the fade duration.
   useEffect(() => {
     if (!shown) return;
     const timer = setTimeout(() => {
@@ -40,65 +60,49 @@ export function useImageFrames(file: FileEntry, neighbours: Neighbours) {
     return () => clearTimeout(timer);
   }, [shown]);
 
-  const frames: Frame[] = [];
-  const carried: ImageCosts = {};
-  if (display && ready && display.settled) {
-    const slots = planImagePreloads(display.current, display.from, neighbours, budget, display.results);
-    for (const slot of slots) frames.push({ ...slot, phase: "preload" });
-  } else if (display) {
-    const outgoing = ready ? display.from : display.current.file;
-    if (outgoing) frames.push({ file: outgoing, phase: ready ? "leaving" : "held" });
-
-    // Keep a decoded neighbour through the crossfade if it still belongs to
-    // this window. Never start another request during a foreground load.
-    const used = ready && outgoing ? display.results[frameKey(outgoing)] ?? Infinity : display.current.bytes;
-    for (const entry of [neighbours.previousFile, neighbours.nextFile, neighbours.retainOnly]) {
-      if (!entry || entry.id === outgoing?.id || entry.id === file.id) continue;
-      const bytes = display.results[frameKey(entry)];
-      if (bytes === undefined || used + bytes > budget) continue;
-      frames.push({ file: entry, phase: "preload", limit: bytes });
-      carried[frameKey(entry)] = bytes;
-      break;
-    }
-  }
-  // A promoted photo must not animate from the outgoing photo's zoom or
-  // rotation. Only animate view changes after the crossfade has settled.
-  frames.push({ file, phase: ready ? "shown" : "pending", animateView: ready && display.settled });
-
-  // Pagination, hiding the tab or a change of budget may remove a frame
-  // without selecting a new photo. Never reuse its stale ready flag.
+  // Neighbours may arrive later from another page, or disappear on lock/hide.
   useLayoutEffect(() => {
-    if (!display) return;
-    const stale = Object.keys(display.results).filter(id =>
-      !budget || (Number.isFinite(display.results[id]) && !frames.some(f => frameKey(f.file) === id))
-    );
-    if (!stale.length) return;
     setDisplay(state => {
-      if (!state || state.current !== shown) return state;
-      const results = { ...state.results };
-      for (const id of stale) delete results[id];
-      return { ...state, results };
+      if (!state) return state;
+      if (!budget) return { ...state, slots: [], results: {} };
+      return frameKey(state.current.file) === key ? schedule(state, neighbours, budget) : state;
     });
-  }, [display, frames, budget, shown]);
+  }, [key, neighbours, budget]);
 
-  function resolveFrame(frame: Frame, bytes: number | null) {
-    if (frame.phase === "preload") {
-      const id = frameKey(frame.file);
-      const cost = bytes ?? Infinity;
-      if (display?.results[id] !== cost) {
-        setDisplay(state => state && { ...state, results: { ...state.results, [id]: cost } });
+  const resolveFrame = useCallback((entry: FileEntry, background: boolean, cost: ImageCost | null) => {
+    const id = frameKey(entry);
+    setDisplay(state => {
+      if (background) {
+        if (!state || !state.slots.some(slot => frameKey(slot.file) === id)) return state;
+        if (state.results[id] === cost) return state;
+        const updated = { ...state, results: { ...state.results, [id]: cost } };
+        // While another original is opening, preserve existing transfers only.
+        return frameKey(state.current.file) === key ? schedule(updated, neighbours, budget) : updated;
       }
-    } else if (bytes === null) {
-      if (display) setDisplay(null);
-    } else {
-      setDisplay({
-        current: { file, bytes },
-        from: shown?.file,
-        settled: false,
-        results: shown ? { ...carried, [frameKey(shown.file)]: shown.bytes } : {},
-      });
+      if (!cost) return null;
+      const from = state?.current;
+      const results = { ...state?.results };
+      delete results[id];
+      if (from) results[frameKey(from.file)] = { bytes: from.bytes, decoded: true };
+      return schedule({
+        current: { file: entry, bytes: cost.bytes }, from: from?.file, settled: false, slots: [], results,
+      }, neighbours, budget);
+    });
+  }, [key, neighbours, budget]);
+
+  // One keyed list promotes the original img, even mid-download. A frame that
+  // is still fading out counts as cached but must only occur in the DOM once.
+  const frames: Frame[] = [];
+  const outgoing = ready ? (display.settled ? undefined : display.from) : shown?.file;
+  if (outgoing) frames.push({ file: outgoing, phase: ready ? "leaving" : "held" });
+  if (display && budget) {
+    for (const slot of display.slots) {
+      const id = frameKey(slot.file);
+      if (id === key || (outgoing && id === frameKey(outgoing))) continue;
+      frames.push({ ...slot, phase: "preload" });
     }
   }
+  frames.push({ file, phase: ready ? "shown" : "pending", animateView: ready && display.settled });
 
   return { frames, resolveFrame };
 }

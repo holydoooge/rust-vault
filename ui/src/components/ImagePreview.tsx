@@ -1,13 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { vaultApi } from "../api";
 import { useI18n } from "../i18n";
-import { frameKey, imageBytes, type Neighbours } from "../imagePreload";
+import { frameKey, imageBytes, type ImageCost, type Neighbours } from "../imagePreload";
 import { imageFadeMs, useImageFrames, type Frame } from "../hooks/useImageFrames";
 import type { FileEntry } from "../types";
 
-interface ImagePreviewProps extends Neighbours {
+interface ImagePreviewProps {
   file: FileEntry;
+  neighbours: Neighbours;
   zoom: number;
   rotation: number;
   onStep: (step: -1 | 1) => void;
@@ -24,21 +25,18 @@ interface ImageView {
 const origin = { x: 0, y: 0 };
 const defaultView = { zoom: 1, rotation: 0, pan: origin, dragging: false };
 
-function ImageFrame({ file, phase, limit, animateView, view, onResolved }: Frame & {
+const ImageFrame = memo(function ImageFrame({ file, phase, limit, animateView, view, onResolved }: Frame & {
   view: ImageView;
-  onResolved: (bytes: number | null) => void;
+  onResolved: (file: FileEntry, background: boolean, cost: ImageCost | null) => void;
 }) {
   const { t } = useI18n();
   const imageRef = useRef<HTMLImageElement>(null);
-  const [status, setStatus] = useState<"loading" | "error" | number>("loading");
+  const [status, setStatus] = useState<"loading" | "error" | ImageCost>("loading");
   const [attempt, setAttempt] = useState(0);
   const selected = phase === "pending" || phase === "shown";
-  // Promoting an in-flight preload must lift its size limit without restarting it.
-  const backgroundLimit = useRef(limit);
   useLayoutEffect(() => {
-    backgroundLimit.current = limit;
     imageRef.current?.setAttribute("fetchpriority", phase === "preload" ? "low" : "high");
-  }, [phase, limit]);
+  }, [phase]);
 
   // Keep the outgoing photo at its last zoom and position while the next one loads.
   const lastView = useRef(view);
@@ -52,20 +50,11 @@ function ImageFrame({ file, phase, limit, animateView, view, onResolved }: Frame
     const fail = () => {
       if (active) setStatus("error");
     };
-    // Decode the exact element we will reveal. A second src assignment can start
-    // another request for a no-store vault stream, exposing a partial scan again.
-    image.onload = async () => {
-      try {
-        const bytes = imageBytes(file.size, image.naturalWidth, image.naturalHeight);
-        if (backgroundLimit.current !== undefined && bytes > backgroundLimit.current) {
-          fail();
-          return;
-        }
-        await image.decode?.();
-        if (active) setStatus(bytes);
-      } catch {
-        fail();
-      }
+    image.onload = () => {
+      if (active) setStatus({
+        bytes: imageBytes(file.size, image.naturalWidth, image.naturalHeight),
+        decoded: false,
+      });
     };
     image.onerror = fail;
     void vaultApi.getStreamUrl(file.id).then((url) => {
@@ -78,11 +67,32 @@ function ImageFrame({ file, phase, limit, animateView, view, onResolved }: Frame
     };
   }, [file.id, file.size, attempt]);
 
-  // A preloaded or recently displayed photo can be selected before paint.
+  // A larger-than-expected original can borrow spare space from its neighbours.
+  // Keep the same no-store stream while the planner revises the reservation.
+  const needsSpace = limit !== undefined && typeof status === "object" && status.bytes > limit;
+  useLayoutEffect(() => {
+    if (typeof status !== "object" || status.decoded || needsSpace) return;
+    const image = imageRef.current!;
+    let active = true;
+    void (async () => {
+      try {
+        await image.decode?.();
+        if (active) setStatus({ ...status, decoded: true });
+      } catch {
+        if (active) setStatus("error");
+      }
+    })();
+    return () => { active = false; };
+  }, [status, needsSpace]);
+
+  // Charge the measured size throughout a background decode. Only a completed
+  // decode can replace the foreground photo.
+  const loading = status === "loading" || (typeof status === "object" && !status.decoded);
   useLayoutEffect(() => {
     if (status === "loading" || (phase !== "pending" && phase !== "preload")) return;
-    onResolved(status === "error" ? null : status);
-  }, [phase, status, onResolved]);
+    if (phase === "pending" && loading) return;
+    onResolved(file, phase === "preload", status === "error" ? null : status);
+  }, [file, phase, status, loading, onResolved]);
 
   const { zoom, rotation, pan, dragging } = selected ? view : phase === "preload" ? defaultView : lastView.current;
   const swapAxes = rotation % 180 !== 0;
@@ -109,7 +119,7 @@ function ImageFrame({ file, phase, limit, animateView, view, onResolved }: Frame
           }`}
         />
       </div>
-      {selected && status === "loading" && (
+      {selected && loading && (
         <div role="status" className="rv-image-loading pointer-events-none flex items-center gap-2 rounded-full bg-zinc-950/75 px-3 py-2 text-xs text-zinc-100">
           <Loader2 className="w-4 h-4 motion-safe:animate-spin text-emerald-400" />
           {t("preview.decrypting")}
@@ -135,15 +145,15 @@ function ImageFrame({ file, phase, limit, animateView, view, onResolved }: Frame
       )}
     </>
   );
-}
+});
 
 type Point = { clientX: number; clientY: number };
 type Gesture = Point & { pan: ImageView["pan"]; mode: "press" | "swipe" | "pan"; started: number };
 
-export function ImagePreview({ file, zoom, rotation, onStep, onDoubleClick, ...neighbours }: ImagePreviewProps) {
+export function ImagePreview({ file, zoom, rotation, onStep, onDoubleClick, neighbours }: ImagePreviewProps) {
   const { t } = useI18n();
-  const hasPrev = !!neighbours.previousFile;
-  const hasNext = !!neighbours.nextFile;
+  const hasPrev = neighbours.before.length > 0;
+  const hasNext = neighbours.after.length > 0;
   const { frames, resolveFrame } = useImageFrames(file, neighbours);
   const [controls, setControls] = useState(true);
   const [pan, setPan] = useState(origin);
@@ -260,8 +270,8 @@ export function ImagePreview({ file, zoom, rotation, onStep, onDoubleClick, ...n
           <ImageFrame
             key={frameKey(frame.file)}
             {...frame}
-            view={{ zoom, rotation, pan, dragging }}
-            onResolved={(bytes) => resolveFrame(frame, bytes)}
+            view={frame.phase === "preload" ? defaultView : { zoom, rotation, pan, dragging }}
+            onResolved={resolveFrame}
           />
         ))}
         {controls && (hasPrev || hasNext) && ([-1, 1] as const).map((step) => {

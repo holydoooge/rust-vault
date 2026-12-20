@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImagePreview } from "../components/ImagePreview";
-import { frameKey, imageBytes, imageNeighbours, planImagePreloads } from "../imagePreload";
+import { frameKey, imageBytes, imageNeighbours, planImagePreloads, type ImageCosts } from "../imagePreload";
 import type { FileEntry } from "../types";
 
 const getStreamUrl = vi.hoisted(() => vi.fn<(id: string) => Promise<string>>());
@@ -16,7 +16,7 @@ const photo = (id: string): FileEntry => ({
 const onStep = vi.fn();
 const onDoubleClick = vi.fn();
 const preview = (file: FileEntry, zoom = 1) => (
-  <ImagePreview file={file} zoom={zoom} rotation={0} nextFile={photo("next")} previousFile={photo("prev")}
+  <ImagePreview file={file} zoom={zoom} rotation={0} neighbours={{ before: [photo("prev")], after: [photo("next")] }}
     onStep={onStep} onDoubleClick={onDoubleClick} />
 );
 const img = (id: string) => screen.getByAltText(id + ".jpg") as HTMLImageElement;
@@ -179,7 +179,7 @@ describe("Image preview", () => {
 describe("Photo preloading", () => {
   const photos = ["a", "b", "c", "d"].map(photo);
   const at = (index: number, list = photos) => (
-    <ImagePreview file={list[index]} {...imageNeighbours(list, index)}
+    <ImagePreview file={list[index]} neighbours={imageNeighbours(list, index)}
       zoom={1} rotation={0} onStep={onStep} onDoubleClick={onDoubleClick} />
   );
   const settle = () => act(async () => { vi.advanceTimersByTime(250); });
@@ -203,20 +203,18 @@ describe("Photo preloading", () => {
     vi.useRealTimers();
   });
 
-  it("waits for the current frame, loads one neighbour at a time and reuses both at the end", async () => {
+  it("starts both neighbours as soon as the current frame decodes, then reuses them on reversal", async () => {
     const { rerender, unmount } = render(at(2));
     await settle();
     expect(requests()).toEqual(["c"]);
     await complete(img("c"));
-    expect(requests()).toEqual(["c"]);
-    await settle();
-    expect(requests()).toEqual(["c", "d"]);
+    expect(requests()).toEqual(["c", "d", "b"]);
     const next = stream("d");
     expect(next).not.toBeVisible();
     expect(next).toHaveAttribute("fetchpriority", "low");
     expect(screen.queryByRole("status")).toBeNull();
     await complete(next);
-    expect(requests()).toEqual(["c", "d", "b"]);
+    expect(requests()).toEqual(["c", "d", "b", "a"]);
     const prev = stream("b");
     await complete(prev);
     rerender(at(3));
@@ -230,7 +228,7 @@ describe("Photo preloading", () => {
     rerender(at(1));
     expect(img("b")).toBe(prev);
     expect(prev).toBeVisible();
-    expect(requests()).toEqual(["c", "d", "b"]);
+    expect(requests()).toEqual(["c", "d", "b", "a"]);
     unmount();
     expect(prev).not.toHaveAttribute("src");
     expect(next).not.toHaveAttribute("src");
@@ -247,29 +245,93 @@ describe("Photo preloading", () => {
     expect(next).toHaveAttribute("fetchpriority", "high");
     expect(next).not.toBeVisible();
     expect(first).toBeVisible();
-    await complete(next, 12000, 9000);
+    await complete(next, 16000, 12000);
     expect(next).toBeVisible();
     await settle();
-    expect(requests()).toEqual(["a", "b"]);
+    expect(requests()).toEqual(["a", "b", "c"]);
+    expect(stream("c")).toBeNull();
+  });
+
+  it("keeps a pending neighbour alive while rapidly stepping between decoded frames", async () => {
+    const { rerender } = render(at(0));
+    await complete(img("a"));
+    const next = stream("b"), pending = stream("c");
+    await complete(next);
+    rerender(at(1));
+    expect(img("b")).toBe(next);
+    expect(stream("c")).toBe(pending);
+    await complete(pending);
+    rerender(at(2));
+    expect(img("c")).toBe(pending);
+    expect(screen.queryByRole("status")).toBeNull();
+    rerender(at(0));
+    expect(img("a")).toBeVisible();
+    expect(requests()).toEqual(["a", "b", "c", "d"]);
   });
 
   it("rejects huge or failing neighbours silently and retries on explicit selection", async () => {
-    const { rerender } = render(at(1));
+    const list = photos.slice(0, 3);
+    const { rerender } = render(at(1, list));
     await complete(img("b"));
     await settle();
     const tooBig = stream("c");
     tooBig.decode = vi.fn();
-    await complete(tooBig, 12000, 9000);
+    await complete(tooBig, 16000, 12000);
     expect(tooBig.decode).not.toHaveBeenCalled();
     expect(tooBig).not.toHaveAttribute("src");
     fireEvent.error(stream("a"));
     await settle();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(requests()).toEqual(["b", "c", "a"]);
-    rerender(at(0));
+    rerender(at(0, list));
     await complete(img("a"));
     expect(img("a")).toBeVisible();
     expect(requests()).toEqual(["b", "c", "a", "a"]);
+  });
+
+  it("reallocates a small photo's spare space to a large neighbour before decoding it", async () => {
+    const list = photos.slice(0, 3);
+    const { rerender } = render(at(0, list));
+    await complete(img("a"));
+    const large = stream("b"), other = stream("c");
+    large.decode = vi.fn();
+    other.decode = vi.fn();
+    // Each neighbour needs 300 MiB. Either one fits the budget, but both cannot.
+    await complete(large, 10240, 7680);
+    expect(large.decode).toHaveBeenCalledOnce();
+    await complete(other, 10240, 7680);
+    expect(other.decode).not.toHaveBeenCalled();
+    expect(other).not.toHaveAttribute("src");
+    expect(requests()).toEqual(["a", "b", "c"]);
+    rerender(at(1, list));
+    expect(img("b")).toBe(large);
+    expect(large).toBeVisible();
+    await settle();
+    expect(requests()).toEqual(["a", "b", "c", "c"]);
+    await complete(stream("c"), 10240, 7680);
+    rerender(at(2, list));
+    expect(img("c")).toBeVisible();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps a slow decode reserved while other slots advance and promotes it without restarting", async () => {
+    const { rerender } = render(at(0));
+    const first = img("a");
+    await complete(first);
+    const slow = stream("b");
+    let finish!: () => void;
+    slow.decode = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    await complete(slow, 8192, 6400);
+    await complete(stream("c"), 8192, 6400);
+    await complete(stream("d"));
+    rerender(at(1));
+    expect(first).toBeVisible();
+    expect(slow).not.toBeVisible();
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    await act(async () => finish());
+    expect(slow).toBeVisible();
+    expect(slow.decode).toHaveBeenCalledOnce();
+    expect(requests()).toEqual(["a", "b", "c", "d"]);
   });
 
   it("drops background images when hidden and cancels stale requests when a blob changes", async () => {
@@ -295,28 +357,56 @@ describe("Photo preloading", () => {
     hidden.mockReturnValue(false);
     fireEvent(document, new Event("visibilitychange"));
     await settle();
-    expect(requests()).toEqual(["b", "c", "c", "a", "c"]);
+    expect(requests()).toEqual(["b", "c", "a", "c", "d", "c", "a"]);
   });
 
   it("reserves decoded memory and prioritizes direction when only one photo fits", () => {
     const MiB = 1024 * 1024;
     const [a, b, c] = photos;
     const current = { file: b, bytes: imageBytes(b.size, 4000, 3000) };
+    const decoded = { bytes: current.bytes, decoded: true };
     expect(current.bytes).toBe(b.size + 48_000_000);
     const plan = (budget: number, from = c) => planImagePreloads(
-      current, from, imageNeighbours(photos, 1), budget * MiB, { [frameKey(from)]: current.bytes }
+      current, from, imageNeighbours(photos, 1), budget * MiB, { [frameKey(from)]: decoded }
     );
     expect(plan(0)).toEqual([]);
     expect(plan(32)).toEqual([]);
     expect(plan(64).map(slot => slot.file.id)).toEqual(["a"]);
     expect(plan(64, a).map(slot => slot.file.id)).toEqual(["c"]);
-    expect(plan(128).map(slot => slot.file.id)).toEqual(["c", "a"]);
-    expect(plan(128)[1].limit).toBe(128 * MiB - current.bytes);
+    expect(plan(128).map(slot => slot.file.id)).toEqual(["a", "c"]);
+    expect(plan(128)[0].limit).toBe(current.bytes);
     const larger = { ...a, size: 16 * MiB };
-    expect(planImagePreloads(current, c, { previousFile: larger, nextFile: c }, 100 * MiB,
-      { [frameKey(c)]: current.bytes }).map(slot => slot.file.id)).toEqual(["a"]);
+    expect(planImagePreloads(current, c, { before: [larger], after: [c] }, 100 * MiB,
+      { [frameKey(c)]: decoded }).map(slot => slot.file.id)).toEqual(["a"]);
     expect(planImagePreloads(current, undefined, {
-      previousFile: { ...a, size: 40 * MiB }, nextFile: { ...c, name: "clip.gif" },
+      before: [{ ...a, size: 40 * MiB }], after: [{ ...c, name: "clip.gif" }],
     }, 128 * MiB, {})).toEqual([]);
+  });
+
+  it("balances the first window, then favours travel without overbooking the 512 MiB budget", () => {
+    const MiB = 1024 * 1024;
+    const budget = 512 * MiB;
+    const list = Array.from({ length: 31 }, (_, i) => ({ ...photo(String(i)), size: 5 * MiB }));
+    const neighbours = imageNeighbours(list, 15);
+    function fill(width: number, height: number, from?: FileEntry) {
+      const current = { file: list[15], bytes: imageBytes(list[15].size, width, height) };
+      const results: ImageCosts = {};
+      const decoded = { bytes: current.bytes, decoded: true };
+      if (from) results[frameKey(from)] = decoded;
+      for (let step = 0; step < list.length; step++) {
+        const slots = planImagePreloads(current, from, neighbours, budget, results);
+        expect(slots.reduce((sum, s) => sum + s.limit, 0)).toBeLessThanOrEqual(budget);
+        const pending = slots.filter(s => results[frameKey(s.file)] === undefined);
+        expect(pending.length).toBeLessThanOrEqual(2);
+        if (!pending.length) return slots.map(s => Number(s.file.id) - 15);
+        for (const s of pending) results[frameKey(s.file)] = decoded;
+      }
+      throw new Error("Preload plan never settled");
+    }
+    expect(fill(1024, 768)).toEqual([1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]);
+    // 48 MiB decoded plus 5 MiB encoded per photo leaves room for nine.
+    const forward = fill(4096, 3072, list[14]);
+    expect(forward).toEqual([1, -1, 2, 3, 4, -2, 5, 6, 7]);
+    expect(fill(4096, 3072, list[16])).toEqual(forward.map(offset => -offset));
   });
 });

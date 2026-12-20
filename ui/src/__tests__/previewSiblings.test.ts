@@ -34,3 +34,19 @@ it("fetches a pending episode page once across thumbnail updates and merges agai
   expect(result.current.nextPagePending).toBe(false);
   expect(toast).not.toHaveBeenCalled();
 });
+
+it("fetches adjacent photo lists before either edge interrupts preloading", async () => {
+  const photo = (id: number): FileEntry => ({ ...clip(String(id)), kind: "image", name: id + ".jpg", mime_type: "image/jpeg" });
+  const loaded = Array.from({ length: 20 }, (_, i) => photo(i + 1));
+  const query: PagedListingQuery = { preview_kind: "image", cursor: "tail" };
+  const refresh = vi.fn(), toast = vi.fn();
+  listPaged.mockReset().mockImplementation(async ({ cursor }: PagedListingQuery) => ({
+    revision: 1, total_files: 22, files: [photo(cursor === "head" ? 0 : 21)], has_more: false,
+  }));
+  const { result } = renderHook(() => usePreviewSiblings(loaded[9], loaded, query, "head", refresh, toast));
+  await waitFor(() => expect(result.current.siblings).toHaveLength(22));
+  expect(listPaged).toHaveBeenCalledTimes(2);
+  expect(result.current.siblings.map(f => f.id)).toEqual(Array.from({ length: 22 }, (_, i) => String(i)));
+  expect(loaded).toHaveLength(20);
+  expect(toast).not.toHaveBeenCalled();
+});

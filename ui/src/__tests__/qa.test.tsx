@@ -819,9 +819,14 @@ describe("3. PreviewModal: Unsaved Text Guard, JSON Format Safety & Image Contro
     expect(photo.style.height).toBe("100%");
     fireEvent.click(rotate);
     expect(photo.style.height).toBe("100cqw");
+    for (const angle of [360, 450, 540, 630, 720, 810]) {
+      fireEvent.click(rotate);
+      expect(photo.style.transform).toContain(`rotate(${angle}deg)`);
+      expect(photo.style.height).toBe(angle % 180 === 0 ? "100%" : "100cqw");
+    }
     fireEvent.keyDown(window, { key: "0" });
     expect(photo.style.height).toBe("100%");
-    expect(photo.style.transform).toContain("scale(1) rotate(0deg)");
+    expect(photo.style.transform).toContain("scale(1) rotate(720deg)");
   });
 
   it("supports Ctrl+Wheel, ↑↓/WS zoom, ←→/AD & wide side-edge click paging without double-click zoom conflict", async () => {

@@ -24,6 +24,9 @@ const mockVaultApi = vi.hoisted(() => ({
   previewRename: vi.fn(),
   previewNameRepairs: vi.fn(),
   batchRename: vi.fn(),
+  spaceUsage: vi.fn().mockResolvedValue({
+    files: [], folders: [], trash_files: 0, trash_size: 0, trash_disk_size: 0, missing_blobs: 0,
+  }),
   scanDuplicates: vi.fn(),
   duplicateProgress: vi.fn(),
   cancelDuplicateJob: vi.fn(),

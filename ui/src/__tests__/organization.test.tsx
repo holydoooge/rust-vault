@@ -159,9 +159,15 @@ describe("Filename rules", () => {
   });
 });
 
+function openDuplicates(readOnly = false, fileThumbnails = true, session?: DuplicateSession) {
+  const view = setup({ type: "tools" }, readOnly, fileThumbnails, session);
+  fireEvent.click(view.tools.getByRole("tab", { name: "重复文件" }));
+  return view;
+}
+
 describe("Duplicate cleanup", () => {
   it.each([true, false])("loads duplicate thumbnails only on demand with thumbnails=%s", async (enabled) => {
-    const { user, tools } = setup({ type: "tools" }, false, enabled);
+    const { user, tools } = openDuplicates(false, enabled);
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     const row = (await tools.findByLabelText("/Photos/Photo.png")).closest("label")!;
     expect(api.getThumbUrl).not.toHaveBeenCalled();
@@ -178,11 +184,11 @@ describe("Duplicate cleanup", () => {
   it("keeps the same panel and keyboard navigation across file tools, resetting only the scroll area", async () => {
     const { user, tools, onClose } = setup();
     const panel = tools.getByRole("tabpanel");
-    const tab = tools.getByRole("tab", { name: "重复文件" });
+    const tab = tools.getByRole("tab", { name: "空间分析", selected: true });
     tab.focus();
     panel.scrollTop = 200;
     await user.keyboard("{ArrowRight}");
-    expect(tools.getByRole("tab", { name: "空间分析" })).toHaveFocus();
+    expect(tools.getByRole("tab", { name: "重复文件", selected: true })).toHaveFocus();
     expect(tools.getByRole("tabpanel")).toBe(panel);
     expect(panel.scrollTop).toBe(0);
     await user.keyboard("{End}");
@@ -199,7 +205,7 @@ describe("Duplicate cleanup", () => {
       { size: 100, files: [a, { ...b, kind: "other" }] },
       { size: 201, files: [{ ...c, kind: "pdf" }, { ...c, id: "d", name: "doc.pdf", kind: "pdf" }] },
     ] });
-    const { user, tools } = setup();
+    const { user, tools } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     const filters = within(await tools.findByRole("group", { name: "按文件类型筛选" }));
     await user.click(filters.getByRole("button", { name: /其他/ }));
@@ -217,7 +223,7 @@ describe("Duplicate cleanup", () => {
   });
 
   it("reports recoverable space and paths, reserves a keeper and asks before sending the checked subset", async () => {
-    const { user, tools, onChanged } = setup();
+    const { user, tools, onChanged } = openDuplicates();
     expect(api.scanDuplicates).not.toHaveBeenCalled();
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     expect(await tools.findByText("发现 1 组，最多可节省 2.0 KB")).toBeInTheDocument();
@@ -248,7 +254,7 @@ describe("Duplicate cleanup", () => {
   });
 
   it("verifies just the clicked exact file, clears other selections and keeps the results open", async () => {
-    const { user, tools, onChanged, onClose } = setup();
+    const { user, tools, onChanged, onClose } = openDuplicates();
     api.trashDuplicates.mockResolvedValueOnce(1);
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await user.click(await tools.findByLabelText("/Other.jpeg"));
@@ -270,7 +276,7 @@ describe("Duplicate cleanup", () => {
   it("stops a running scan on cancellation and on session teardown", async () => {
     let reject!: (error: Error) => void;
     api.scanDuplicates.mockImplementation(() => new Promise<DuplicateReport>((_, cancel) => { reject = cancel; }));
-    const { user, tools, unmount } = setup();
+    const { user, tools, unmount } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await user.click(tools.getByRole("button", { name: "取消" }));
     expect(api.cancelDuplicateJob).toHaveBeenCalledWith(api.scanDuplicates.mock.calls[0][0]);
@@ -284,7 +290,7 @@ describe("Duplicate cleanup", () => {
   });
 
   it("allows read-only inspection without mutation controls", async () => {
-    const { user, tools } = setup({ type: "tools" }, true);
+    const { user, tools } = openDuplicates(true);
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await tools.findByText("/Photos/Photo.png");
     expect(tools.queryByRole("checkbox")).toBeNull();
@@ -319,7 +325,7 @@ describe("File comparison", () => {
 
   it("lists all eight equal-size files, compares selected versions on demand and returns focus", async () => {
     api.scanDuplicates.mockResolvedValueOnce(equal);
-    const { tools, user, onClose, onLocate } = setup();
+    const { tools, user, onClose, onLocate } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await tools.findByText("8 个文件 · 8 个内容版本");
     const options = tools.getAllByRole("button", { name: /选择对比文件/ });
@@ -353,7 +359,7 @@ describe("File comparison", () => {
       groups: [{ size: 512, files: [a,b] }],
       same_size_groups: [{ size: 512, versions: [[a,b],[c],[d]], unreadable: [] }],
     });
-    const { user, tools, onChanged } = setup();
+    const { user, tools, onChanged } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await user.click(await tools.findByRole("button", { name: /同大小对比/ }));
     expect(tools.getByRole("button", { name: /文本/ })).toBeInTheDocument();
@@ -392,7 +398,7 @@ describe("File comparison", () => {
       analyzed: 4, limited: false, skipped: [{ file: d, reason: "empty" }],
       pairs: [{ left: a, right: b, score: 98 }, { left: b, right: c, score: 95 }],
     } });
-    const { user, tools } = setup();
+    const { user, tools } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "深度扫描" }));
     await tools.findByText("相似度 98 分");
     const repeated = tools.getAllByRole("checkbox", { name: "/Photos/note-1.txt" });
@@ -427,7 +433,7 @@ describe("File comparison", () => {
         { file: a, reason: "empty" }, { file: b, reason: "too_large" }, { file: thumbnail, reason: "decode" },
       ],
     } });
-    const { user, tools } = setup();
+    const { user, tools } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "深度扫描" }));
     await user.click(await tools.findByRole("button", { name: /文本/ }));
     expect(tools.queryByText("/Photos/Photo.png")).toBeNull();
@@ -448,7 +454,7 @@ describe("File comparison", () => {
     const [[a], [b], [c], [missing]] = versions;
     api.scanDuplicates.mockResolvedValueOnce({ ...equal, unreadable_files: 1,
       same_size_groups: [{ size: 512, versions: [[a, b], [c]], unreadable: [missing] }] });
-    const { tools, user } = setup();
+    const { tools, user } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await tools.findByText("未能核实");
     const options = tools.getAllByRole("button", { name: /选择对比文件/ });
@@ -469,7 +475,7 @@ describe("File comparison", () => {
       ],
     } };
     api.scanSimilar.mockResolvedValueOnce(deep);
-    const { user, tools } = setup({ type: "tools" }, true, false);
+    const { user, tools } = openDuplicates(true, false);
     await user.click(tools.getByRole("button", { name: "深度扫描" }));
     expect(await tools.findByRole("alert")).toHaveTextContent("1,000");
     expect(tools.getAllByRole("button", { name: "并排对比" })).toHaveLength(2);
@@ -498,7 +504,7 @@ describe("File comparison", () => {
   });
 
   it("requires confirmation on either side, keeps Escape local and removes only one file from same-size results", async () => {
-    const { user, tools, onClose } = setup();
+    const { user, tools, onClose } = openDuplicates();
     api.scanDuplicates.mockResolvedValueOnce(equal);
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await user.click(await tools.findByRole("button", { name: "并排对比" }));
@@ -528,7 +534,7 @@ describe("File comparison", () => {
       analyzed: 10, skipped: [], limited: false, pairs: [images, texts],
     } };
     api.scanSimilar.mockResolvedValueOnce(deep);
-    const first = setup(undefined, false, false, session);
+    const first = openDuplicates(false, false, session);
     await first.user.click(first.tools.getByRole("button", { name: "深度扫描" }));
     await first.user.click(await first.tools.findByRole("button", { name: /图片/ }));
     fireEvent.scroll(document.querySelector(".rv-review-list")!, { target: { scrollTop: 222 } });
@@ -538,7 +544,7 @@ describe("File comparison", () => {
     api.duplicateReview.mockResolvedValueOnce({ revision: 46, files: [
       { ...images.left, name: "Moved.png", folder_id: null }, images.right, ...current,
     ] });
-    const { user, tools, unmount } = setup(undefined, false, false, session);
+    const { user, tools, unmount } = openDuplicates(false, false, session);
     await tools.findByText("/Moved.png");
     expect(tools.getByRole("button", { name: /图片/ })).toHaveAttribute("aria-pressed", "true");
     expect(document.querySelector(".rv-review-list")!.scrollTop).toBe(222);
@@ -552,7 +558,7 @@ describe("File comparison", () => {
     expect(session.report?.revision).toBe(47);
     unmount();
     // A fresh unlock gets its own empty session.
-    const next = setup(undefined, false, false, {});
+    const next = openDuplicates(false, false, {});
     expect(next.tools.queryByText(/相似度/)).toBeNull();
     expect(next.tools.getByRole("button", { name: "开始扫描" })).toBeInTheDocument();
   });
@@ -563,7 +569,7 @@ describe("File comparison", () => {
       report: { ...equal, similar: { analyzed: 2, limited: false, skipped: [], pairs: [{ left: a, right: b, score: 89 }] } },
       tab: "similar",
     };
-    const { user, tools } = setup(undefined, false, false, session);
+    const { user, tools } = openDuplicates(false, false, session);
     await tools.findByText(/已保留上次扫描结果/);
     api.duplicateReview.mockResolvedValueOnce({ revision: 46, files: [{ ...a, name: "current.png" }, b] });
     api.scanDuplicates.mockResolvedValueOnce({ ...equal, revision: 46 });
@@ -590,7 +596,7 @@ describe("File comparison", () => {
   });
 
   it("invalidates a comparison and its old selection after a concurrent file change", async () => {
-    const { user, tools } = setup(undefined, false, false, { report: equal, tab: "sizes" });
+    const { user, tools } = openDuplicates(false, false, { report: equal, tab: "sizes" });
     await tools.findByText(/已保留上次扫描结果/);
     await user.click(tools.getByRole("button", { name: "并排对比" }));
     api.deleteFile.mockRejectedValueOnce(new Error("conflict"));
@@ -608,13 +614,13 @@ describe("File comparison", () => {
 
   it("blocks manual deletion when refresh fails and in read-only sessions", async () => {
     api.duplicateReview.mockRejectedValueOnce(Error("offline"));
-    const { user, tools, unmount } = setup(undefined, false, false, { report: equal, tab: "sizes" });
+    const { user, tools, unmount } = openDuplicates(false, false, { report: equal, tab: "sizes" });
     await tools.findByRole("alert");
     expect(tools.getByRole("button", { name: "移入回收站 note-1.txt" })).toBeDisabled();
     await user.click(tools.getByRole("button", { name: "刷新" }));
     await waitFor(() => expect(tools.getByRole("button", { name: "移入回收站 note-1.txt" })).toBeEnabled());
     unmount();
-    const readOnly = setup(undefined, true, false, { report: equal, tab: "sizes" });
+    const readOnly = openDuplicates(true, false, { report: equal, tab: "sizes" });
     await readOnly.tools.findByText(/已保留上次扫描结果/);
     expect(readOnly.tools.queryByRole("button", { name: /移入回收站/ })).toBeNull();
     expect(api.deleteFile).not.toHaveBeenCalled();
@@ -624,7 +630,7 @@ describe("File comparison", () => {
     api.scanDuplicates.mockResolvedValueOnce(equal);
     let finish!: (v: DuplicateReport) => void;
     api.scanSimilar.mockImplementationOnce(() => new Promise<DuplicateReport>(resolve => { finish = resolve; }));
-    const { user, tools } = setup();
+    const { user, tools } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await tools.findByText("8 个文件 · 8 个内容版本");
     await user.click(tools.getByRole("button", { name: "深度扫描" }));
@@ -640,8 +646,7 @@ describe("File comparison", () => {
 describe("Storage inspector", () => {
   it("drills down and changes size metric and grouping on one snapshot, even in read-only mode", async () => {
     const { user, tools, onLocate } = setup({ type: "tools" }, true);
-    expect(api.spaceUsage).not.toHaveBeenCalled();
-    await user.click(tools.getByRole("tab", { name: "空间分析" }));
+    expect(tools.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["空间分析", "重复文件", "重名修复", "浏览设置"]);
     await tools.findByText("3.0 KB");
     expect(tools.getByText("9.0 KB")).toBeInTheDocument();
     await user.click(tools.getByRole("button", { name: /Photos/ }));
@@ -667,7 +672,6 @@ describe("Storage inspector", () => {
       files: [], folders: [], trash_files: 2, trash_size: 3, trash_disk_size: 4, missing_blobs: 1,
     });
     const { user, tools } = setup();
-    await user.click(tools.getByRole("tab", { name: "空间分析" }));
     await user.click(await tools.findByRole("button", { name: "重试" }));
     expect(await tools.findByText("保险箱中还没有文件")).toBeInTheDocument();
     expect(tools.getByRole("alert")).toHaveTextContent("缩略图无法读取大小");

@@ -25,15 +25,15 @@ interface Props extends PreferenceProps {
 }
 
 const tabs = [
-  { id: "duplicates", label: "duplicates.title", icon: Copy },
   { id: "space", label: "space.title", icon: LayoutGrid },
+  { id: "duplicates", label: "duplicates.title", icon: Copy },
   { id: "repair", label: "repair.title", icon: Files },
   { id: "display", label: "display.title", icon: SlidersHorizontal },
 ] as const;
 
 export function FileToolsModal({ request, allFolders, readOnly, onClose, onChanged, onLocate, duplicateSession, onScanChanged, ...prefs }: Props) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<(typeof tabs)[number]["id"]>("duplicates");
+  const [tab, setTab] = useState<(typeof tabs)[number]["id"]>(tabs[0].id);
   const [busy, setBusy] = useState(false);
   const missing = t("modal.moveMissingParent");
   const folderPath = useMemo(() => {

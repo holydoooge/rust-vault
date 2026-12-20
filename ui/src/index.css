@@ -208,15 +208,57 @@
   animation: mobileSheetUp 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Let the photo show through after the initial hints. The full edge hit areas
-   stay active and become visible on hover, press or keyboard focus. */
-@keyframes rv-hide-image-overlay {
+.rv-image-preview {
+  container-type: inline-size;
+}
+
+.rv-image-hint {
+  margin-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - 0.5rem));
+}
+
+.rv-image-hint-short,
+.rv-image-hint-long {
+  display: none;
+}
+
+@media (pointer: fine) {
+  .rv-image-hint-touch { display: none; }
+  .rv-image-hint-short { display: inline; }
+
+  @container (min-width: 44rem) {
+    .rv-image-hint-long { display: inline; }
+    .rv-image-hint-short { display: none; }
+  }
+}
+
+@keyframes rv-image-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes rv-image-dismiss {
+  from { opacity: 1; }
   to { opacity: 0; }
 }
 
-.rv-image-hint,
-.rv-image-step:not(:hover, :focus-visible, :active) {
-  animation: rv-hide-image-overlay 180ms ease-out 3s forwards;
+.rv-image-frame[data-image-phase="leaving"] {
+  opacity: 0;
+}
+
+.rv-image-loading {
+  position: relative;
+  animation: rv-image-reveal 0s linear 150ms backwards;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rv-image-frame:is([data-image-phase="shown"], [data-image-phase="held"]) {
+    animation-name: rv-image-reveal;
+    animation-timing-function: ease-out;
+  }
+  .rv-image-frame[data-image-phase="leaving"] {
+    animation-name: rv-image-dismiss;
+    animation-timing-function: ease-out;
+  }
 }
 
 /* Let the preview background meet the picture, including at fractional pixel edges. */

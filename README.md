@@ -47,7 +47,7 @@ These screenshots show the English Windows app with a separate demo vault. The l
 | Task | What you can do |
 | --- | --- |
 | Organize files | Drag in files or entire folders while preserving their structure. Pin folders, search, move or export items in bulk, and restore items from the Recycle Bin. |
-| Browse photos | Step through images in the current sort order, zoom, rotate, and inspect dimensions and EXIF metadata. |
+| Browse photos | Browse in the current sort order, rotate photos, and inspect dimensions and EXIF metadata. Click or tap the photo to hide or show the side arrows and shortcut bar. Double-click or double-tap to zoom. |
 | Play media | Play videos at their original quality or transcode them on the fly with FFmpeg. Move the pointer over a video or tap the screen to show the previous and next buttons on either side of the play button. Music playback includes album art and synchronized lyrics. |
 | Edit text | Preview Markdown alongside the source, format JSON, and preserve supported text encodings when saving. |
 | Manage the vault | Set an idle timeout, check file integrity, and generate an offline recovery key. |

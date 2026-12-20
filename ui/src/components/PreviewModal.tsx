@@ -28,6 +28,7 @@ import { vaultApi } from "../api";
 import { formatBytes, formatDate, isCopyableRasterImage } from "../utils";
 import { detectTextFormat } from "../textFormats";
 import { formatJsonLossless, validateStrictJson } from "../jsonFormat";
+import { ImagePreview } from "./ImagePreview";
 import { FileDetailsDrawer } from "./FileDetailsPanel";
 import { useAppDialog } from "./AppDialog";
 import { LazyBoundary } from "./LazyBoundary";
@@ -134,19 +135,6 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
   // Image controls
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
-  const swapImageAxes = rotation % 180 !== 0;
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
-  const dragStartRef = React.useRef<{ x: number; y: number; panX: number; panY: number } | null>(
-    null
-  );
-  const touchGestureRef = React.useRef<{
-    startX: number;
-    startY: number;
-    panX: number;
-    panY: number;
-    mode: "swipe" | "pan";
-  } | null>(null);
 
   // Playback speed & Artplayer Web Fullscreen / adaptive aspect ratio / session playback mode
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -203,19 +191,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
   }, []);
 
   const adjustZoom = React.useCallback((delta: number) => {
-    setZoom((z) => {
-      const next = Math.min(5, Math.max(0.25, +(z + delta).toFixed(2)));
-      if (next <= 1) {
-        setPan({ x: 0, y: 0 });
-      }
-      return next;
-    });
+    setZoom((z) => Math.min(5, Math.max(0.25, +(z + delta).toFixed(2))));
   }, []);
 
   const resetImageView = React.useCallback(() => {
     setZoom(1);
     setRotation(0);
-    setPan({ x: 0, y: 0 });
   }, []);
 
   const textFormat = useMemo(() => detectTextFormat(file), [file.name, file.mime_type, locale]);
@@ -255,7 +236,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
     if (switchingVideo) artPlayerRef.current?.pause();
     if (!switchingVideo && !(samePlayer && file.kind === "audio")) {
-      setLoading(true);
+      setLoading(file.kind !== "image");
       setStreamUrl(null);
       setPlaybackRate(1);
     }
@@ -267,8 +248,6 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     setLoadedBlobId(file.blob_id ?? "");
     setZoom(1);
     setRotation(0);
-    setPan({ x: 0, y: 0 });
-    setIsDragging(false);
     if (!switchingVideo) {
       setWebFullscreen(false);
       onWebFullscreenChange?.(false);
@@ -309,7 +288,6 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         } else if (
           file.kind === "video" ||
           file.kind === "audio" ||
-          file.kind === "image" ||
           file.kind === "pdf"
         ) {
           const url = await vaultApi.getStreamUrl(file.id);
@@ -1022,7 +1000,17 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 : "relative z-0 isolate p-2 sm:p-4 overflow-auto"
         } ${showInfo ? "pointer-events-none md:pointer-events-auto" : ""}`}
       >
-        {loading ? (
+        {file.kind === "image" ? (
+          <ImagePreview
+            file={file}
+            zoom={zoom}
+            rotation={rotation}
+            hasPrev={hasPrev}
+            hasNext={hasNext}
+            onStep={navigate}
+            onDoubleClick={() => zoom === 1 ? setZoom(2) : resetImageView()}
+          />
+        ) : loading ? (
           <div className="flex flex-col items-center gap-3 text-zinc-400">
             <Loader2 className="w-8 h-8 animate-spin text-emerald-500" />
             <span className="text-sm">{t("preview.decrypting")}</span>
@@ -1129,145 +1117,6 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               />
             )}
           </LazyBoundary>
-        ) : file.kind === "image" && streamUrl ? (
-          <div
-            className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none ${
-              zoom > 1 ? (isDragging ? "cursor-grabbing" : "cursor-grab") : "cursor-default"
-            }`}
-            onMouseDown={(e) => {
-              if (e.button !== 0 || zoom <= 1) return;
-              setIsDragging(true);
-              dragStartRef.current = {
-                x: e.clientX,
-                y: e.clientY,
-                panX: pan.x,
-                panY: pan.y,
-              };
-            }}
-            onMouseMove={(e) => {
-              if (!isDragging || !dragStartRef.current) return;
-              setPan({
-                x: dragStartRef.current.panX + (e.clientX - dragStartRef.current.x),
-                y: dragStartRef.current.panY + (e.clientY - dragStartRef.current.y),
-              });
-            }}
-            onMouseUp={() => {
-              setIsDragging(false);
-              dragStartRef.current = null;
-            }}
-            onMouseLeave={() => {
-              setIsDragging(false);
-              dragStartRef.current = null;
-            }}
-            onTouchStart={(e) => {
-              if (e.touches.length !== 1) return;
-              const t = e.touches[0];
-              touchGestureRef.current = {
-                startX: t.clientX,
-                startY: t.clientY,
-                panX: pan.x,
-                panY: pan.y,
-                mode: zoom > 1 ? "pan" : "swipe",
-              };
-              if (zoom > 1) setIsDragging(true);
-            }}
-            onTouchMove={(e) => {
-              const g = touchGestureRef.current;
-              if (!g || e.touches.length !== 1) return;
-              if (g.mode === "pan") {
-                const t = e.touches[0];
-                setPan({
-                  x: g.panX + (t.clientX - g.startX),
-                  y: g.panY + (t.clientY - g.startY),
-                });
-              }
-            }}
-            onTouchEnd={(e) => {
-              const g = touchGestureRef.current;
-              touchGestureRef.current = null;
-              setIsDragging(false);
-              if (!g || g.mode !== "swipe" || e.changedTouches.length !== 1) return;
-              const t = e.changedTouches[0];
-              const dx = t.clientX - g.startX;
-              const dy = t.clientY - g.startY;
-              if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-                if (dx < 0 && hasNext) {
-                  void navigate(1);
-                } else if (dx > 0 && hasPrev) {
-                  void navigate(-1);
-                }
-              }
-            }}
-            onDoubleClick={() => {
-              if (zoom === 1) {
-                setZoom(2);
-              } else {
-                resetImageView();
-              }
-            }}
-          >
-            {/* Left Full-Height Click Zone (no aiming required) */}
-            {sameKindList.length > 1 && (
-              <button
-                type="button"
-                disabled={!hasPrev}
-                onMouseDown={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  navigate(-1);
-                }}
-                className="rv-image-step group absolute left-0 top-0 bottom-0 w-[16%] sm:w-[18%] min-w-[48px] sm:min-w-[96px] max-w-[220px] z-20 flex items-center justify-start pl-2 sm:pl-5 bg-transparent transition-all duration-150 cursor-pointer disabled:cursor-not-allowed outline-none"
-                title={t("preview.imagePrevZone")}
-              >
-                <span className="w-10 h-10 sm:w-14 sm:h-14 rounded-full bg-zinc-900/65 group-hover:bg-zinc-800/95 group-disabled:opacity-15 backdrop-blur-md border border-zinc-700/60 group-hover:border-emerald-500/40 text-zinc-200 group-hover:text-zinc-100 flex items-center justify-center group-hover:scale-105 transition-all duration-150">
-                  <ChevronLeft className="w-5 h-5 sm:w-7 sm:h-7" />
-                </span>
-              </button>
-            )}
-
-            <img
-              src={streamUrl}
-              alt={file.name}
-              draggable={false}
-              style={{
-                // Fit the unrotated box to the opposite axes before a quarter turn.
-                width: swapImageAxes ? "100cqh" : "100%",
-                height: swapImageAxes ? "100cqw" : "100%",
-                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotation}deg)`,
-                transition: isDragging ? "none" : "transform 120ms ease-out",
-              }}
-              className="max-w-none shrink-0 object-contain select-none"
-            />
-
-            {/* Right Full-Height Click Zone (no aiming required) */}
-            {sameKindList.length > 1 && (
-              <button
-                type="button"
-                disabled={!hasNext}
-                onMouseDown={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  navigate(1);
-                }}
-                className="rv-image-step group absolute right-0 top-0 bottom-0 w-[16%] sm:w-[18%] min-w-[48px] sm:min-w-[96px] max-w-[220px] z-20 flex items-center justify-end pr-2 sm:pr-5 bg-transparent transition-all duration-150 cursor-pointer disabled:cursor-not-allowed outline-none"
-                title={t("preview.imageNextZone")}
-              >
-                <span className="w-10 h-10 sm:w-14 sm:h-14 rounded-full bg-zinc-900/65 group-hover:bg-zinc-800/95 group-disabled:opacity-15 backdrop-blur-md border border-zinc-700/60 group-hover:border-emerald-500/40 text-zinc-200 group-hover:text-zinc-100 flex items-center justify-center group-hover:scale-105 transition-all duration-150">
-                  <ChevronRight className="w-5 h-5 sm:w-7 sm:h-7" />
-                </span>
-              </button>
-            )}
-
-            {/* Bottom Floating Indicator & Shortcut Hint */}
-            <div className="rv-image-hint absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] px-3 sm:px-3.5 py-1.5 rounded-full bg-zinc-950/75 backdrop-blur-md border border-zinc-800/90 text-[11px] text-zinc-400 flex items-center gap-2 sm:gap-2.5 whitespace-nowrap pointer-events-none">
-              <span className="font-mono text-emerald-300">{Math.round(zoom * 100)}%</span>
-              <span className="text-zinc-700">·</span>
-              <span className="md:hidden">{t("preview.imageHintMobile")}</span>
-              <span className="hidden md:inline">{t("preview.imageHintDesktop")}</span>
-            </div>
-          </div>
         ) : file.kind === "text" ? (
           textMode === "preview" ? (
             <div className="w-full max-w-5xl h-full">

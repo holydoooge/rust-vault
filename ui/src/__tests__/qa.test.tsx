@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, within, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, renderHook, screen, within, fireEvent, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type {
@@ -126,6 +126,7 @@ vi.mock("../api", () => ({
 }));
 
 import App from "../App";
+import { DEFAULT_LIBRARY as standardPrefs, LIBRARY_SETTINGS_KEY, useLibraryPreferences } from "../hooks/useLibraryPreferences";
 import {
   ROOT_WEB_ROUTE,
   buildSeedHistoryChain,
@@ -288,7 +289,6 @@ function renderWithDialog(ui: React.ReactElement) {
   return render(<DialogProvider>{ui}</DialogProvider>);
 }
 
-const standardPrefs = { fileThumbnails: true, folderThumbnails: true, blurThumbnails: false, continuous: false, pageSize: 100 };
 function useContinuousPages() {
   mockVaultApi.getLibraryPreferences.mockResolvedValue({ ...standardPrefs, continuous: true });
 }
@@ -6057,27 +6057,81 @@ describe("Library controls and organization tools", () => {
     await user.click(tools.getByRole("tab", { name: "浏览设置" }));
     const blur = tools.getByRole("checkbox", { name: "模糊缩略图" });
     expect(blur).not.toBeChecked();
+    expect(tools.queryByRole("slider")).toBeNull();
     await user.click(blur);
     await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenLastCalledWith({
       ...standardPrefs, blurThumbnails: true,
     }));
-    expect(screen.getByTitle("notes.md").closest("[data-blur-thumbnails]")).not.toBeNull();
+    const root = screen.getByTitle("notes.md").closest<HTMLElement>("[data-blur-thumbnails]")!;
+    const strength = tools.getByRole("slider", { name: "模糊度" });
+    const transparency = tools.getByRole("slider", { name: "透明度" });
+    expect(strength).toHaveValue("50");
+    expect(transparency).toHaveValue("0");
+    fireEvent.pointerDown(strength);
+    fireEvent.change(strength, { target: { value: "70" } });
+    fireEvent.change(strength, { target: { value: "80" } });
+    expect(strength).toHaveAttribute("aria-valuetext", "80%");
+    expect(root.querySelector<HTMLElement>(".rv-thumbnail-sample")!.style.getPropertyValue("--rv-thumbnail-blur")).toBe("1.6");
+    expect(mockVaultApi.setLibraryPreferences).toHaveBeenCalledTimes(1);
+    fireEvent.pointerUp(strength);
+    fireEvent.pointerDown(transparency);
+    fireEvent.blur(strength);
+    fireEvent.change(transparency, { target: { value: "20" } });
+    fireEvent.change(transparency, { target: { value: "35" } });
+    fireEvent.pointerUp(transparency);
+    expect(root.style.getPropertyValue("--rv-thumbnail-blur")).toBe("1.6");
+    expect(root.style.getPropertyValue("--rv-thumbnail-opacity")).toBe("65%");
+    await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenLastCalledWith({
+      ...standardPrefs, blurThumbnails: true, thumbnailBlur: 80, thumbnailTransparency: 35,
+    }));
+    expect(mockVaultApi.setLibraryPreferences).toHaveBeenCalledTimes(3);
     await user.click(tools.getByLabelText("显示文件缩略图"));
     expect(blur).toBeEnabled();
     await user.click(tools.getByLabelText("显示文件夹缩略图"));
     expect(blur).toBeDisabled();
     expect(blur).toBeChecked();
+    expect(tools.queryByRole("slider")).toBeNull();
     await user.click(tools.getByRole("button", { name: "关闭" }));
     await user.click(screen.getByRole("button", { name: "设置" }));
     const settings = within(await screen.findByRole("dialog", { name: "设置" }));
     await user.click(settings.getByLabelText("显示文件缩略图"));
     const restored = settings.getByRole("checkbox", { name: "模糊缩略图" });
     expect(restored).toBeChecked();
+    expect(settings.getByRole("slider", { name: "模糊度" })).toHaveValue("80");
+    expect(settings.getByRole("slider", { name: "透明度" })).toHaveValue("35");
     await user.click(restored);
     expect(document.querySelector("[data-blur-thumbnails]")).toBeNull();
+    await user.click(restored);
+    expect(settings.getByRole("slider", { name: "透明度" })).toHaveValue("35");
+    await user.click(settings.getByRole("button", { name: "恢复默认" }));
+    expect(settings.getByRole("slider", { name: "模糊度" })).toHaveValue("50");
+    expect(settings.getByRole("slider", { name: "透明度" })).toHaveValue("0");
+    expect(restored).toBeChecked();
     await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenLastCalledWith({
-      ...standardPrefs, folderThumbnails: false,
+      ...standardPrefs, folderThumbnails: false, blurThumbnails: true,
     }));
+  });
+
+  it("keeps blur settings local to the LAN browser and reads old or out-of-range values safely", async () => {
+    const toast = vi.fn();
+    const read = () => useLibraryPreferences(false, toast);
+    try {
+      localStorage.setItem(LIBRARY_SETTINGS_KEY, JSON.stringify({ blurThumbnails: true, pageSize: 200 }));
+      const first = renderHook(read);
+      expect(first.result.current.library).toMatchObject({ thumbnailBlur: 50, thumbnailTransparency: 0, pageSize: 200 });
+      await act(async () => first.result.current.updateLibrary({ thumbnailBlur: 0, thumbnailTransparency: 100 }));
+      first.unmount();
+      const reopened = renderHook(read);
+      expect(reopened.result.current.library).toMatchObject({
+        blurThumbnails: true, thumbnailBlur: 0, thumbnailTransparency: 100, pageSize: 200,
+      });
+      await act(async () => reopened.result.current.updateLibrary({ thumbnailBlur: -1, thumbnailTransparency: 101 }));
+      expect(reopened.result.current.library).toMatchObject({ thumbnailBlur: 50, thumbnailTransparency: 0 });
+      expect(mockVaultApi.setLibraryPreferences).not.toHaveBeenCalled();
+      expect(toast).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(LIBRARY_SETTINGS_KEY);
+    }
   });
 
   it("persists separate thumbnail settings without changing the selected directory", async () => {

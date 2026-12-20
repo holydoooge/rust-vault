@@ -116,7 +116,7 @@ import type { DuplicateSession } from "./components/organization/duplicateReview
 import type { FileToolsRequest } from "./components/organization/FileToolsModal";
 import type { SortDirection, SortField } from "./sorting";
 import { ListingDetails, ListingHeaders, SortSelector } from "./components/ListingColumns";
-import { PageBar } from "./components/BrowsingPreferences";
+import { PageBar, thumbnailStyle } from "./components/BrowsingPreferences";
 import { useLibraryPreferences } from "./hooks/useLibraryPreferences";
 import { useVaultListing } from "./hooks/useVaultListing";
 import { useVaultSelection } from "./hooks/useVaultSelection";
@@ -3080,6 +3080,7 @@ export default function App() {
 
   return (
     <div className="h-[100dvh] flex bg-zinc-950 text-zinc-100 overflow-hidden"
+      style={library.blurThumbnails ? thumbnailStyle(library) : undefined}
       data-blur-thumbnails={!libraryReady || library.blurThumbnails || undefined}>
       {/* Hidden web file & folder inputs for LAN upload */}
       <input

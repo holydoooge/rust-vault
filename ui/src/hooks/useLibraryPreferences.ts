@@ -8,15 +8,23 @@ export const DEFAULT_LIBRARY: LibraryPreferences = {
   fileThumbnails: true,
   folderThumbnails: true,
   blurThumbnails: false,
+  thumbnailBlur: 50,
+  thumbnailTransparency: 0,
   continuous: false,
   pageSize: 100,
 };
+
+function percent(value: unknown, fallback: number) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100 ? value : fallback;
+}
 
 function normalize(value?: Partial<LibraryPreferences> | null): LibraryPreferences {
   return {
     fileThumbnails: value?.fileThumbnails !== false,
     folderThumbnails: value?.folderThumbnails !== false,
     blurThumbnails: value?.blurThumbnails === true,
+    thumbnailBlur: percent(value?.thumbnailBlur, DEFAULT_LIBRARY.thumbnailBlur),
+    thumbnailTransparency: percent(value?.thumbnailTransparency, DEFAULT_LIBRARY.thumbnailTransparency),
     continuous: value?.continuous === true,
     pageSize: value?.pageSize === 50 || value?.pageSize === 200 ? value.pageSize : 100,
   };

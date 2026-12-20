@@ -95,6 +95,8 @@ struct LibraryPreferences {
     file_thumbnails: bool,
     folder_thumbnails: bool,
     blur_thumbnails: bool,
+    thumbnail_blur: u8,
+    thumbnail_transparency: u8,
     continuous: bool,
     page_size: u16,
 }
@@ -105,6 +107,8 @@ impl Default for LibraryPreferences {
             file_thumbnails: true,
             folder_thumbnails: true,
             blur_thumbnails: false,
+            thumbnail_blur: 50,
+            thumbnail_transparency: 0,
             continuous: false,
             page_size: 100,
         }
@@ -120,6 +124,9 @@ fn get_library_preferences() -> LibraryPreferences {
 fn set_library_preferences(library: LibraryPreferences) -> Result<(), String> {
     if !matches!(library.page_size, 50 | 100 | 200) {
         return Err("每页条目数无效".into());
+    }
+    if library.thumbnail_blur > 100 || library.thumbnail_transparency > 100 {
+        return Err("缩略图模糊度和透明度应在 0% 至 100% 之间".into());
     }
     let mut prefs = load_app_prefs();
     prefs.library = library;
@@ -1471,13 +1478,18 @@ mod tests {
         ).unwrap();
         assert!(prefs.library.file_thumbnails && prefs.library.folder_thumbnails);
         assert!(!prefs.library.blur_thumbnails);
+        assert_eq!(prefs.library.thumbnail_blur, 50);
+        assert_eq!(prefs.library.thumbnail_transparency, 0);
         prefs.library.file_thumbnails = false;
         prefs.library.blur_thumbnails = true;
+        prefs.library.thumbnail_blur = 85;
+        prefs.library.thumbnail_transparency = 40;
         let value = serde_json::to_value(prefs).unwrap();
         assert_eq!(
             value["library"],
             serde_json::json!({
                 "fileThumbnails": false, "folderThumbnails": true, "blurThumbnails": true,
+                "thumbnailBlur": 85, "thumbnailTransparency": 40,
                 "continuous": true, "pageSize": 50
             })
         );

@@ -994,15 +994,42 @@
 }
 
 /* Only obscure thumbnail pixels. Keep filenames, affordances and intentional previews legible. */
-[data-blur-thumbnails] :is([data-media-cover], [data-folder-cover]) img {
-  filter: blur(12px);
-  scale: 1.18;
+[data-blur-thumbnails] :is([data-media-cover], [data-folder-cover]) img,
+.rv-thumbnail-sample img {
+  filter: blur(calc(12px * var(--rv-thumbnail-blur, 1)));
+  opacity: var(--rv-thumbnail-opacity, 1);
+  scale: calc(1 + 0.18 * var(--rv-thumbnail-blur, 1));
   transition: none;
 }
 
 [data-blur-thumbnails] :is([data-media-cover][data-compact], [data-folder-cover]) img {
-  filter: blur(7px);
-  scale: 1.3;
+  filter: blur(calc(7px * var(--rv-thumbnail-blur, 1)));
+  scale: calc(1 + 0.3 * var(--rv-thumbnail-blur, 1));
+}
+
+@media (forced-colors: none) {
+  .rv-thumbnail-range {
+    appearance: none;
+    background: linear-gradient(to right, var(--color-emerald-500) var(--rv-progress), var(--color-zinc-700) 0)
+      center / 100% 4px no-repeat;
+  }
+  .rv-thumbnail-range::-webkit-slider-thumb {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid var(--color-zinc-900);
+    background: var(--color-emerald-500);
+    box-shadow: 0 0 0 1px var(--color-emerald-500);
+  }
+  .rv-thumbnail-range::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid var(--color-zinc-900);
+    background: var(--color-emerald-500);
+    box-shadow: 0 0 0 1px var(--color-emerald-500);
+  }
 }
 
 .rv-tabbed-dialog {

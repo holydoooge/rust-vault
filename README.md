@@ -67,7 +67,7 @@ These screenshots show the English Windows app with a separate demo vault. The l
 - **Review results** by file type in Exact, Same size, Similar files and Skipped. A matching group keeps all its members visible for comparison. Circles pick two versions to compare. In a writable session, use a file’s bin icon to move it alone, or tick checkboxes and confirm the listed paths together. Each file counts once, even in multiple pairs. Switching filters clears the selection. Review unverified files carefully before confirming.
 - **Resume a scan** by reopening File tools after locating a file. Rescan for new or edited content. Results stay in memory until you lock the vault, sign out, close the app or reload the page.
 - **Video playback mode** cycles through **Stop at end** (default), **Repeat one** and **Play in order** using the button beside Settings. Sequential playback follows the current filters and sort order, skips other file types, continues across pages and stops at the last video.
-- **File tools → Browsing preferences** controls file and folder thumbnails separately. Turn on **Blur thumbnails** to obscure images in lists, grids, folder covers and scan results. Opening a preview or side-by-side comparison shows the original. Desktop and browser preferences are independent.
+- **File tools → Browsing preferences** controls file and folder thumbnails separately. Turn on **Blur thumbnails** to adjust blur strength and transparency using a sample image. Higher transparency makes thumbnails fainter. These settings apply to lists, grids, folder covers and scan results. Previews and side-by-side comparisons stay clear. The desktop app and each browser save their own preferences.
 
 ## Build from source
 

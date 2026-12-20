@@ -512,6 +512,8 @@ export interface LibraryPreferences {
   fileThumbnails: boolean;
   folderThumbnails: boolean;
   blurThumbnails: boolean;
+  thumbnailBlur: number;
+  thumbnailTransparency: number;
   continuous: boolean;
   pageSize: 50 | 100 | 200;
 }

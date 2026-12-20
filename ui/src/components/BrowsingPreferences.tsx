@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { EyeOff, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { useEffect, useState, type CSSProperties } from "react";
+import { EyeOff, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, RotateCcw, SlidersHorizontal } from "lucide-react";
+import thumbnailSample from "../assets/thumbnail-sample.svg";
+import { DEFAULT_LIBRARY } from "../hooks/useLibraryPreferences";
 import { useI18n } from "../i18n";
 import type { LibraryPreferences } from "../types";
 import { OptionMenu } from "./OptionMenu";
@@ -7,6 +9,72 @@ import { OptionMenu } from "./OptionMenu";
 export interface PreferenceProps {
   library: LibraryPreferences;
   updateLibrary: (patch: Partial<LibraryPreferences>) => void;
+}
+
+type ThumbnailLevels = Pick<LibraryPreferences, "thumbnailBlur" | "thumbnailTransparency">;
+
+export function thumbnailStyle(levels: ThumbnailLevels): CSSProperties {
+  // Keep the original 12px / 7px radii at the midpoint of the slider.
+  return {
+    "--rv-thumbnail-blur": levels.thumbnailBlur / 50,
+    "--rv-thumbnail-opacity": `${100 - levels.thumbnailTransparency}%`,
+  } as CSSProperties;
+}
+
+function ThumbnailAdjustments({ library, updateLibrary }: PreferenceProps) {
+  const { t } = useI18n();
+  // Keep pointer drags local to the sample. Commit once to avoid rendering the
+  // entire library and writing the desktop preferences file on every input.
+  const [draft, setDraft] = useState<{ key: keyof ThumbnailLevels; value: number } | null>(null);
+  const levels = draft ? { ...library, [draft.key]: draft.value } : library;
+  const { thumbnailBlur, thumbnailTransparency } = DEFAULT_LIBRARY;
+  const commit = (key: keyof ThumbnailLevels) => {
+    // The previous slider can lose focus after the next drag has started.
+    if (draft?.key !== key) return;
+    setDraft(null);
+    if (draft.value !== library[key]) updateLibrary({ [key]: draft.value });
+  };
+  return (
+    <div className="mx-3.5 border-t border-zinc-800 pb-3.5 pt-2">
+      <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+        {t("display.sample")}
+        <button type="button" onClick={() => updateLibrary({ thumbnailBlur, thumbnailTransparency })}
+          disabled={levels.thumbnailBlur === thumbnailBlur && levels.thumbnailTransparency === thumbnailTransparency}
+          className="inline-flex items-center gap-1 py-1.5 text-emerald-400 hover:text-emerald-300 cursor-pointer disabled:cursor-default disabled:text-zinc-500">
+          <RotateCcw className="size-3" />{t("display.resetEffects")}
+        </button>
+      </div>
+      <div className="flex items-center gap-3 sm:gap-5">
+        <div className="rv-thumbnail-sample w-[30%] max-w-44 aspect-square sm:aspect-[16/10] shrink-0 rounded-xl overflow-hidden bg-zinc-950 border border-zinc-800"
+          style={thumbnailStyle(levels)}>
+          <img alt="" src={thumbnailSample} draggable={false} className="size-full object-cover" />
+        </div>
+        <div className="flex-1 min-w-0 space-y-1">
+          {(["thumbnailBlur", "thumbnailTransparency"] as const).map(key => {
+            const label = t(key === "thumbnailBlur" ? "display.blurAmount" : "display.transparency");
+            return (
+              <label key={key} className="block text-zinc-300">
+                <span className="flex items-center justify-between gap-1">
+                  {label}<span className="tabular-nums text-emerald-400">{levels[key]}%</span>
+                </span>
+                <input type="range" min={0} max={100} step={1} value={levels[key]}
+                  aria-label={label} aria-valuetext={`${levels[key]}%`}
+                  className="rv-thumbnail-range block w-full h-7 accent-emerald-500 cursor-pointer touch-pan-y rounded-md focus-visible:outline-2 focus-visible:outline-emerald-500"
+                  style={{ "--rv-progress": `${levels[key]}%` } as CSSProperties}
+                  onPointerDown={() => setDraft({ key, value: library[key] })}
+                  onPointerUp={() => commit(key)} onPointerCancel={() => commit(key)} onBlur={() => commit(key)}
+                  onChange={event => {
+                    const value = event.currentTarget.valueAsNumber;
+                    if (draft?.key === key) setDraft({ key, value });
+                    else updateLibrary({ [key]: value });
+                  }} />
+              </label>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function PageMenu({ library, updateLibrary, compact }: PreferenceProps & { compact?: boolean }) {
@@ -52,19 +120,20 @@ export function BrowsingPreferences(props: PreferenceProps) {
           </label>
         ))}
       </div>
-      <label className={`flex gap-2.5 items-center rounded-xl border p-3.5 ${
-        thumbnailsOff ? "opacity-55 cursor-default border-zinc-800" : "cursor-pointer border-zinc-800 bg-zinc-950/60"
-      }`}>
-        <input type="checkbox" aria-label={t("display.blur")} disabled={thumbnailsOff}
-          checked={library.blurThumbnails} onChange={(e) => updateLibrary({ blurThumbnails: e.target.checked })}
-          className="size-4 shrink-0 cursor-pointer disabled:cursor-default accent-emerald-500" />
-        <span className="space-y-1">
-          <span className="flex items-center gap-1.5 font-medium text-zinc-200">
-            {t("display.blur")}<EyeOff className="size-3.5 text-emerald-400" />
+      <div className={`rounded-xl border border-zinc-800 ${thumbnailsOff ? "opacity-55" : "bg-zinc-950/60"}`}>
+        <label className={`flex gap-2.5 items-center p-3.5 ${thumbnailsOff ? "cursor-default" : "cursor-pointer"}`}>
+          <input type="checkbox" aria-label={t("display.blur")} disabled={thumbnailsOff}
+            checked={library.blurThumbnails} onChange={(e) => updateLibrary({ blurThumbnails: e.target.checked })}
+            className="size-4 shrink-0 cursor-pointer disabled:cursor-default accent-emerald-500" />
+          <span className="space-y-1">
+            <span className="flex items-center gap-1.5 font-medium text-zinc-200">
+              {t("display.blur")}<EyeOff className="size-3.5 text-emerald-400" />
+            </span>
+            <span className="block text-[11px] text-zinc-400 leading-relaxed">{t("display.blurHint")}</span>
           </span>
-          <span className="block text-[11px] text-zinc-400 leading-relaxed">{t("display.blurHint")}</span>
-        </span>
-      </label>
+        </label>
+        {library.blurThumbnails && !thumbnailsOff && <ThumbnailAdjustments {...props} />}
+      </div>
       <p className="text-[11px] text-zinc-400">{t("display.help")}</p>
     </section>
   );

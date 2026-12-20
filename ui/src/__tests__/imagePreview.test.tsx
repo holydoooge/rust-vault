@@ -115,19 +115,21 @@ describe("Image preview", () => {
     expect(onStep).toHaveBeenCalledExactlyOnceWith(1);
     touch(175, 174);
     act(() => vi.advanceTimersByTime(300));
-    expect(container.querySelector(".rv-image-hint")).toBeNull();
+    expect(container.querySelector(".rv-image-hint")).not.toBeVisible();
     touch(180, 180);
     touch(182, 183);
     act(() => vi.advanceTimersByTime(300));
     expect(onDoubleClick).toHaveBeenCalledOnce();
-    expect(container.querySelector(".rv-image-hint")).toBeNull();
+    expect(container.querySelector(".rv-image-hint")).not.toBeVisible();
   });
 
   it("toggles both controls across pages without stealing zoom, drag or edge clicks", async () => {
     vi.useFakeTimers();
     const { container, rerender } = render(preview(photo("a")));
+    const hint = container.querySelector(".rv-image-hint");
     const controls = (visible: boolean) => {
-      expect(!!container.querySelector(".rv-image-hint")).toBe(visible);
+      expect(container.querySelector(".rv-image-hint")).toBe(hint);
+      expect(hint).toHaveStyle({ visibility: visible ? "visible" : "hidden" });
       expect(container.querySelectorAll(".rv-image-step")).toHaveLength(visible ? 2 : 0);
     };
     const advance = () => act(() => vi.advanceTimersByTime(4000));
@@ -155,11 +157,15 @@ describe("Image preview", () => {
     advance();
     controls(true);
 
+    const draggedView = first.style.transform;
     fireEvent.mouseDown(first);
     fireEvent.mouseUp(first);
     fireEvent.click(first);
     advance();
     controls(false);
+    expect(img("a")).toBe(first);
+    expect(first.style.transform).toBe(draggedView);
+    expect(getStreamUrl).toHaveBeenCalledOnce();
     rerender(preview(photo("b")));
     await load(img("b"));
     controls(false);

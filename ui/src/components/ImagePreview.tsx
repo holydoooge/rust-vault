@@ -307,15 +307,17 @@ export function ImagePreview({ file, zoom, rotation, hasPrev, hasNext, onStep, o
           );
         })}
       </div>
-      {controls && (
-        <div className="rv-image-hint relative z-30 shrink-0 mt-2 max-w-full px-3 sm:px-3.5 py-1.5 rounded-full bg-zinc-950/75 backdrop-blur-md border border-zinc-800/90 text-[11px] text-zinc-300 flex items-center gap-2 text-center pointer-events-none">
-          <span className="font-mono text-emerald-300">{Math.round(zoom * 100)}%</span>
-          <span className="text-zinc-500">·</span>
-          <span className="rv-image-hint-touch">{t("preview.imageHintMobile")}</span>
-          <span className="rv-image-hint-short">{t("preview.imageHintCompact")}</span>
-          <span className="rv-image-hint-long">{t("preview.imageHintDesktop")}</span>
-        </div>
-      )}
+      {/* Keep the hint's layout space even when it wraps, so toggling never resizes the photo. */}
+      <div
+        className="rv-image-hint relative z-30 shrink-0 mt-2 max-w-full px-3 sm:px-3.5 py-1.5 rounded-full bg-zinc-950/75 backdrop-blur-md border border-zinc-800/90 text-[11px] text-zinc-300 flex items-center gap-2 text-center pointer-events-none"
+        style={{ visibility: controls ? "visible" : "hidden" }}
+      >
+        <span className="font-mono text-emerald-300">{Math.round(zoom * 100)}%</span>
+        <span className="text-zinc-500">·</span>
+        <span className="rv-image-hint-touch">{t("preview.imageHintMobile")}</span>
+        <span className="rv-image-hint-short">{t("preview.imageHintCompact")}</span>
+        <span className="rv-image-hint-long">{t("preview.imageHintDesktop")}</span>
+      </div>
     </div>
   );
 }

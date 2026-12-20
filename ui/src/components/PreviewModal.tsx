@@ -29,6 +29,7 @@ import { formatBytes, formatDate, isCopyableRasterImage } from "../utils";
 import { detectTextFormat } from "../textFormats";
 import { formatJsonLossless, validateStrictJson } from "../jsonFormat";
 import { ImagePreview } from "./ImagePreview";
+import { imageNeighbours } from "../imagePreload";
 import { FileDetailsDrawer } from "./FileDetailsPanel";
 import { useAppDialog } from "./AppDialog";
 import { LazyBoundary } from "./LazyBoundary";
@@ -199,6 +200,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     setRotation(0);
   }, []);
 
+  // A predecoded neighbour can become visible before a passive effect runs.
+  React.useLayoutEffect(resetImageView, [file.id, resetImageView]);
+
   const textFormat = useMemo(() => detectTextFormat(file), [file.name, file.mime_type, locale]);
   const sameKindList = siblings.filter((s) => s.kind === file.kind);
   const currentIdx = sameKindList.findIndex((s) => s.id === file.id);
@@ -246,8 +250,6 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     setTextEditable(true);
     setTextLossy(false);
     setLoadedBlobId(file.blob_id ?? "");
-    setZoom(1);
-    setRotation(0);
     if (!switchingVideo) {
       setWebFullscreen(false);
       onWebFullscreenChange?.(false);
@@ -1005,8 +1007,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             file={file}
             zoom={zoom}
             rotation={rotation}
-            hasPrev={hasPrev}
-            hasNext={hasNext}
+            {...imageNeighbours(sameKindList, currentIdx)}
             onStep={navigate}
             onDoubleClick={() => zoom === 1 ? setZoom(2) : resetImageView()}
           />

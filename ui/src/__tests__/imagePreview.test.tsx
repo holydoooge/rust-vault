@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImagePreview } from "../components/ImagePreview";
+import { frameKey, imageBytes, imageNeighbours, planImagePreloads } from "../imagePreload";
 import type { FileEntry } from "../types";
 
 const getStreamUrl = vi.hoisted(() => vi.fn<(id: string) => Promise<string>>());
@@ -15,7 +16,7 @@ const photo = (id: string): FileEntry => ({
 const onStep = vi.fn();
 const onDoubleClick = vi.fn();
 const preview = (file: FileEntry, zoom = 1) => (
-  <ImagePreview file={file} zoom={zoom} rotation={0} hasNext hasPrev
+  <ImagePreview file={file} zoom={zoom} rotation={0} nextFile={photo("next")} previousFile={photo("prev")}
     onStep={onStep} onDoubleClick={onDoubleClick} />
 );
 const img = (id: string) => screen.getByAltText(id + ".jpg") as HTMLImageElement;
@@ -172,5 +173,150 @@ describe("Image preview", () => {
     fireEvent.click(img("b"));
     advance();
     controls(true);
+  });
+});
+
+describe("Photo preloading", () => {
+  const photos = ["a", "b", "c", "d"].map(photo);
+  const at = (index: number, list = photos) => (
+    <ImagePreview file={list[index]} {...imageNeighbours(list, index)}
+      zoom={1} rotation={0} onStep={onStep} onDoubleClick={onDoubleClick} />
+  );
+  const settle = () => act(async () => { vi.advanceTimersByTime(250); });
+  const stream = (id: string) => document.querySelector<HTMLImageElement>(`img[src="/files/${id}"]`)!;
+  const complete = async (image: HTMLImageElement, width = 4000, height = 3000) => {
+    Object.defineProperties(image, {
+      naturalWidth: { value: width },
+      naturalHeight: { value: height },
+    });
+    await load(image);
+  };
+  const requests = () => getStreamUrl.mock.calls.map(([id]) => id);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    getStreamUrl.mockReset().mockImplementation(async id => "/files/" + id);
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("waits for the current frame, loads one neighbour at a time and reuses both at the end", async () => {
+    const { rerender, unmount } = render(at(2));
+    await settle();
+    expect(requests()).toEqual(["c"]);
+    await complete(img("c"));
+    expect(requests()).toEqual(["c"]);
+    await settle();
+    expect(requests()).toEqual(["c", "d"]);
+    const next = stream("d");
+    expect(next).not.toBeVisible();
+    expect(next).toHaveAttribute("fetchpriority", "low");
+    expect(screen.queryByRole("status")).toBeNull();
+    await complete(next);
+    expect(requests()).toEqual(["c", "d", "b"]);
+    const prev = stream("b");
+    await complete(prev);
+    rerender(at(3));
+    expect(img("d")).toBe(next);
+    expect(next).toBeVisible();
+    expect(next).not.toHaveClass("motion-safe:transition-transform");
+    await settle();
+    expect(next).toHaveClass("motion-safe:transition-transform");
+    rerender(at(2));
+    await settle();
+    rerender(at(1));
+    expect(img("b")).toBe(prev);
+    expect(prev).toBeVisible();
+    expect(requests()).toEqual(["c", "d", "b"]);
+    unmount();
+    expect(prev).not.toHaveAttribute("src");
+    expect(next).not.toHaveAttribute("src");
+  });
+
+  it("promotes an in-flight request and lifts the background budget when explicitly opened", async () => {
+    const { rerender } = render(at(0));
+    const first = img("a");
+    await complete(first);
+    await settle();
+    const next = stream("b");
+    rerender(at(1));
+    expect(img("b")).toBe(next);
+    expect(next).toHaveAttribute("fetchpriority", "high");
+    expect(next).not.toBeVisible();
+    expect(first).toBeVisible();
+    await complete(next, 12000, 9000);
+    expect(next).toBeVisible();
+    await settle();
+    expect(requests()).toEqual(["a", "b"]);
+  });
+
+  it("rejects huge or failing neighbours silently and retries on explicit selection", async () => {
+    const { rerender } = render(at(1));
+    await complete(img("b"));
+    await settle();
+    const tooBig = stream("c");
+    tooBig.decode = vi.fn();
+    await complete(tooBig, 12000, 9000);
+    expect(tooBig.decode).not.toHaveBeenCalled();
+    expect(tooBig).not.toHaveAttribute("src");
+    fireEvent.error(stream("a"));
+    await settle();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(requests()).toEqual(["b", "c", "a"]);
+    rerender(at(0));
+    await complete(img("a"));
+    expect(img("a")).toBeVisible();
+    expect(requests()).toEqual(["b", "c", "a", "a"]);
+  });
+
+  it("drops background images when hidden and cancels stale requests when a blob changes", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const { rerender } = render(at(1));
+    const current = img("b");
+    await complete(current);
+    await settle();
+    const old = stream("c");
+    const changed = photos.map(f => f.id === "c" ? { ...f, blob_id: "replacement" } : f);
+    rerender(at(1, changed));
+    await settle();
+    expect(old).not.toHaveAttribute("src");
+    const replacement = stream("c");
+    expect(replacement).not.toBe(old);
+    await complete(replacement);
+    const pending = stream("a");
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(replacement).not.toHaveAttribute("src");
+    expect(pending).not.toHaveAttribute("src");
+    expect(current).toBeVisible();
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await settle();
+    expect(requests()).toEqual(["b", "c", "c", "a", "c"]);
+  });
+
+  it("reserves decoded memory and prioritizes direction when only one photo fits", () => {
+    const MiB = 1024 * 1024;
+    const [a, b, c] = photos;
+    const current = { file: b, bytes: imageBytes(b.size, 4000, 3000) };
+    expect(current.bytes).toBe(b.size + 48_000_000);
+    const plan = (budget: number, from = c) => planImagePreloads(
+      current, from, imageNeighbours(photos, 1), budget * MiB, { [frameKey(from)]: current.bytes }
+    );
+    expect(plan(0)).toEqual([]);
+    expect(plan(32)).toEqual([]);
+    expect(plan(64).map(slot => slot.file.id)).toEqual(["a"]);
+    expect(plan(64, a).map(slot => slot.file.id)).toEqual(["c"]);
+    expect(plan(128).map(slot => slot.file.id)).toEqual(["c", "a"]);
+    expect(plan(128)[1].limit).toBe(128 * MiB - current.bytes);
+    const larger = { ...a, size: 16 * MiB };
+    expect(planImagePreloads(current, c, { previousFile: larger, nextFile: c }, 100 * MiB,
+      { [frameKey(c)]: current.bytes }).map(slot => slot.file.id)).toEqual(["a"]);
+    expect(planImagePreloads(current, undefined, {
+      previousFile: { ...a, size: 40 * MiB }, nextFile: { ...c, name: "clip.gif" },
+    }, 128 * MiB, {})).toEqual([]);
   });
 });

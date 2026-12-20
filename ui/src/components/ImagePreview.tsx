@@ -2,14 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { vaultApi } from "../api";
 import { useI18n } from "../i18n";
+import { frameKey, imageBytes, type Neighbours } from "../imagePreload";
+import { imageFadeMs, useImageFrames, type Frame } from "../hooks/useImageFrames";
 import type { FileEntry } from "../types";
 
-interface ImagePreviewProps {
+interface ImagePreviewProps extends Neighbours {
   file: FileEntry;
   zoom: number;
   rotation: number;
-  hasPrev: boolean;
-  hasNext: boolean;
   onStep: (step: -1 | 1) => void;
   onDoubleClick: () => void;
 }
@@ -21,24 +21,24 @@ interface ImageView {
   dragging: boolean;
 }
 
-const frameKey = (file: FileEntry) => `${file.id}:${file.blob_id}`;
-const fadeMs = 180;
 const origin = { x: 0, y: 0 };
+const defaultView = { zoom: 1, rotation: 0, pan: origin, dragging: false };
 
-type Phase = "pending" | "shown" | "held" | "leaving";
-
-function ImageFrame({ file, phase, view, onReady, onFailure }: {
-  file: FileEntry;
-  phase: Phase;
+function ImageFrame({ file, phase, limit, animateView, view, onResolved }: Frame & {
   view: ImageView;
-  onReady: () => void;
-  onFailure: () => void;
+  onResolved: (bytes: number | null) => void;
 }) {
   const { t } = useI18n();
   const imageRef = useRef<HTMLImageElement>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [status, setStatus] = useState<"loading" | "error" | number>("loading");
   const [attempt, setAttempt] = useState(0);
   const selected = phase === "pending" || phase === "shown";
+  // Promoting an in-flight preload must lift its size limit without restarting it.
+  const backgroundLimit = useRef(limit);
+  useLayoutEffect(() => {
+    backgroundLimit.current = limit;
+    imageRef.current?.setAttribute("fetchpriority", phase === "preload" ? "low" : "high");
+  }, [phase, limit]);
 
   // Keep the outgoing photo at its last zoom and position while the next one loads.
   const lastView = useRef(view);
@@ -56,8 +56,13 @@ function ImageFrame({ file, phase, view, onReady, onFailure }: {
     // another request for a no-store vault stream, exposing a partial scan again.
     image.onload = async () => {
       try {
+        const bytes = imageBytes(file.size, image.naturalWidth, image.naturalHeight);
+        if (backgroundLimit.current !== undefined && bytes > backgroundLimit.current) {
+          fail();
+          return;
+        }
         await image.decode?.();
-        if (active) setStatus("ready");
+        if (active) setStatus(bytes);
       } catch {
         fail();
       }
@@ -71,16 +76,15 @@ function ImageFrame({ file, phase, view, onReady, onFailure }: {
       image.onload = image.onerror = null;
       image.removeAttribute("src");
     };
-  }, [file.id, attempt]);
+  }, [file.id, file.size, attempt]);
 
-  // A quick reversal can select a still-mounted, already decoded outgoing frame.
+  // A preloaded or recently displayed photo can be selected before paint.
   useLayoutEffect(() => {
-    if (phase !== "pending") return;
-    if (status === "ready") onReady();
-    if (status === "error") onFailure();
-  }, [phase, status, onReady, onFailure]);
+    if (status === "loading" || (phase !== "pending" && phase !== "preload")) return;
+    onResolved(status === "error" ? null : status);
+  }, [phase, status, onResolved]);
 
-  const { zoom, rotation, pan, dragging } = selected ? view : lastView.current;
+  const { zoom, rotation, pan, dragging } = selected ? view : phase === "preload" ? defaultView : lastView.current;
   const swapAxes = rotation % 180 !== 0;
   return (
     <>
@@ -88,7 +92,7 @@ function ImageFrame({ file, phase, view, onReady, onFailure }: {
         data-image-phase={phase}
         aria-hidden={!selected}
         className="rv-image-frame absolute inset-0 flex items-center justify-center pointer-events-none"
-        style={{ animationDuration: `${fadeMs}ms`, visibility: phase === "pending" ? "hidden" : "visible" }}
+        style={{ animationDuration: `${imageFadeMs}ms`, visibility: phase === "pending" || phase === "preload" ? "hidden" : "visible" }}
       >
         <img
           ref={imageRef}
@@ -101,17 +105,17 @@ function ImageFrame({ file, phase, view, onReady, onFailure }: {
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotation}deg)`,
           }}
           className={`max-w-none shrink-0 object-contain select-none ${
-            dragging ? "" : "motion-safe:transition-transform motion-safe:duration-[120ms] ease-out"
+            dragging || !animateView ? "" : "motion-safe:transition-transform motion-safe:duration-[120ms] ease-out"
           }`}
         />
       </div>
-      {status === "loading" && (
+      {selected && status === "loading" && (
         <div role="status" className="rv-image-loading pointer-events-none flex items-center gap-2 rounded-full bg-zinc-950/75 px-3 py-2 text-xs text-zinc-100">
           <Loader2 className="w-4 h-4 motion-safe:animate-spin text-emerald-400" />
           {t("preview.decrypting")}
         </div>
       )}
-      {status === "error" && (
+      {selected && status === "error" && (
         <div role="alert" className="flex flex-col items-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
           <AlertCircle className="w-7 h-7 text-amber-500" />
           {t("preview.loadFailed")}
@@ -136,10 +140,11 @@ function ImageFrame({ file, phase, view, onReady, onFailure }: {
 type Point = { clientX: number; clientY: number };
 type Gesture = Point & { pan: ImageView["pan"]; mode: "press" | "swipe" | "pan"; started: number };
 
-export function ImagePreview({ file, zoom, rotation, hasPrev, hasNext, onStep, onDoubleClick }: ImagePreviewProps) {
+export function ImagePreview({ file, zoom, rotation, onStep, onDoubleClick, ...neighbours }: ImagePreviewProps) {
   const { t } = useI18n();
-  const [shown, setShown] = useState<FileEntry | null>(null);
-  const [leaving, setLeaving] = useState<FileEntry | null>(null);
+  const hasPrev = !!neighbours.previousFile;
+  const hasNext = !!neighbours.nextFile;
+  const { frames, resolveFrame } = useImageFrames(file, neighbours);
   const [controls, setControls] = useState(true);
   const [pan, setPan] = useState(origin);
   const [dragging, setDragging] = useState(false);
@@ -179,12 +184,6 @@ export function ImagePreview({ file, zoom, rotation, hasPrev, hasNext, onStep, o
   useLayoutEffect(() => {
     if (zoom <= 1) setPan(origin);
   }, [zoom]);
-
-  useEffect(() => {
-    if (!leaving) return;
-    const timer = setTimeout(() => setLeaving(null), fadeMs + 40);
-    return () => clearTimeout(timer);
-  }, [leaving]);
 
   function start(point: Point, touch: boolean) {
     moved.current = false;
@@ -234,12 +233,6 @@ export function ImagePreview({ file, zoom, rotation, hasPrev, hasNext, onStep, o
     queueToggle({ clientX: touch.clientX, clientY: touch.clientY });
   }
 
-  // At most two real img elements. A superseded pending request is unmounted;
-  // the visible image stays in the same DOM node until its replacement is ready.
-  const ready = shown !== null && frameKey(shown) === key;
-  const previous = ready ? leaving : shown;
-  const frames = previous ? [previous, file] : [file];
-
   return (
     <div
       className={`rv-image-preview relative w-full h-full flex flex-col items-center overflow-hidden select-none touch-pinch-zoom ${
@@ -263,21 +256,12 @@ export function ImagePreview({ file, zoom, rotation, hasPrev, hasNext, onStep, o
       }}
     >
       <div className="relative w-full flex-1 min-h-0 flex items-center justify-center [container-type:size]">
-        {frames.map((entry) => (
+        {frames.map((frame) => (
           <ImageFrame
-            key={frameKey(entry)}
-            file={entry}
-            phase={entry === file ? (ready ? "shown" : "pending") : (ready ? "leaving" : "held")}
+            key={frameKey(frame.file)}
+            {...frame}
             view={{ zoom, rotation, pan, dragging }}
-            onReady={() => {
-              setLeaving(shown);
-              setShown(file);
-            }}
-            onFailure={() => {
-              if (!shown) return;
-              setLeaving(null);
-              setShown(null);
-            }}
+            onResolved={(bytes) => resolveFrame(frame, bytes)}
           />
         ))}
         {controls && (hasPrev || hasNext) && ([-1, 1] as const).map((step) => {

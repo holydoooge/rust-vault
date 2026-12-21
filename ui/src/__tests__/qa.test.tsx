@@ -101,6 +101,7 @@ const mockVaultApi = vi.hoisted(() => ({
   onExportProgress: vi.fn(async (_cb: (p: any) => void) => () => {}),
   onDesktopDragDrop: vi.fn(async (_cb: (ev: any) => void) => () => {}),
   onWindowPauseMedia: vi.fn(async (_cb: (reason: string) => void) => () => {}),
+  onDesktopLocked: vi.fn(async (_cb: () => void) => () => {}),
   exportFile: vi.fn(),
   exportFilesToDir: vi.fn(),
   exportItemsToDir: vi.fn(),
@@ -1005,6 +1006,64 @@ describe("4. TextRichViewer: All 8 Structured Text Format Renderers", () => {
 // 5. LOCK STATE PRIVACY SCRUBBING
 // =========================================================================
 describe("5. Lock Privacy Scrubbing", () => {
+  it("keeps a locked desktop private even with an active WebUI session", async () => {
+    mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus({
+      state: "locked", stats: null, idle_remaining_secs: null, active_lan_sessions: 2,
+    }));
+    renderWithDialog(<App />);
+    await screen.findByPlaceholderText("输入保险箱主密码...");
+    expect(screen.queryByText("notes.md")).not.toBeInTheDocument();
+    expect(mockVaultApi.list).not.toHaveBeenCalled();
+    expect(mockVaultApi.getLanStatus).not.toHaveBeenCalled();
+    expect(mockVaultApi.getLanAuthStatus).not.toHaveBeenCalled();
+  });
+
+  it("scrubs the desktop immediately on a tray lock and ignores a late status response", async () => {
+    let onLock!: () => void;
+    mockVaultApi.onDesktopLocked.mockImplementationOnce(async cb => { onLock = cb; return () => {}; });
+    renderWithDialog(<App />);
+    await screen.findByText("notes.md");
+    let finish!: (value: VaultStatus) => void;
+    mockVaultApi.getDesktopStatus.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(finish).toBeDefined());
+    act(() => onLock());
+    await screen.findByPlaceholderText("输入保险箱主密码...");
+    await act(async () => finish(makeUnlockedStatus()));
+    expect(screen.queryByText("notes.md")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("输入保险箱主密码...")).toBeInTheDocument();
+    expect(mockVaultApi.logoutLan).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes permission to sign in from an authenticated browser", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.isDesktop.mockReturnValue(false);
+    const anonymous = { can_login: true, unlocked: false, authenticated: false,
+      allow_lan_unlock: false, read_only: true, idle_remaining_secs: null, state: "locked" };
+    mockVaultApi.getLanAuthStatus.mockResolvedValue(anonymous);
+    mockVaultApi.loginLan.mockImplementationOnce(async () => {
+      mockVaultApi.getLanAuthStatus.mockResolvedValue({
+        ...anonymous, can_login: false, unlocked: true, authenticated: true, state: "unlocked",
+      });
+    });
+    mockVaultApi.logoutLan.mockImplementationOnce(async () => {
+      mockVaultApi.getLanAuthStatus.mockResolvedValue({ ...anonymous, can_login: false });
+    });
+    renderWithDialog(<App />);
+    const input = await screen.findByPlaceholderText("输入保险箱主密码...");
+    expect(mockVaultApi.list).not.toHaveBeenCalled();
+    await user.type(input, "sample-password");
+    await user.click(screen.getByRole("button", { name: "登录内网预览" }));
+    await screen.findByText("notes.md");
+    expect(screen.queryByRole("button", { name: "立即锁定" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "退出登录" }));
+    await screen.findByText("桌面客户端已锁定");
+    expect(screen.queryByText("notes.md")).not.toBeInTheDocument();
+    expect(mockVaultApi.lockVault).not.toHaveBeenCalled();
+    expect(mockVaultApi.unlockDesktop).not.toHaveBeenCalled();
+    expect(mockVaultApi.logoutLan).toHaveBeenCalledOnce();
+  });
+
   it("scrubs unsaved 'New Text' draft and open modals immediately upon locking", async () => {
     const user = userEvent.setup();
     let unlocked = true;

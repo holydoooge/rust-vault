@@ -31,6 +31,15 @@ struct AppState {
     _watchdog: tokio::task::JoinHandle<()>,
 }
 
+impl AppState {
+    fn require_desktop(&self) -> Result<(), String> {
+        self.vault
+            .is_unlocked()
+            .then_some(())
+            .ok_or_else(|| vault_core::error::VaultError::Locked.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipboardImageInfo {
     pub width: u32,
@@ -57,17 +66,17 @@ fn desktop_locale_strings(locale: &str) -> DesktopLocaleStrings {
     match locale.trim() {
         "en" | "en-US" | "en-GB" => DesktopLocaleStrings {
             tray_show: "Show Main Window",
-            tray_lock: "Lock Vault Now",
+            tray_lock: "Lock Desktop App",
             tray_quit: "Quit RustVault",
         },
         "ja" | "ja-JP" => DesktopLocaleStrings {
             tray_show: "メインウィンドウを表示",
-            tray_lock: "今すぐロック",
+            tray_lock: "デスクトップ版をロック",
             tray_quit: "RustVault を終了",
         },
         _ => DesktopLocaleStrings {
             tray_show: "显示主窗口",
-            tray_lock: "立即锁定保险箱",
+            tray_lock: "锁定桌面客户端",
             tray_quit: "完全退出 RustVault",
         },
     }
@@ -388,6 +397,7 @@ fn update_app_behavior_settings(
     state: State<'_, AppState>,
     settings: AppBehaviorSettings,
 ) -> Result<AppBehaviorSettings, String> {
+    state.require_desktop()?;
     let prev_autostart = if cfg!(windows) {
         get_windows_autostart_enabled()
     } else {
@@ -422,7 +432,10 @@ fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn get_vault_status(state: State<'_, AppState>) -> VaultStatus {
+fn get_vault_status(state: State<'_, AppState>, activity: Option<bool>) -> VaultStatus {
+    if activity == Some(true) {
+        state.vault.touch_activity();
+    }
     state.vault.status()
 }
 
@@ -461,7 +474,7 @@ async fn unlock_vault(state: State<'_, AppState>, password: String) -> Result<Va
 
 #[tauri::command]
 fn lock_vault(state: State<'_, AppState>) -> VaultStatus {
-    state.vault.lock();
+    state.vault.lock_desktop();
     state.vault.status()
 }
 
@@ -555,6 +568,7 @@ fn update_vault_config(
     state: State<'_, AppState>,
     config: VaultConfig,
 ) -> Result<VaultConfig, String> {
+    state.require_desktop()?;
     state.vault.update_config(config).map_err(err_str)
 }
 
@@ -1057,6 +1071,7 @@ async fn copy_image_to_clipboard(
     state: State<'_, AppState>,
     file_id: String,
 ) -> Result<ClipboardImageInfo, String> {
+    let authorized = state.vault.session_guard();
     let payload = state
         .vault
         .prepare_image_for_clipboard(&file_id)
@@ -1067,7 +1082,7 @@ async fn copy_image_to_clipboard(
         height: payload.height,
     };
     let clip = Arc::clone(&state.clipboard);
-    tokio::task::spawn_blocking(move || clip.set_image(&payload))
+    tokio::task::spawn_blocking(move || clip.set_image(&payload, authorized))
         .await
         .map_err(|e| format!("剪贴板任务异常: {e}"))??;
     Ok(info)
@@ -1156,8 +1171,9 @@ async fn save_file_thumbnail(
 }
 
 #[tauri::command]
-fn get_lan_status(state: State<'_, AppState>) -> LanServerStatus {
-    state.lan.status()
+fn get_lan_status(state: State<'_, AppState>) -> Result<LanServerStatus, String> {
+    state.require_desktop()?;
+    Ok(state.lan.status())
 }
 
 #[tauri::command]
@@ -1165,29 +1181,37 @@ async fn start_lan_server(
     state: State<'_, AppState>,
     port: Option<u16>,
 ) -> Result<LanServerStatus, String> {
+    state.require_desktop()?;
     state.lan.start(port).await.map_err(err_str)
 }
 
 #[tauri::command]
-fn stop_lan_server(state: State<'_, AppState>) -> LanServerStatus {
-    state.lan.stop()
+fn stop_lan_server(state: State<'_, AppState>) -> Result<LanServerStatus, String> {
+    state.require_desktop()?;
+    Ok(state.lan.stop())
 }
 
 #[tauri::command]
 async fn regenerate_lan_cert(state: State<'_, AppState>) -> Result<LanServerStatus, String> {
+    state.require_desktop()?;
     state.lan.regenerate_cert().await.map_err(err_str)
 }
 
 #[tauri::command]
-fn revoke_lan_sessions(state: State<'_, AppState>) -> LanServerStatus {
+fn revoke_lan_sessions(state: State<'_, AppState>) -> Result<LanServerStatus, String> {
+    state.require_desktop()?;
     state.vault.revoke_all_lan_sessions();
-    state.lan.status()
+    Ok(state.lan.status())
 }
 
 #[tauri::command]
-fn revoke_lan_session(state: State<'_, AppState>, session_id: String) -> LanServerStatus {
+fn revoke_lan_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<LanServerStatus, String> {
+    state.require_desktop()?;
     state.vault.revoke_lan_session_by_id(session_id.trim());
-    state.lan.status()
+    Ok(state.lan.status())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1210,7 +1234,9 @@ pub fn run() {
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             let clipboard = Arc::new(ClipboardGuard::new());
             let clip_on_lock = Arc::clone(&clipboard);
+            let on_lock_app = app.handle().clone();
             vault.set_on_lock_hook(move || {
+                let _ = on_lock_app.emit("desktop-locked", ());
                 if clip_on_lock.clear_if_owned() {
                     tracing::info!("保险箱锁定：已自动清空受保护的图片剪贴板");
                 }
@@ -1263,7 +1289,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "tray_show" => show_and_focus_main_window(app),
                     "tray_lock" => {
-                        vault_tray.lock();
+                        vault_tray.lock_desktop();
                     }
                     "tray_quit" => {
                         force_exit_tray.store(true, Ordering::SeqCst);

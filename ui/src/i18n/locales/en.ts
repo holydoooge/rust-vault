@@ -147,7 +147,7 @@ export const en: Record<TranslationKey, string> = {
   "lock.errPasswordMinLen": "Master password must be at least 6 characters",
   "lock.errPasswordMismatch": "Passwords do not match",
   "lock.errVerifyDesktop": "Could not verify vault status after unlock; please try again",
-  "lock.errVerifyWeb": "Password verified, but the LAN session did not persist. Ensure the Desktop app is unlocked and refresh.",
+  "lock.errVerifyWeb": "The browser session could not be verified. Check your connection and sign in again.",
   "lock.errRecoveryRequired": "Please enter a recovery key or import a .rvkey file",
   "lock.errNewPasswordMinLen": "New master password must be at least 6 characters",
   "lock.errNewPasswordMismatch": "New master passwords do not match",
@@ -179,8 +179,8 @@ export const en: Record<TranslationKey, string> = {
   "lock.recoverSubmitSalvage": "Rebuild Vault Header & Unlock",
   "lock.recoverSubmitReset": "Reset Master Password & Unlock",
   "lock.backToUnlock": "Back to Password Unlock",
-  "lock.hostLockedTitle": "Host Vault Is Currently Locked",
-  "lock.hostLockedDesc": "Remote LAN unlock is disabled by security policy. Please unlock RustVault on the Windows desktop host first, then refresh this page.",
+  "lock.hostLockedTitle": "Desktop App Locked",
+  "lock.hostLockedDesc": "Web sign-in while the desktop app is locked is disabled. Unlock RustVault on the PC, then sign in here with your master password.",
   "lock.refreshStatus": "Refresh Status",
   "lock.initPasswordLabel": "Set Master Password (min 6 chars; passphrase + symbols recommended)",
   "lock.masterPasswordLabel": "Master Password",
@@ -229,7 +229,7 @@ export const en: Record<TranslationKey, string> = {
   "nav.stopped": "Stopped",
   "nav.settings": "Settings",
   "nav.lockNow": "Lock Now",
-  "nav.lockVaultNow": "Lock Vault Now",
+  "nav.lockVaultNow": "Lock Desktop App",
   "nav.logout": "Sign Out",
 
   // === Toolbar / Breadcrumbs / Sort / Search ===
@@ -889,8 +889,8 @@ export const en: Record<TranslationKey, string> = {
   "settings.lanAutoStartOff": "Disabled LAN WebUI auto-start",
   "settings.lanReadOnlyTitle": "LAN Read-Only Mode",
   "settings.lanReadOnlyDesc": "LAN devices can only browse and stream media; uploads, edits, renames, and deletions are blocked",
-  "settings.lanRemoteUnlockTitle": "Allow Remote LAN Unlock",
-  "settings.lanRemoteUnlockDesc": "Off by default: LAN login requires the desktop host to be unlocked first. Enable to allow unlocking with the master password from another device.",
+  "settings.lanRemoteUnlockTitle": "Allow Web Sign-In While the Desktop App Is Locked",
+  "settings.lanRemoteUnlockDesc": "Off by default. Enable to sign in with your master password while the desktop app is locked. Signing in here leaves the desktop locked. Locking the desktop keeps existing web sessions active.",
   "settings.tlsFingerprint": "Self-Signed HTTPS Certificate SHA-256 Fingerprint",
   "settings.regenCertTitle": "Regenerate Self-Signed HTTPS Certificate",
   "settings.regenCertMsg": "After regenerating the certificate, LAN browsers will need to re-verify the new fingerprint on next visit. Continue?",
@@ -900,7 +900,7 @@ export const en: Record<TranslationKey, string> = {
   "settings.tlsHint": "On first visit from a LAN browser, confirm the SHA-256 fingerprint matches above and proceed to establish end-to-end TLS encryption.",
 
   // Security & Recovery tab
-  "settings.autoLockSection": "Idle Auto-Lock (wipes RAM keys & LAN sessions on timeout)",
+  "settings.autoLockSection": "Idle Auto-Lock (separate timers for desktop and each browser)",
   "settings.autoLockUpdated": "Idle auto-lock timeout updated",
   "settings.passwordSection": "Master Password & Hint",
   "settings.hintLabel": "Password Hint (viewable on unlock screen; never include the password)",

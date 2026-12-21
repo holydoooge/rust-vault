@@ -52,7 +52,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const isHeaderMissing = isDesktop && desktopStatus?.state === "headermissing";
   const showRecoveryForm = recoveryMode || isHeaderMissing;
   const lanLockedNoRemote =
-    !isDesktop && lanStatus && !lanStatus.unlocked && !lanStatus.allow_lan_unlock;
+    !isDesktop && lanStatus && !(lanStatus.can_login ?? (lanStatus.unlocked || lanStatus.allow_lan_unlock));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

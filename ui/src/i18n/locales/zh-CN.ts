@@ -145,7 +145,7 @@ export const zhCN = {
   "lock.errPasswordMinLen": "主密码长度至少为 6 个字符",
   "lock.errPasswordMismatch": "两次输入的密码不一致",
   "lock.errVerifyDesktop": "解锁后未能确认保险箱状态，请重试",
-  "lock.errVerifyWeb": "密码验证已通过，但未能保持内网登录会话，请确认桌面端处于解锁状态并刷新页面重试",
+  "lock.errVerifyWeb": "未能保持本次网页登录，请检查网络连接后重新登录。",
   "lock.errRecoveryRequired": "请输入恢复密钥或导入 .rvkey 文件",
   "lock.errNewPasswordMinLen": "新主密码长度至少为 6 个字符",
   "lock.errNewPasswordMismatch": "两次输入的新主密码不一致",
@@ -177,8 +177,8 @@ export const zhCN = {
   "lock.recoverSubmitSalvage": "重建保险箱头并解锁",
   "lock.recoverSubmitReset": "重置主密码并立即解锁",
   "lock.backToUnlock": "返回密码解锁",
-  "lock.hostLockedTitle": "主机保险箱当前已锁定",
-  "lock.hostLockedDesc": "出于安全策略，未开启“允许内网远程解锁”。请先在 Windows 桌面端输入主密码解锁保险箱，然后刷新此页面登录。",
+  "lock.hostLockedTitle": "桌面客户端已锁定",
+  "lock.hostLockedDesc": "当前未开启“允许客户端锁定时登录 WebUI”。请先在电脑上解锁客户端，再用主密码登录此浏览器。",
   "lock.refreshStatus": "刷新状态",
   "lock.initPasswordLabel": "设置主密码（至少 6 位，推荐用短语+符号）",
   "lock.masterPasswordLabel": "主密码",
@@ -227,7 +227,7 @@ export const zhCN = {
   "nav.stopped": "已停止",
   "nav.settings": "设置",
   "nav.lockNow": "立即锁定",
-  "nav.lockVaultNow": "立即锁定保险箱",
+  "nav.lockVaultNow": "锁定桌面客户端",
   "nav.logout": "退出登录",
 
   // === Toolbar / Breadcrumbs / Sort / Search ===
@@ -887,8 +887,8 @@ export const zhCN = {
   "settings.lanAutoStartOff": "已关闭内网 WebUI 自启动",
   "settings.lanReadOnlyTitle": "内网只读预览模式",
   "settings.lanReadOnlyDesc": "开启后，局域网设备仅能浏览与流式播放，禁止上传、编辑、重命名或删除文件",
-  "settings.lanRemoteUnlockTitle": "允许内网远程解锁保险箱",
-  "settings.lanRemoteUnlockDesc": "默认关闭：仅当本机已解锁时允许内网登录；开启后手机或其他电脑输入主密码可直接解锁",
+  "settings.lanRemoteUnlockTitle": "允许客户端锁定时登录 WebUI",
+  "settings.lanRemoteUnlockDesc": "默认关闭。开启后，桌面客户端锁定时也能用主密码登录网页。网页登录不会解锁客户端，锁定客户端也不会让已登录的网页退出。",
   "settings.tlsFingerprint": "自签名 HTTPS 证书 SHA-256 指纹",
   "settings.regenCertTitle": "重新签发自签名 HTTPS 证书",
   "settings.regenCertMsg": "重新生成自签 HTTPS 证书后，局域网设备下次访问需重新确认新证书指纹，继续吗？",
@@ -898,7 +898,7 @@ export const zhCN = {
   "settings.tlsHint": "首次在局域网浏览器打开时，核对上方 SHA-256 指纹一致后点击“继续前往”即可建立端到端 TLS 加密连接。",
 
   // Security & Recovery tab
-  "settings.autoLockSection": "空闲自动锁定（到期清空内存密钥与内网会话）",
+  "settings.autoLockSection": "空闲自动锁定（客户端和各浏览器分别计时）",
   "settings.autoLockUpdated": "空闲自动锁定时间已更新",
   "settings.passwordSection": "主密码与提示语",
   "settings.hintLabel": "密码提示语（解锁页可点击查看，请勿直接包含密码）",

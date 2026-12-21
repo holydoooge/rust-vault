@@ -154,13 +154,15 @@ export const vaultApi = {
     });
   },
 
-  async getDesktopStatus(): Promise<VaultStatus> {
-    return invoke<VaultStatus>("get_vault_status");
+  async getDesktopStatus(activity = false): Promise<VaultStatus> {
+    return invoke<VaultStatus>("get_vault_status", { activity });
   },
 
-  async getLanAuthStatus(): Promise<LanAuthStatus> {
+  async getLanAuthStatus(activity = false): Promise<LanAuthStatus> {
     const epochBefore = lanAuthEpoch;
-    const st = await fetchJson<LanAuthStatus>("/api/auth/status");
+    const st = await fetchJson<LanAuthStatus>("/api/auth/status", {
+      headers: activity ? { "X-RustVault-Activity": "1" } : {},
+    });
     if (epochBefore === lanAuthEpoch) {
       if (st.unlocked && st.authenticated) {
         lanNeedsStreamTicket = st.cookie_authenticated === false;
@@ -547,6 +549,10 @@ export const vaultApi = {
 
   async onWindowPauseMedia(cb: (reason: string) => void): Promise<UnlistenFn> {
     return listen<string>("window-pause-media", (ev) => cb(ev.payload));
+  },
+
+  async onDesktopLocked(cb: () => void): Promise<UnlistenFn> {
+    return listen("desktop-locked", cb);
   },
 
   uploadWebFiles(

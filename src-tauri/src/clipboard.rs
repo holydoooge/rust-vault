@@ -31,8 +31,17 @@ impl ClipboardGuard {
         }
     }
 
-    pub fn set_image(&self, payload: &ClipboardImagePayload) -> Result<(), String> {
+    pub fn set_image(
+        &self,
+        payload: &ClipboardImagePayload,
+        authorized: impl FnOnce() -> bool,
+    ) -> Result<(), String> {
         let _guard = self.lock.lock().unwrap();
+        // Serialize with lock-time clearing so a slow decode can't repopulate
+        // the clipboard once its originating desktop session has ended.
+        if !authorized() {
+            return Err(vault_core::error::VaultError::Locked.to_string());
+        }
         let seq = platform::write_image_to_clipboard(&payload.dib_bytes, &payload.png_bytes)?;
         self.owned_seq.store(seq, Ordering::SeqCst);
         self.has_owned.store(true, Ordering::SeqCst);

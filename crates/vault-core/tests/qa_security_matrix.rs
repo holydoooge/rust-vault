@@ -362,7 +362,6 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
             "/api/trash/batch/purge".into(),
             Some(r#"{"file_ids":[],"folder_ids":[]}"#),
         ),
-        (Method::POST, "/api/lock".into(), None),
     ];
 
     for (method, uri, body) in &mutating_routes {
@@ -502,7 +501,7 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
         );
     }
 
-    // 5. Remote LAN unlock policy toggle: default false -> 423, enabled true -> 200 & unlocks vault
+    // 5. With remote login enabled only the calling browser can access files.
     let (st_locked, _) = login_lan(&app, peer, "QaMaster#2026").await;
     assert_eq!(st_locked, StatusCode::LOCKED);
 
@@ -514,8 +513,274 @@ async fn qa_lan_auth_locked_and_readonly_full_matrix() {
         .unwrap();
     let (st_remote, cookie_remote) = login_lan(&app, peer, "QaMaster#2026").await;
     assert_eq!(st_remote, StatusCode::OK);
-    assert!(cookie_remote.is_some());
-    assert!(vault.is_unlocked());
+    assert!(!vault.is_unlocked());
+    assert!(vault.status().stats.is_none());
+    assert!(vault.list_contents(None, None, None).is_err());
+    let list = app
+        .clone()
+        .oneshot(make_req(
+            Method::GET,
+            "/api/list",
+            cookie_remote.as_deref(),
+            None,
+            peer,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(list.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn qa_lan_login_never_opens_desktop_and_locks_are_client_local() {
+    use vault_core::error::VaultError;
+    use vault_core::models::VaultLockState;
+    let dir = TempDir::new().unwrap();
+    let desktop = VaultManager::new(dir.path().to_path_buf()).unwrap();
+    desktop.set_kdf_override(fast_kdf());
+    let password = "session-test";
+    desktop.init_vault(password).await.unwrap();
+    desktop
+        .update_config(VaultConfig {
+            allow_lan_unlock: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let file = desktop
+        .create_text_file("sample.txt", None, "example")
+        .await
+        .unwrap();
+    let old_ticket = desktop.issue_stream_ticket(&file.id).unwrap();
+    desktop.lock_desktop();
+    let app = build_lan_router(desktop.clone());
+    let peer = "127.0.0.1:1234".parse().unwrap();
+    let request = |method, path: &str, cookie: Option<&str>| {
+        app.clone()
+            .oneshot(make_req(method, path, cookie, None, peer))
+    };
+    let status = |cookie: Option<&str>| {
+        let response = request(Method::GET, "/api/auth/status", cookie);
+        async move {
+            let data = axum::body::to_bytes(response.await.unwrap().into_body(), 8192)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&data).unwrap()
+        }
+    };
+    assert_eq!(
+        login_lan(&app, peer, "incorrect").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(desktop.active_lan_session_count(), 0);
+    let phone = login_lan(&app, peer, password).await.1.unwrap();
+    let phone_status = status(Some(&phone)).await;
+    assert_eq!(phone_status["authenticated"], true);
+    assert_eq!(phone_status["unlocked"], true);
+    assert_eq!(status(None).await["unlocked"], false);
+    let locked = desktop.status();
+    assert_eq!(locked.state, VaultLockState::Locked);
+    assert!(locked.stats.is_none() && locked.idle_remaining_secs.is_none());
+    assert!(matches!(
+        desktop.list_contents(None, None, None),
+        Err(VaultError::Locked)
+    ));
+    assert!(matches!(
+        desktop.read_text_file(&file.id).await,
+        Err(VaultError::Locked)
+    ));
+    assert!(matches!(
+        desktop.create_folder("no", None).await,
+        Err(VaultError::Locked)
+    ));
+    assert!(matches!(
+        desktop.read_thumbnail_bytes(&file.id).await,
+        Err(VaultError::Locked)
+    ));
+    assert!(matches!(
+        desktop.space_usage().await,
+        Err(VaultError::Locked)
+    ));
+    assert!(matches!(
+        desktop.issue_stream_ticket(&file.id),
+        Err(VaultError::Locked)
+    ));
+    assert!(!desktop.validate_stream_ticket(&old_ticket, &file.id));
+    assert!(matches!(
+        desktop.unlock("incorrect").await,
+        Err(VaultError::InvalidPassword)
+    ));
+    assert_eq!(desktop.status().state, VaultLockState::Locked);
+
+    let url = format!("/api/files/{}/stream", file.id);
+    let get_ticket = format!("/api/files/{}/ticket", file.id);
+    let issued = request(Method::POST, &get_ticket, Some(&phone))
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(issued.into_body(), 8192)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let token = json["ticket"].as_str().unwrap();
+    let stream = format!("{url}?ticket={token}");
+    assert!(!desktop.validate_stream_ticket(token, &file.id));
+    assert_eq!(
+        request(Method::GET, &stream, None).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let add = app
+        .clone()
+        .oneshot(make_req(
+            Method::POST,
+            "/api/files/text",
+            Some(&phone),
+            Some(r#"{"name":"phone.txt","content":"from phone"}"#),
+            peer,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(add.status(), StatusCode::OK);
+    let second = login_lan(&app, peer, password).await.1.unwrap();
+    assert!(!desktop.is_unlocked());
+    desktop.unlock(password).await.unwrap();
+    assert_eq!(
+        desktop.list_contents(None, None, None).unwrap().files.len(),
+        2
+    );
+    let local = desktop.issue_stream_ticket(&file.id).unwrap();
+    assert!(!desktop.validate_stream_ticket(&old_ticket, &file.id));
+    desktop.lock_desktop();
+    assert!(!desktop.validate_stream_ticket(&local, &file.id));
+    let media = request(Method::GET, &stream, None).await.unwrap();
+    assert_eq!(
+        axum::body::to_bytes(media.into_body(), 128)
+            .await
+            .unwrap()
+            .as_ref(),
+        b"example"
+    );
+    assert_eq!(
+        request(Method::GET, &url, Some(&second))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    desktop.unlock(password).await.unwrap();
+    let local = desktop.issue_stream_ticket(&file.id).unwrap();
+    desktop
+        .update_config(VaultConfig {
+            lan_read_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+    // A read-only client may still lock its own session, but no other session.
+    let in_flight = request(Method::GET, &stream, None).await.unwrap();
+    let locked = request(Method::POST, "/api/lock", Some(&phone))
+        .await
+        .unwrap();
+    assert_eq!(locked.status(), StatusCode::OK);
+    assert!(locked.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+    assert!(axum::body::to_bytes(in_flight.into_body(), 128)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(status(Some(&phone)).await["authenticated"], false);
+    assert_eq!(
+        request(Method::GET, &stream, None).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(status(Some(&second)).await["authenticated"], true);
+    assert!(desktop.validate_stream_ticket(&local, &file.id));
+    assert!(desktop.is_unlocked());
+    desktop.lock_desktop();
+    assert_eq!(login_lan(&app, peer, password).await.0, StatusCode::LOCKED);
+    assert_eq!(status(None).await["can_login"], false);
+    assert_eq!(status(Some(&second)).await["authenticated"], true);
+    assert_eq!(
+        request(Method::POST, "/api/auth/logout", Some(&second))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(desktop.active_lan_session_count(), 0);
+    assert_eq!(
+        request(Method::GET, &url, Some(&second))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::LOCKED
+    );
+}
+
+#[tokio::test]
+async fn qa_lan_session_lifetime_password_change_stop_and_directory_switch() {
+    use vault_core::server::LanServerController;
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let desktop = VaultManager::new(a.path().to_owned()).unwrap();
+    desktop.set_kdf_override(fast_kdf());
+    desktop.init_vault("test-account").await.unwrap();
+    desktop
+        .update_config(VaultConfig {
+            allow_lan_unlock: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let app = build_lan_router(desktop.clone());
+    let peer = "127.0.0.1:1234".parse().unwrap();
+    let login = |password: &'static str| login_lan(&app, peer, password);
+    let list = |cookie: &str| {
+        app.clone()
+            .oneshot(make_req(Method::GET, "/api/list", Some(cookie), None, peer))
+    };
+    let phone = login("test-account").await.1.unwrap();
+    desktop
+        .change_password("test-account", "new-test-account")
+        .await
+        .unwrap();
+    assert_eq!(
+        list(&phone).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(desktop.is_unlocked());
+    let recovery = desktop.generate_recovery_key().await.unwrap();
+    desktop.lock_desktop();
+    let phone = login("new-test-account").await.1.unwrap();
+    assert!(desktop.generate_recovery_key().await.is_err());
+    assert!(desktop.revoke_recovery_key().await.is_err());
+    desktop
+        .reset_password_with_recovery(&recovery.recovery_key, "recovered-account", None)
+        .await
+        .unwrap();
+    assert!(desktop.is_unlocked());
+    assert_eq!(
+        list(&phone).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    desktop.lock_desktop();
+    let phone = login("recovered-account").await.1.unwrap();
+    LanServerController::new(desktop.clone()).stop();
+    assert_eq!(list(&phone).await.unwrap().status(), StatusCode::LOCKED);
+    let second = login("recovered-account").await.1.unwrap();
+    desktop.reload_directory(b.path().to_owned()).unwrap();
+    desktop.init_vault("other-vault").await.unwrap();
+    assert_eq!(
+        list(&second).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(desktop.active_lan_session_count(), 0);
+    desktop.reload_directory(a.path().to_owned()).unwrap();
+    assert!(desktop.config().allow_lan_unlock);
+    assert!(!desktop.is_unlocked());
+    desktop.unlock("recovered-account").await.unwrap();
+    assert_eq!(
+        list(&second).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[tokio::test]
@@ -2093,7 +2358,7 @@ async fn qa_lan_server_auto_redirects_plain_http_to_https_on_same_port() {
         "expected HTTPS 200 OK, got: {https_text}"
     );
     assert!(
-        https_text.contains("\"unlocked\":true"),
+        https_text.contains("\"unlocked\":false") && https_text.contains("\"can_login\":true"),
         "got: {https_text}"
     );
 

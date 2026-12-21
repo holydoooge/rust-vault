@@ -147,7 +147,7 @@ export const ja: Record<TranslationKey, string> = {
   "lock.errPasswordMinLen": "マスターパスワードは 6 文字以上で入力してください",
   "lock.errPasswordMismatch": "入力されたパスワードが一致しません",
   "lock.errVerifyDesktop": "ロック解除後の状態確認に失敗しました。もう一度お試しください",
-  "lock.errVerifyWeb": "パスワード認証は成功しましたが、LAN セッションを維持できませんでした。デスクトップ版がロック解除されているか確認して再読み込みしてください",
+  "lock.errVerifyWeb": "ブラウザーのセッションを確認できませんでした。接続を確認して再度ログインしてください。",
   "lock.errRecoveryRequired": "リカバリキーを入力するか .rvkey ファイルを読み込んでください",
   "lock.errNewPasswordMinLen": "新しいマスターパスワードは 6 文字以上にしてください",
   "lock.errNewPasswordMismatch": "新しいマスターパスワードが一致しません",
@@ -179,8 +179,8 @@ export const ja: Record<TranslationKey, string> = {
   "lock.recoverSubmitSalvage": "ヘッダを再構築してロック解除",
   "lock.recoverSubmitReset": "パスワードを再設定してロック解除",
   "lock.backToUnlock": "パスワード解除に戻る",
-  "lock.hostLockedTitle": "ホスト側の保管庫はロック中です",
-  "lock.hostLockedDesc": "セキュリティ設定により「LAN からのリモート解除」は無効です。Windows デスクトップ版でロック解除してから、このページを再読み込みしてください。",
+  "lock.hostLockedTitle": "デスクトップ版はロック中です",
+  "lock.hostLockedDesc": "デスクトップ版のロック中は新しい Web ログインが許可されていません。PC でロックを解除してから、このブラウザーでマスターパスワードを入力してください。",
   "lock.refreshStatus": "状態を更新",
   "lock.initPasswordLabel": "マスターパスワードを設定（6 文字以上、パスフレーズ推奨）",
   "lock.masterPasswordLabel": "マスターパスワード",
@@ -229,7 +229,7 @@ export const ja: Record<TranslationKey, string> = {
   "nav.stopped": "停止",
   "nav.settings": "設定",
   "nav.lockNow": "今すぐロック",
-  "nav.lockVaultNow": "今すぐ保管庫をロック",
+  "nav.lockVaultNow": "デスクトップ版をロック",
   "nav.logout": "サインアウト",
 
   // === Toolbar / Breadcrumbs / Sort / Search ===
@@ -889,8 +889,8 @@ export const ja: Record<TranslationKey, string> = {
   "settings.lanAutoStartOff": "LAN WebUI の自動開始をオフにしました",
   "settings.lanReadOnlyTitle": "LAN 閲覧専用モード",
   "settings.lanReadOnlyDesc": "オンにすると LAN 端末は閲覧とストリーミング再生のみ可能となり、アップロード・編集・削除を禁止します",
-  "settings.lanRemoteUnlockTitle": "LAN からのリモートロック解除を許可",
-  "settings.lanRemoteUnlockDesc": "既定オフ：ホスト側がロック解除済みのときのみ LAN ログインを許可します。オンにすると他端末からパスワード入力で直接解除できます",
+  "settings.lanRemoteUnlockTitle": "デスクトップ版のロック中も Web ログインを許可",
+  "settings.lanRemoteUnlockDesc": "既定ではオフです。オンにすると PC のロック中もマスターパスワードで Web にログインできます。Web にログインしてもデスクトップ版のロックは解除されません。PC でロックしても既存の Web セッションは継続します。",
   "settings.tlsFingerprint": "自己署名 HTTPS 証明書 SHA-256 フィンガープリント",
   "settings.regenCertTitle": "自己署名 HTTPS 証明書を再発行",
   "settings.regenCertMsg": "証明書を再発行すると、次回 LAN ブラウザからアクセスする際に新しいフィンガープリントの確認が必要になります。続行しますか？",
@@ -900,7 +900,7 @@ export const ja: Record<TranslationKey, string> = {
   "settings.tlsHint": "初回アクセス時にブラウザの証明書情報と上記 SHA-256 が一致していることを確認し、続行してください。",
 
   // Security & Recovery tab
-  "settings.autoLockSection": "無操作時の自動ロック（メモリ上の鍵と LAN セッションを消去）",
+  "settings.autoLockSection": "自動ロック（デスクトップ版と各ブラウザーで個別に計測）",
   "settings.autoLockUpdated": "自動ロック時間を更新しました",
   "settings.passwordSection": "マスターパスワードとヒント",
   "settings.hintLabel": "パスワードのヒント（解除画面で表示可能・パスワード自体は書かないでください）",

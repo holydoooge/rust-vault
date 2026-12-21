@@ -1,4 +1,6 @@
+mod access;
 mod duplicates;
+use access::ClientSession;
 mod space;
 use crate::blob::{
     cleanup_staged_blob, decrypt_all_to_vec, decrypt_to_path_atomic,
@@ -40,7 +42,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -92,6 +94,7 @@ type DirectoryTreeScan = (Vec<Vec<String>>, Vec<(Vec<String>, PathBuf)>, usize);
 
 #[derive(Debug, Clone)]
 pub struct LanSession {
+    client: Arc<ClientSession>,
     pub session_id: String,
     pub client_ip: String,
     pub user_agent: String,
@@ -183,18 +186,22 @@ struct LoginThrottle {
     locked_until: Option<Instant>,
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+/// A handle to one authenticated principal. The desktop and each LAN session
+/// share one transactional index, but never share a grant or inactivity timer.
+pub struct VaultManager {
+    shared: Arc<SharedVault>,
+    client: Arc<ClientSession>,
 }
 
-pub struct VaultManager {
+struct SharedVault {
+    desktop: Arc<ClientSession>,
+    // Invalidate password checks in flight across a server stop or a global lock.
+    lan_epoch: AtomicU64,
+    // Shared index cache generation, independent of the caller's lock history.
+    store_epoch: AtomicU64,
     vault_dir: RwLock<PathBuf>,
     state: RwLock<VaultState>,
     config: RwLock<VaultConfig>,
-    last_activity: Arc<AtomicU64>,
     sessions: RwLock<HashMap<String, LanSession>>,
     stream_tickets: RwLock<HashMap<String, StreamTicket>>,
     login_throttles: RwLock<HashMap<String, LoginThrottle>>,
@@ -206,9 +213,6 @@ pub struct VaultManager {
     recovery_notice: RwLock<Option<String>>,
     /// Latest backup persistence warning (non-None if `.meta_backups/` failed to write/sync).
     backup_warning: RwLock<Option<String>>,
-    /// Monotonic generation bumped on every `lock()` and `reload_directory()` so long-running imports
-    /// immediately cancel instead of committing into a different or locked vault.
-    session_epoch: AtomicU64,
     /// Active cancellation flag for an in-flight integrity check / deep AEAD verification.
     health_check_cancel: RwLock<Option<Arc<AtomicBool>>>,
     duplicate_job: RwLock<Option<Arc<duplicates::Job>>>,
@@ -237,11 +241,14 @@ impl VaultManager {
         vault_dir: PathBuf,
         media_engine: Arc<dyn MediaEngine>,
     ) -> VaultResult<Arc<Self>> {
-        let mgr = Arc::new(Self {
+        let desktop = Arc::new(ClientSession::default());
+        let shared = Arc::new(SharedVault {
+            desktop: Arc::clone(&desktop),
+            lan_epoch: AtomicU64::new(1),
+            store_epoch: AtomicU64::new(1),
             vault_dir: RwLock::new(vault_dir.clone()),
             state: RwLock::new(VaultState::Uninitialized),
             config: RwLock::new(VaultConfig::default()),
-            last_activity: Arc::new(AtomicU64::new(now_unix())),
             sessions: RwLock::new(HashMap::new()),
             stream_tickets: RwLock::new(HashMap::new()),
             login_throttles: RwLock::new(HashMap::new()),
@@ -249,7 +256,6 @@ impl VaultManager {
             kdf_override: RwLock::new(None),
             recovery_notice: RwLock::new(None),
             backup_warning: RwLock::new(None),
-            session_epoch: AtomicU64::new(1),
             health_check_cancel: RwLock::new(None),
             duplicate_job: RwLock::new(None),
             in_flight_blobs: RwLock::new(HashSet::new()),
@@ -260,6 +266,10 @@ impl VaultManager {
             on_lock_hook: RwLock::new(None),
             io_mutex: tokio::sync::Mutex::new(()),
         });
+        let mgr = Arc::new(Self {
+            shared,
+            client: desktop,
+        });
         mgr.reload_directory(vault_dir)?;
         Ok(mgr)
     }
@@ -268,19 +278,19 @@ impl VaultManager {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        *self.on_lock_hook.write().unwrap() = Some(Arc::new(hook));
+        *self.shared.on_lock_hook.write().unwrap() = Some(Arc::new(hook));
     }
 
     pub fn set_kdf_override(&self, params: KdfParams) {
-        *self.kdf_override.write().unwrap() = Some(params);
+        *self.shared.kdf_override.write().unwrap() = Some(params);
     }
 
     pub fn local_token(&self) -> &str {
-        &self.local_token
+        &self.shared.local_token
     }
 
     pub fn vault_dir(&self) -> PathBuf {
-        self.vault_dir.read().unwrap().clone()
+        self.shared.vault_dir.read().unwrap().clone()
     }
 
     pub fn blobs_dir(&self) -> PathBuf {
@@ -584,54 +594,32 @@ impl VaultManager {
             }
         };
 
-        self.session_epoch.fetch_add(1, Ordering::SeqCst);
-        *self.vault_dir.write().unwrap() = dir;
-        *self.config.write().unwrap() = config;
-        *self.recovery_notice.write().unwrap() = notice;
-        *self.backup_warning.write().unwrap() = None;
-        *self.state.write().unwrap() = new_state;
+        let mut st = self.shared.state.write().unwrap();
+        self.close_all_locked(&mut st);
+        *self.shared.vault_dir.write().unwrap() = dir;
+        *self.shared.config.write().unwrap() = config;
+        *self.shared.recovery_notice.write().unwrap() = notice;
+        *self.shared.backup_warning.write().unwrap() = None;
+        *st = new_state;
         Ok(())
     }
 
     pub fn config(&self) -> VaultConfig {
-        self.config.read().unwrap().clone()
+        self.shared.config.read().unwrap().clone()
     }
 
     pub fn update_config(&self, new_cfg: VaultConfig) -> VaultResult<VaultConfig> {
+        // Extending the idle limit must not revive a session whose old
+        // deadline passed between watchdog ticks.
+        self.check_and_enforce_idle_lock();
         let dir = self.vault_dir();
         std::fs::create_dir_all(&dir)?;
         let json = serde_json::to_string_pretty(&new_cfg)
             .map_err(|e| VaultError::Internal(e.to_string()))?;
         atomic_write_bytes(&Self::config_path(&dir), json.as_bytes())?;
-        *self.config.write().unwrap() = new_cfg.clone();
+        *self.shared.config.write().unwrap() = new_cfg.clone();
         self.touch_activity();
         Ok(new_cfg)
-    }
-
-    pub fn touch_activity(&self) {
-        self.last_activity.store(now_unix(), Ordering::Relaxed);
-    }
-
-    pub fn idle_remaining_secs(&self) -> Option<u64> {
-        let is_unlocked = matches!(*self.state.read().unwrap(), VaultState::Unlocked { .. });
-        if !is_unlocked {
-            return None;
-        }
-        let mins = self.config.read().unwrap().idle_lock_minutes;
-        if mins == 0 {
-            return None;
-        }
-        let timeout_secs = mins.saturating_mul(60);
-        let elapsed = now_unix().saturating_sub(self.last_activity.load(Ordering::Relaxed));
-        Some(timeout_secs.saturating_sub(elapsed))
-    }
-
-    pub fn check_and_enforce_idle_lock(&self) -> bool {
-        if let Some(0) = self.idle_remaining_secs() {
-            self.lock();
-            return true;
-        }
-        false
     }
 
     pub fn spawn_idle_watchdog(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
@@ -641,7 +629,7 @@ impl VaultManager {
             loop {
                 interval.tick().await;
                 if vault.check_and_enforce_idle_lock() {
-                    tracing::info!("保险箱因空闲超时已自动锁定并清除内存密钥");
+                    tracing::info!("空闲的客户端会话已自动锁定");
                 }
                 vault.prune_expired_tickets();
             }
@@ -653,28 +641,31 @@ impl VaultManager {
     }
 
     fn get_or_build_listing_meta(&self, index: &VaultIndex) -> Arc<RevisionMetaSnapshot> {
-        let epoch = self.current_session_epoch();
-        if let Some(cached) = self.listing_cache.read().unwrap().as_ref() {
+        let epoch = self.shared.store_epoch.load(Ordering::Relaxed);
+        if let Some(cached) = self.shared.listing_cache.read().unwrap().as_ref() {
             if cached.matches(epoch, index) {
                 return Arc::clone(cached);
             }
         }
         let built = RevisionMetaSnapshot::build(epoch, index);
-        *self.listing_cache.write().unwrap() = Some(Arc::clone(&built));
+        *self.shared.listing_cache.write().unwrap() = Some(Arc::clone(&built));
         built
     }
 
     pub fn status(&self) -> VaultStatus {
         let dir = self.vault_dir();
         let config = self.config();
-        let active_lan_sessions = self.sessions.read().unwrap().len();
+        let active_lan_sessions = self.shared.sessions.read().unwrap().len();
         let idle_remaining_secs = self.idle_remaining_secs();
 
-        let state_guard = self.state.read().unwrap();
+        let state_guard = self.shared.state.read().unwrap();
         let (state, stats, meta_ref) = match &*state_guard {
             VaultState::Uninitialized => (VaultLockState::Uninitialized, None, None),
             VaultState::HeaderMissing => (VaultLockState::HeaderMissing, None, None),
             VaultState::Locked(m) => (VaultLockState::Locked, None, Some(m)),
+            VaultState::Unlocked { meta, .. } if !self.has_access() => {
+                (VaultLockState::Locked, None, Some(meta))
+            }
             VaultState::Unlocked { meta, unlocked } => (
                 VaultLockState::Unlocked,
                 Some(Self::compute_stats(&unlocked.index)),
@@ -690,7 +681,7 @@ impl VaultManager {
         let recovery_created_at = meta_ref
             .and_then(|m| m.recovery_slot.as_ref())
             .map(|r| r.created_at);
-        let recovery_notice = self.recovery_notice.read().unwrap().clone();
+        let recovery_notice = self.shared.recovery_notice.read().unwrap().clone();
 
         VaultStatus {
             state,
@@ -704,12 +695,12 @@ impl VaultManager {
             recovery_key_id,
             recovery_created_at,
             recovery_notice,
-            backup_warning: self.backup_warning.read().unwrap().clone(),
+            backup_warning: self.shared.backup_warning.read().unwrap().clone(),
         }
     }
 
     pub fn is_unlocked(&self) -> bool {
-        matches!(*self.state.read().unwrap(), VaultState::Unlocked { .. })
+        self.read_state().is_ok()
     }
 
     pub async fn init_vault(&self, password: &str) -> VaultResult<VaultStatus> {
@@ -728,16 +719,18 @@ impl VaultManager {
         }
         let clean_hint = sanitize_hint(password_hint)?;
 
-        let _guard = self.io_mutex.lock().await;
-        {
-            let st = self.state.read().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let (dir, init_epoch) = {
+            let st = self.shared.state.read().unwrap();
             if !matches!(*st, VaultState::Uninitialized) {
                 return Err(VaultError::AlreadyInitialized);
             }
-        }
+            (self.vault_dir(), self.current_session_epoch())
+        };
 
-        let dir = self.vault_dir();
+        let init_dir = dir.clone();
         let kdf = self
+            .shared
             .kdf_override
             .read()
             .unwrap()
@@ -784,9 +777,16 @@ impl VaultManager {
             .await
             .map_err(|e| VaultError::Internal(e.to_string()))??;
 
-        self.session_epoch.fetch_add(1, Ordering::SeqCst);
-        *self.backup_warning.write().unwrap() = backup_warn;
-        *self.state.write().unwrap() = VaultState::Unlocked {
+        let mut st = self.shared.state.write().unwrap();
+        if !matches!(*st, VaultState::Uninitialized) || self.vault_dir() != init_dir {
+            return Err(VaultError::Locked);
+        }
+        *self.shared.backup_warning.write().unwrap() = backup_warn;
+        if self.current_session_epoch() != init_epoch {
+            *st = VaultState::Locked(Box::new(meta));
+            return Err(VaultError::Locked);
+        }
+        *st = VaultState::Unlocked {
             meta: Box::new(meta),
             unlocked: Box::new(UnlockedVault {
                 min_cursor_revision: index.revision,
@@ -795,31 +795,16 @@ impl VaultManager {
                 disk_index_sha256: disk_sha,
             }),
         };
-        self.touch_activity();
+        self.shared.desktop.start();
+        drop(st);
         Ok(self.status())
     }
 
-    pub async fn unlock(&self, password: &str) -> VaultResult<VaultStatus> {
-        let _guard = self.io_mutex.lock().await;
-        let meta = {
-            let st = self.state.read().unwrap();
-            match &*st {
-                VaultState::Uninitialized => return Err(VaultError::Uninitialized),
-                VaultState::HeaderMissing => {
-                    return Err(VaultError::Crypto(
-                        "vault.meta.json 已缺失，请使用离线 .rvkey 应急恢复文件重建保险箱头"
-                            .to_string(),
-                    ));
-                }
-                VaultState::Locked(m) => m.as_ref().clone(),
-                VaultState::Unlocked { meta, .. } => {
-                    // Already unlocked; still verify password so callers get authentic feedback.
-                    meta.as_ref().clone()
-                }
-            }
-        };
-
-        let dir = self.vault_dir();
+    async fn load_vault(
+        password: &str,
+        dir: PathBuf,
+        meta: VaultMeta,
+    ) -> VaultResult<(VaultState, Option<String>, Option<String>)> {
         let pwd = password.to_string();
         let meta_clone = meta.clone();
 
@@ -899,28 +884,24 @@ impl VaultManager {
             .await
             .map_err(|e| VaultError::Internal(e.to_string()))??;
 
-        if let Some(n) = index_notice {
-            *self.recovery_notice.write().unwrap() = Some(n);
-        }
-        *self.backup_warning.write().unwrap() = backup_warn;
-        self.session_epoch.fetch_add(1, Ordering::SeqCst);
-
-        *self.state.write().unwrap() = VaultState::Unlocked {
-            meta: Box::new(meta),
-            unlocked: Box::new(UnlockedVault {
-                min_cursor_revision: index.revision,
-                keys,
-                index,
-                disk_index_sha256: disk_sha,
-            }),
-        };
-        self.touch_activity();
-        Ok(self.status())
+        Ok((
+            VaultState::Unlocked {
+                meta: Box::new(meta),
+                unlocked: Box::new(UnlockedVault {
+                    min_cursor_revision: index.revision,
+                    keys,
+                    index,
+                    disk_index_sha256: disk_sha,
+                }),
+            },
+            index_notice,
+            backup_warn,
+        ))
     }
 
     pub async fn verify_password(&self, password: &str) -> VaultResult<bool> {
         let meta = {
-            let st = self.state.read().unwrap();
+            let st = self.shared.state.read().unwrap();
             match &*st {
                 VaultState::Uninitialized => return Err(VaultError::Uninitialized),
                 VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -956,47 +937,27 @@ impl VaultManager {
         .map_err(|e| VaultError::Internal(e.to_string()))?
     }
 
-    /// Locks the vault: drops unlocked master keys (zeroizing memory) and revokes all sessions and tickets.
-    pub fn lock(&self) {
-        self.session_epoch.fetch_add(1, Ordering::SeqCst);
-        self.cancel_health_check();
-        let mut st = self.state.write().unwrap();
-        // Registration checks state under the matching read lock. Cancel only
-        // after taking the write lock so another scan cannot slip past us.
-        self.stop_duplicate_job();
-        if let VaultState::Unlocked { meta, .. } = &*st {
-            let kept_meta = meta.clone();
-            *st = VaultState::Locked(kept_meta);
-        }
-        drop(st);
-        self.sessions.write().unwrap().clear();
-        self.stream_tickets.write().unwrap().clear();
-        self.audio_no_cover_cache.write().unwrap().clear();
-        *self.listing_cache.write().unwrap() = None;
-        self.media_engine.clear_all();
-        let hook = self.on_lock_hook.read().unwrap().clone();
-        if let Some(cb) = hook {
-            cb();
-        }
-    }
-
     pub async fn change_password(&self, old_password: &str, new_password: &str) -> VaultResult<()> {
         if new_password.chars().count() < 6 {
             return Err(VaultError::InvalidInput(
                 "新密码长度至少为 6 个字符".to_string(),
             ));
         }
+        let _guard = self.shared.io_mutex.lock().await;
+        if !self.is_unlocked() {
+            return Err(VaultError::Locked);
+        }
         if !self.verify_password(old_password).await? {
             return Err(VaultError::InvalidPassword);
         }
 
-        let _guard = self.io_mutex.lock().await;
-        let (meta_old, mk_copy) = {
-            let st = self.state.read().unwrap();
+        let (meta_old, mk_copy, dir) = {
+            let st = self.read_state()?;
             match &*st {
                 VaultState::Unlocked { meta, unlocked } => (
                     meta.as_ref().clone(),
                     Zeroizing::new(*unlocked.keys.master_key),
+                    self.vault_dir(),
                 ),
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
                     return Err(VaultError::Locked)
@@ -1005,7 +966,7 @@ impl VaultManager {
             }
         };
 
-        let dir = self.vault_dir();
+        let original_dir = dir.clone();
         let new_pwd = new_password.to_string();
         let kdf = meta_old.kdf.clone();
 
@@ -1025,22 +986,26 @@ impl VaultManager {
         .await
         .map_err(|e| VaultError::Internal(e.to_string()))??;
 
-        let mut st = self.state.write().unwrap();
-        if let VaultState::Unlocked { meta, .. } = &mut *st {
+        let mut st = self.shared.state.write().unwrap();
+        if self.vault_dir() != original_dir {
+            return Err(VaultError::Locked);
+        }
+        if let VaultState::Unlocked { meta, .. } | VaultState::Locked(meta) = &mut *st {
             **meta = new_meta;
         }
-        // Invalidate LAN sessions on password change
-        self.sessions.write().unwrap().clear();
+        self.invalidate_lan_locked();
+        self.release_if_unused(&mut st);
+        drop(st);
         self.touch_activity();
         Ok(())
     }
 
     pub async fn set_password_hint(&self, hint: Option<String>) -> VaultResult<VaultStatus> {
         let clean_hint = sanitize_hint(hint)?;
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let dir = self.vault_dir();
 
-        let mut st = self.state.write().unwrap();
+        let mut st = self.write_state()?;
         let meta = match &mut *st {
             VaultState::Unlocked { meta, .. } => meta,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -1053,7 +1018,7 @@ impl VaultManager {
         **meta = next_meta;
         drop(st);
         if let Some(w) = warn {
-            *self.backup_warning.write().unwrap() = Some(w);
+            *self.shared.backup_warning.write().unwrap() = Some(w);
         }
 
         self.touch_activity();
@@ -1063,9 +1028,9 @@ impl VaultManager {
     /// Generates (or rotates) a 256-bit offline Recovery Key wrapping the existing Master Key.
     /// Any previously generated recovery key is immediately invalidated.
     pub async fn generate_recovery_key(&self) -> VaultResult<GeneratedRecoveryKey> {
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let (meta_old, mk_copy) = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             match &*st {
                 VaultState::Unlocked { meta, unlocked } => (
                     meta.as_ref().clone(),
@@ -1078,7 +1043,6 @@ impl VaultManager {
             }
         };
 
-        let dir = self.vault_dir();
         let (updated_meta, generated) = tokio::task::spawn_blocking(move || -> VaultResult<_> {
             let raw_recovery = Zeroizing::new(random_bytes::<32>());
             let recovery_key = encode_recovery_key(&raw_recovery);
@@ -1098,8 +1062,6 @@ impl VaultManager {
 
             let mut next_meta = meta_old;
             next_meta.recovery_slot = Some(slot);
-
-            Self::persist_meta_with_backups(&dir, &next_meta)?;
 
             // Embed full encrypted `vault_meta` header snapshot inside `.rvkey` so even if
             // `vault.meta.json` AND all local backups are wiped, `.rvkey` alone can resurrect the vault!
@@ -1130,8 +1092,9 @@ impl VaultManager {
         .await
         .map_err(|e| VaultError::Internal(e.to_string()))??;
 
-        let mut st = self.state.write().unwrap();
+        let mut st = self.write_state()?;
         if let VaultState::Unlocked { meta, .. } = &mut *st {
+            Self::persist_meta_with_backups(&self.vault_dir(), &updated_meta)?;
             **meta = updated_meta;
         }
         drop(st);
@@ -1140,9 +1103,9 @@ impl VaultManager {
     }
 
     pub async fn revoke_recovery_key(&self) -> VaultResult<VaultStatus> {
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let dir = self.vault_dir();
-        let mut st = self.state.write().unwrap();
+        let mut st = self.write_state()?;
         let meta = match &mut *st {
             VaultState::Unlocked { meta, .. } => meta,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -1154,7 +1117,7 @@ impl VaultManager {
         **meta = next_meta;
         drop(st);
         if let Some(w) = warn {
-            *self.backup_warning.write().unwrap() = Some(w);
+            *self.shared.backup_warning.write().unwrap() = Some(w);
         }
         self.touch_activity();
         Ok(self.status())
@@ -1189,10 +1152,10 @@ impl VaultManager {
             }
         };
 
-        let _guard = self.io_mutex.lock().await;
-        let (meta_old, was_header_missing) = {
-            let st = self.state.read().unwrap();
-            match &*st {
+        let _guard = self.shared.io_mutex.lock().await;
+        let (meta_old, was_header_missing, dir, original_epoch) = {
+            let st = self.shared.state.read().unwrap();
+            let (meta, missing) = match &*st {
                 VaultState::Uninitialized => return Err(VaultError::Uninitialized),
                 VaultState::HeaderMissing => {
                     let restored_meta = embedded_meta.ok_or_else(|| {
@@ -1206,14 +1169,20 @@ impl VaultManager {
                 VaultState::Locked(m) | VaultState::Unlocked { meta: m, .. } => {
                     (m.as_ref().clone(), false)
                 }
-            }
+            };
+            (
+                meta,
+                missing,
+                self.vault_dir(),
+                self.current_session_epoch(),
+            )
         };
 
         let slot = meta_old.recovery_slot.clone().ok_or_else(|| {
             VaultError::InvalidInput("当前保险箱尚未启用应急恢复密钥".to_string())
         })?;
 
-        let dir = self.vault_dir();
+        let original_dir = dir.clone();
         let new_pwd = new_password.to_string();
 
         let (new_meta, keys, index, disk_sha, index_notice, backup_warn) =
@@ -1289,11 +1258,20 @@ impl VaultManager {
         } else {
             index_notice
         };
-        *self.recovery_notice.write().unwrap() = final_notice;
-        *self.backup_warning.write().unwrap() = backup_warn;
-        self.session_epoch.fetch_add(1, Ordering::SeqCst);
+        let mut st = self.shared.state.write().unwrap();
+        if self.vault_dir() != original_dir {
+            return Err(VaultError::Locked);
+        }
+        if self.current_session_epoch() != original_epoch {
+            self.close_all_locked(&mut st);
+            *st = VaultState::Locked(Box::new(new_meta));
+            return Err(VaultError::Locked);
+        }
+        self.close_all_locked(&mut st);
+        *self.shared.recovery_notice.write().unwrap() = final_notice;
+        *self.shared.backup_warning.write().unwrap() = backup_warn;
 
-        *self.state.write().unwrap() = VaultState::Unlocked {
+        *st = VaultState::Unlocked {
             meta: Box::new(new_meta),
             unlocked: Box::new(UnlockedVault {
                 min_cursor_revision: index.revision,
@@ -1302,18 +1280,17 @@ impl VaultManager {
                 disk_index_sha256: disk_sha,
             }),
         };
-        self.sessions.write().unwrap().clear();
-        self.stream_tickets.write().unwrap().clear();
-        self.touch_activity();
+        self.shared.desktop.start();
+        drop(st);
         Ok(self.status())
     }
 
     pub fn clear_recovery_notice(&self) {
-        *self.recovery_notice.write().unwrap() = None;
+        *self.shared.recovery_notice.write().unwrap() = None;
     }
 
     pub fn cancel_health_check(&self) -> bool {
-        if let Some(flag) = self.health_check_cancel.read().unwrap().as_ref() {
+        if let Some(flag) = self.shared.health_check_cancel.read().unwrap().as_ref() {
             flag.store(true, Ordering::SeqCst);
             true
         } else {
@@ -1352,7 +1329,7 @@ impl VaultManager {
         // Reject overlapping health checks immediately instead of queuing silently
         let cancel_flag = Arc::new(AtomicBool::new(false));
         {
-            let mut slot = self.health_check_cancel.write().unwrap();
+            let mut slot = self.shared.health_check_cancel.write().unwrap();
             if slot.is_some() {
                 return Err(VaultError::Conflict(
                     "已有完整性校验任务正在运行，请等待完成或先取消当前任务".to_string(),
@@ -1367,9 +1344,9 @@ impl VaultManager {
                 *self.0.write().unwrap() = None;
             }
         }
-        let _cancel_reset = CancelSlotReset(&self.health_check_cancel);
+        let _cancel_reset = CancelSlotReset(&self.shared.health_check_cancel);
 
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         if cancel_flag.load(Ordering::SeqCst) {
             return Err(VaultError::Cancelled("已取消完整性校验".to_string()));
         }
@@ -1386,7 +1363,7 @@ impl VaultManager {
             indexed_files,
             meta_clone,
         ) = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             match &*st {
                 VaultState::Unlocked { meta, unlocked } => {
                     let mut refs = HashSet::new();
@@ -1400,7 +1377,7 @@ impl VaultManager {
                     for bid in &unlocked.index.pending_purge_blobs {
                         refs.insert(bid.clone());
                     }
-                    for bid in self.in_flight_blobs.read().unwrap().iter() {
+                    for bid in self.shared.in_flight_blobs.read().unwrap().iter() {
                         refs.insert(bid.clone());
                     }
                     let files_meta: Vec<(String, String, u64)> = unlocked
@@ -1466,7 +1443,8 @@ impl VaultManager {
 
         let scan_dir = blobs_dir.clone();
         let cancel_bg = cancel_flag.clone();
-        let activity_bg = self.last_activity.clone();
+        let activity_bg = self.client.clone();
+        let timeout = self.idle_timeout();
         let scan_outcome = tokio::task::spawn_blocking(move || {
             let mut healthy = 0usize;
             let mut broken = Vec::new();
@@ -1482,7 +1460,7 @@ impl VaultManager {
                     break;
                 }
                 if last_touch.elapsed() >= Duration::from_secs(2) {
-                    activity_bg.store(now_unix(), Ordering::Relaxed);
+                    activity_bg.touch(timeout);
                     last_touch = Instant::now();
                 }
 
@@ -1511,7 +1489,7 @@ impl VaultManager {
                         |chunk_n| {
                             in_file_bytes = in_file_bytes.saturating_add(chunk_n);
                             if last_touch.elapsed() >= Duration::from_secs(2) {
-                                activity_bg.store(now_unix(), Ordering::Relaxed);
+                                activity_bg.touch(timeout);
                                 last_touch = Instant::now();
                             }
                             if last_emit.elapsed() >= Duration::from_millis(80) {
@@ -1733,7 +1711,7 @@ impl VaultManager {
         let current_revision;
 
         {
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -1753,7 +1731,7 @@ impl VaultManager {
                     live_refs.insert(tid.clone());
                 }
             }
-            let in_flight_now = self.in_flight_blobs.read().unwrap().clone();
+            let in_flight_now = self.shared.in_flight_blobs.read().unwrap().clone();
 
             let filtered_orphans: Vec<_> = salvaged_raw
                 .into_iter()
@@ -1881,7 +1859,7 @@ impl VaultManager {
             );
         }
 
-        *self.backup_warning.write().unwrap() = if backup_warnings.is_empty() {
+        *self.shared.backup_warning.write().unwrap() = if backup_warnings.is_empty() {
             None
         } else {
             Some(backup_warnings.join("；"))
@@ -1918,7 +1896,7 @@ impl VaultManager {
     // ---------------- Session / Ticket / Rate-limit Helpers ----------------
 
     pub fn check_login_throttle(&self, client_ip: &str) -> VaultResult<()> {
-        let map = self.login_throttles.read().unwrap();
+        let map = self.shared.login_throttles.read().unwrap();
         if let Some(entry) = map.get(client_ip) {
             if let Some(until) = entry.locked_until {
                 let now = Instant::now();
@@ -1932,7 +1910,7 @@ impl VaultManager {
     }
 
     pub fn record_login_failure(&self, client_ip: &str) {
-        let mut map = self.login_throttles.write().unwrap();
+        let mut map = self.shared.login_throttles.write().unwrap();
         let entry = map.entry(client_ip.to_string()).or_insert(LoginThrottle {
             failures: 0,
             locked_until: None,
@@ -1946,124 +1924,16 @@ impl VaultManager {
     }
 
     pub fn record_login_success(&self, client_ip: &str) {
-        self.login_throttles.write().unwrap().remove(client_ip);
-    }
-
-    pub fn create_lan_session(&self, client_ip: String) -> String {
-        self.create_lan_session_with_meta(client_ip, String::new())
-    }
-
-    pub fn create_lan_session_with_meta(&self, client_ip: String, user_agent: String) -> String {
-        let token = random_token_hex(32);
-        let session_id = format!("S-{}", random_token_hex(4).to_ascii_uppercase());
-        let clean_ua: String = user_agent.trim().chars().take(256).collect();
-        let (device_label, device_kind) = parse_user_agent_device(&clean_ua);
-        let now = Instant::now();
-        let now_utc = Utc::now();
-        self.sessions.write().unwrap().insert(
-            token.clone(),
-            LanSession {
-                session_id,
-                client_ip,
-                user_agent: clean_ua,
-                device_label,
-                device_kind,
-                seen_cookie: false,
-                seen_bearer: false,
-                created_at_utc: now_utc,
-                last_seen_utc: now_utc,
-                created_at: now,
-                last_seen: now,
-                request_count: 1,
-            },
-        );
-        self.touch_activity();
-        token
-    }
-
-    pub fn validate_lan_session(&self, token: &str) -> bool {
-        self.validate_lan_session_with_meta(token, None, true)
-    }
-
-    pub fn validate_lan_session_with_meta(
-        &self,
-        token: &str,
-        user_agent: Option<&str>,
-        via_cookie: bool,
-    ) -> bool {
-        if !self.is_unlocked() {
-            return false;
-        }
-        let mut sessions = self.sessions.write().unwrap();
-        if let Some(sess) = sessions.get_mut(token) {
-            sess.last_seen = Instant::now();
-            sess.last_seen_utc = Utc::now();
-            sess.request_count = sess.request_count.saturating_add(1);
-            if via_cookie {
-                sess.seen_cookie = true;
-            } else {
-                sess.seen_bearer = true;
-            }
-            if sess.user_agent.is_empty() {
-                if let Some(ua) = user_agent {
-                    let clean_ua: String = ua.trim().chars().take(256).collect();
-                    if !clean_ua.is_empty() {
-                        let (label, kind) = parse_user_agent_device(&clean_ua);
-                        sess.user_agent = clean_ua;
-                        sess.device_label = label;
-                        sess.device_kind = kind;
-                    }
-                }
-            }
-            self.touch_activity();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn revoke_lan_session(&self, token: &str) {
-        self.sessions.write().unwrap().remove(token);
-        self.stream_tickets
+        self.shared
+            .login_throttles
             .write()
             .unwrap()
-            .retain(|_, v| v.lan_session_token.as_deref() != Some(token));
-    }
-
-    pub fn revoke_lan_session_by_id(&self, session_id: &str) -> bool {
-        let matched_token = {
-            let mut sessions = self.sessions.write().unwrap();
-            let found = sessions
-                .iter()
-                .find(|(_, s)| s.session_id == session_id)
-                .map(|(tok, _)| tok.clone());
-            if let Some(ref tok) = found {
-                sessions.remove(tok);
-            }
-            found
-        };
-        if let Some(tok) = matched_token {
-            self.stream_tickets
-                .write()
-                .unwrap()
-                .retain(|_, v| v.lan_session_token.as_deref() != Some(tok.as_str()));
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn revoke_all_lan_sessions(&self) {
-        self.sessions.write().unwrap().clear();
-        self.stream_tickets
-            .write()
-            .unwrap()
-            .retain(|_, v| v.lan_session_token.is_none());
+            .remove(client_ip);
     }
 
     pub fn list_lan_sessions(&self) -> Vec<LanSessionInfo> {
         let now = Instant::now();
-        let sessions = self.sessions.read().unwrap();
+        let sessions = self.shared.sessions.read().unwrap();
         let mut items: Vec<(Instant, LanSessionInfo)> = sessions
             .values()
             .map(|s| {
@@ -2096,16 +1966,15 @@ impl VaultManager {
     }
 
     pub fn active_lan_session_count(&self) -> usize {
-        self.sessions.read().unwrap().len()
+        self.shared.sessions.read().unwrap().len()
     }
 
     pub fn issue_stream_ticket(&self, file_id: &str) -> VaultResult<String> {
-        if !self.is_unlocked() {
+        if !Arc::ptr_eq(&self.client, &self.shared.desktop) {
             return Err(VaultError::Locked);
         }
-        // Confirm file exists
+        let st = self.read_state()?;
         {
-            let st = self.state.read().unwrap();
             match &*st {
                 VaultState::Unlocked { unlocked, .. } => {
                     if !unlocked.index.files.iter().any(|f| f.id == file_id) {
@@ -2117,7 +1986,7 @@ impl VaultManager {
         }
         let now = Instant::now();
         {
-            let mut tickets = self.stream_tickets.write().unwrap();
+            let mut tickets = self.shared.stream_tickets.write().unwrap();
             // Reuse existing valid local ticket for the same file_id (prevents map bloat when scrolling thousands of thumbs)
             if let Some((existing_tok, _)) = tickets.iter().find(|(_, t)| {
                 t.lan_session_token.is_none()
@@ -2152,15 +2021,12 @@ impl VaultManager {
         file_id: &str,
         lan_session_token: &str,
     ) -> VaultResult<String> {
-        if !self.is_unlocked() {
-            return Err(VaultError::Locked);
-        }
-        if !self.validate_lan_session(lan_session_token) {
-            return Err(VaultError::Unauthorized);
-        }
-        // Confirm file exists
+        let client = self
+            .lan_client(lan_session_token, None, true, true)
+            .ok_or(VaultError::Unauthorized)?;
+        // Hold the state read lock through issuance so revocation also removes this ticket.
+        let st = client.read_state()?;
         {
-            let st = self.state.read().unwrap();
             match &*st {
                 VaultState::Unlocked { unlocked, .. } => {
                     if !unlocked.index.files.iter().any(|f| f.id == file_id) {
@@ -2172,7 +2038,7 @@ impl VaultManager {
         }
         let now = Instant::now();
         {
-            let mut tickets = self.stream_tickets.write().unwrap();
+            let mut tickets = self.shared.stream_tickets.write().unwrap();
             if let Some((existing_tok, _)) = tickets.iter().find(|(_, t)| {
                 t.lan_session_token.as_deref() == Some(lan_session_token)
                     && t.file_id == file_id
@@ -2180,7 +2046,6 @@ impl VaultManager {
             }) {
                 let reused = existing_tok.clone();
                 drop(tickets);
-                self.touch_activity();
                 return Ok(reused);
             }
             if tickets.len() > 4096 {
@@ -2196,16 +2061,15 @@ impl VaultManager {
                 },
             );
             drop(tickets);
-            self.touch_activity();
             Ok(ticket)
         }
     }
 
     pub fn validate_stream_ticket(&self, ticket: &str, file_id: &str) -> bool {
-        if !self.is_unlocked() {
+        if !Arc::ptr_eq(&self.client, &self.shared.desktop) || !self.is_unlocked() {
             return false;
         }
-        let tickets = self.stream_tickets.read().unwrap();
+        let tickets = self.shared.stream_tickets.read().unwrap();
         if let Some(t) = tickets.get(ticket) {
             if t.lan_session_token.is_none()
                 && t.file_id == file_id
@@ -2219,11 +2083,12 @@ impl VaultManager {
     }
 
     pub fn validate_lan_stream_ticket(&self, ticket: &str, file_id: &str) -> bool {
-        if !self.is_unlocked() {
-            return false;
-        }
+        self.lan_ticket_client(ticket, file_id).is_some()
+    }
+
+    pub(crate) fn lan_ticket_client(&self, ticket: &str, file_id: &str) -> Option<Arc<Self>> {
         let bound_session = {
-            let tickets = self.stream_tickets.read().unwrap();
+            let tickets = self.shared.stream_tickets.read().unwrap();
             match tickets.get(ticket) {
                 Some(t)
                     if t.file_id == file_id
@@ -2235,15 +2100,13 @@ impl VaultManager {
                 _ => None,
             }
         };
-        if let Some(sess_tok) = bound_session {
-            return self.validate_lan_session(&sess_tok);
-        }
-        false
+        self.lan_client(&bound_session?, None, true, true)
     }
 
     fn prune_expired_tickets(&self) {
         let now = Instant::now();
-        self.stream_tickets
+        self.shared
+            .stream_tickets
             .write()
             .unwrap()
             .retain(|_, v| v.expires_at > now);
@@ -2295,16 +2158,17 @@ impl VaultManager {
 
         unlocked.disk_index_sha256 = sha256_bytes(&enc);
         unlocked.index = candidate;
-        *self.backup_warning.write().unwrap() = backup_warn.clone();
+        *self.shared.backup_warning.write().unwrap() = backup_warn.clone();
         Ok(backup_warn)
     }
 
     fn current_session_epoch(&self) -> u64 {
-        self.session_epoch.load(Ordering::SeqCst)
+        self.client.epoch.load(Ordering::SeqCst)
     }
 
     fn register_in_flight_blob(&self, blob_id: &str) {
-        self.in_flight_blobs
+        self.shared
+            .in_flight_blobs
             .write()
             .unwrap()
             .insert(blob_id.to_string());
@@ -2314,7 +2178,7 @@ impl VaultManager {
         if blob_ids.is_empty() {
             return;
         }
-        let mut set = self.in_flight_blobs.write().unwrap();
+        let mut set = self.shared.in_flight_blobs.write().unwrap();
         for id in blob_ids {
             set.remove(id);
         }
@@ -2343,7 +2207,7 @@ impl VaultManager {
     }
 
     fn copy_file_wrap_key(&self) -> VaultResult<Zeroizing<[u8; 32]>> {
-        let st = self.state.read().unwrap();
+        let st = self.read_state()?;
         match &*st {
             VaultState::Unlocked { unlocked, .. } => {
                 Ok(Zeroizing::new(*unlocked.keys.file_wrap_key))
@@ -2362,7 +2226,7 @@ impl VaultManager {
         search: Option<&str>,
     ) -> VaultResult<ListingResponse> {
         self.touch_activity();
-        let st = self.state.read().unwrap();
+        let st = self.read_state()?;
         let unlocked = match &*st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -2384,7 +2248,7 @@ impl VaultManager {
         query: &PagedListingQuery,
     ) -> VaultResult<PagedListingResponse> {
         self.touch_activity();
-        let st = self.state.read().unwrap();
+        let st = self.read_state()?;
         let unlocked = match &*st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -2402,7 +2266,7 @@ impl VaultManager {
 
     pub fn get_file_entry(&self, file_id: &str) -> VaultResult<FileEntry> {
         self.touch_activity();
-        let st = self.state.read().unwrap();
+        let st = self.read_state()?;
         match &*st {
             VaultState::Unlocked { unlocked, .. } => unlocked
                 .index
@@ -2424,8 +2288,8 @@ impl VaultManager {
         parent_id: Option<String>,
     ) -> VaultResult<FolderEntry> {
         let clean_name = sanitize_name(name)?;
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -2463,7 +2327,7 @@ impl VaultManager {
     }
 
     fn read_index<T>(&self, read: impl FnOnce(&VaultIndex) -> T) -> VaultResult<T> {
-        let st = self.state.read().unwrap();
+        let st = self.read_state()?;
         match &*st {
             VaultState::Unlocked { unlocked, .. } => Ok(read(&unlocked.index)),
             VaultState::Locked(_) | VaultState::HeaderMissing => Err(VaultError::Locked),
@@ -2482,8 +2346,8 @@ impl VaultManager {
     }
 
     pub async fn batch_rename(&self, changes: &[RenameChange], repair: bool) -> VaultResult<usize> {
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -2509,8 +2373,8 @@ impl VaultManager {
 
     pub async fn rename_folder(&self, folder_id: &str, new_name: &str) -> VaultResult<FolderEntry> {
         let clean_name = sanitize_name(new_name)?;
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -2542,8 +2406,8 @@ impl VaultManager {
         folder_id: &str,
         pinned: bool,
     ) -> VaultResult<FolderEntry> {
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -2567,11 +2431,11 @@ impl VaultManager {
     /// Stamps a shared `delete_batch_id` ONLY on items newly deleted in this operation so
     /// restoring this folder later will NOT unexpectedly resurrect earlier independently-deleted items.
     pub async fn delete_folder(&self, folder_id: &str) -> VaultResult<usize> {
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let trashed_files: usize;
 
         {
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -2680,7 +2544,7 @@ impl VaultManager {
             let staged_path = staging_blob_path(&blobs_dir, &enc_info.blob_id);
             let wrap_key = Zeroizing::new(*file_wrap_key);
             let thumbs_dir = blobs_dir.clone();
-            let media_engine = Arc::clone(&self.media_engine);
+            let media_engine = Arc::clone(&self.shared.media_engine);
             if let Ok(Ok(Some(tid))) =
                 tokio::task::spawn_blocking(move || -> VaultResult<Option<String>> {
                     let header = open_blob_header(&staged_path, &wrap_key)?;
@@ -2708,7 +2572,7 @@ impl VaultManager {
             }
         }
 
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let mut promoted_main = false;
         let mut promoted_thumb = false;
 
@@ -2718,7 +2582,7 @@ impl VaultManager {
                     "导入期间保险箱已切换或锁定，已取消提交".to_string(),
                 ));
             }
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -2906,7 +2770,7 @@ impl VaultManager {
     }
 
     fn reject_vault_self_path(&self, source_path: &Path) -> VaultResult<()> {
-        let vault_root = self.vault_dir.read().unwrap().clone();
+        let vault_root = self.shared.vault_dir.read().unwrap().clone();
         let canon_vault = std::fs::canonicalize(&vault_root).unwrap_or(vault_root);
         let canon_src =
             std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
@@ -2957,7 +2821,7 @@ impl VaultManager {
 
         // Validate vault unlocked & target folder active BEFORE touching disk!
         {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -3092,7 +2956,7 @@ impl VaultManager {
             let cn = clean_name.clone();
             let key = Zeroizing::new(*file_wrap_key);
             let bdir = blobs_dir.to_path_buf();
-            let media_engine = Arc::clone(&self.media_engine);
+            let media_engine = Arc::clone(&self.shared.media_engine);
 
             let enc_res = tokio::task::spawn_blocking(move || {
                 Self::encrypt_local_file_staged(
@@ -3208,7 +3072,7 @@ impl VaultManager {
                 ..Default::default()
             };
         }
-        if backup_had_warning || self.backup_warning.read().unwrap().is_some() {
+        if backup_had_warning || self.shared.backup_warning.read().unwrap().is_some() {
             return ShredReport {
                 requested: true,
                 paused_reason: Some(
@@ -3281,7 +3145,7 @@ impl VaultManager {
 
         // Validate vault unlocked and target folder exists before touching filesystem
         {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -3432,7 +3296,7 @@ impl VaultManager {
         if pending.is_empty() {
             return Ok(None);
         }
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let mut promoted_ids: Vec<String> = Vec::new();
         let all_ids: Vec<String> = pending
             .iter()
@@ -3445,7 +3309,7 @@ impl VaultManager {
                     "导入期间保险箱已切换或锁定，已阻止向新库写入索引".to_string(),
                 ));
             }
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -3559,8 +3423,8 @@ impl VaultManager {
             return Ok((base_folder_id, 0));
         }
 
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -3712,13 +3576,13 @@ impl VaultManager {
 
         // Pre-create root folder AND all nested subdirectories in ONE single atomic index commit!
         let (root_folder_id, dir_id_map, folders_created) = {
-            let _guard = self.io_mutex.lock().await;
+            let _guard = self.shared.io_mutex.lock().await;
             if self.current_session_epoch() != captured_epoch || self.vault_dir() != captured_dir {
                 return Err(VaultError::Conflict(
                     "导入期间保险箱已切换或锁定，操作已取消（所有原文件已保留）".to_string(),
                 ));
             }
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -3836,7 +3700,7 @@ impl VaultManager {
             let cn = clean_name.clone();
             let key = Zeroizing::new(*file_wrap_key);
             let bdir = blobs_dir.to_path_buf();
-            let media_engine = Arc::clone(&self.media_engine);
+            let media_engine = Arc::clone(&self.shared.media_engine);
 
             let enc_res = tokio::task::spawn_blocking(move || {
                 Self::encrypt_local_file_staged(
@@ -3935,7 +3799,7 @@ impl VaultManager {
                     "导入期间保险箱已切换或锁定".to_string(),
                 ));
             }
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked
                     .index
@@ -4028,7 +3892,7 @@ impl VaultManager {
         let file_wrap_key = self.copy_file_wrap_key()?;
 
         let original_entry = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -4085,7 +3949,7 @@ impl VaultManager {
 
         self.register_in_flight_blob(&enc_info.blob_id);
 
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let mut old_blob_to_delete: Option<String> = None;
         let mut promoted_new = false;
 
@@ -4095,7 +3959,7 @@ impl VaultManager {
                     "保存期间保险箱已切换或锁定，修改未写入".to_string(),
                 ));
             }
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -4184,8 +4048,8 @@ impl VaultManager {
             None
         };
 
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -4222,8 +4086,8 @@ impl VaultManager {
         file_id: &str,
         target_folder_id: Option<String>,
     ) -> VaultResult<FileEntry> {
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -4260,9 +4124,9 @@ impl VaultManager {
         file_id: &str,
         revision: Option<u64>,
     ) -> VaultResult<()> {
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         {
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -4298,7 +4162,7 @@ impl VaultManager {
         folder_id: Option<&str>,
     ) -> VaultResult<TrashListingResponse> {
         self.touch_activity();
-        let st = self.state.read().unwrap();
+        let st = self.read_state()?;
         let unlocked = match &*st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -4308,8 +4172,8 @@ impl VaultManager {
     }
 
     pub async fn restore_file(&self, file_id: &str) -> VaultResult<FileEntry> {
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -4323,8 +4187,8 @@ impl VaultManager {
     }
 
     pub async fn restore_folder(&self, folder_id: &str) -> VaultResult<FolderEntry> {
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -4366,7 +4230,7 @@ impl VaultManager {
             }
         }
         {
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -4401,7 +4265,7 @@ impl VaultManager {
         }
 
         if !deleted_ids.is_empty() {
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             if let VaultState::Unlocked { unlocked, .. } = &mut *st {
                 let mut cleaned_idx = unlocked.index.clone();
                 cleaned_idx
@@ -4423,10 +4287,10 @@ impl VaultManager {
 
     /// Permanently deletes a file (and its encrypted `.vblob` + thumbnail blob) from disk.
     pub async fn purge_file(&self, file_id: &str) -> VaultResult<()> {
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let blobs_dir = self.blobs_dir();
         let plan = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -4444,11 +4308,11 @@ impl VaultManager {
 
     /// Permanently deletes a trashed folder and all nested subfolders/files + their encrypted blobs.
     pub async fn purge_folder(&self, folder_id: &str) -> VaultResult<usize> {
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let blobs_dir = self.blobs_dir();
 
         let plan = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -4466,11 +4330,11 @@ impl VaultManager {
 
     /// Permanently empties the entire Recycle Bin, erasing all trashed files & folders and their blobs.
     pub async fn empty_trash(&self) -> VaultResult<usize> {
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let blobs_dir = self.blobs_dir();
 
         let plan = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -4508,8 +4372,8 @@ impl VaultManager {
         if file_ids.is_empty() && folder_ids.is_empty() {
             return Ok(0);
         }
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -4543,8 +4407,8 @@ impl VaultManager {
         if file_ids.is_empty() && folder_ids.is_empty() {
             return Ok(0);
         }
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -4581,8 +4445,8 @@ impl VaultManager {
         if file_ids.is_empty() && folder_ids.is_empty() {
             return Ok(0);
         }
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let unlocked = match &mut *st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -4614,11 +4478,11 @@ impl VaultManager {
         if file_ids.is_empty() && folder_ids.is_empty() {
             return Ok(0);
         }
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let blobs_dir = self.blobs_dir();
 
         let plan = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -4637,7 +4501,7 @@ impl VaultManager {
     }
 
     fn reject_export_into_vault(&self, dest_path: &Path) -> VaultResult<()> {
-        let vault_root = self.vault_dir.read().unwrap().clone();
+        let vault_root = self.shared.vault_dir.read().unwrap().clone();
         let canon_vault = std::fs::canonicalize(&vault_root).unwrap_or(vault_root);
 
         let canon_dest = if dest_path.exists() {
@@ -4735,7 +4599,7 @@ impl VaultManager {
 
         let blobs_dir = self.blobs_dir();
         let (root_folders, standalone_files, total_files) = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -5090,7 +4954,7 @@ impl VaultManager {
         .map_err(|e| VaultError::Internal(e.to_string()))??;
         self.register_in_flight_blob(&enc_info.blob_id);
 
-        let _guard = self.io_mutex.lock().await;
+        let _guard = self.shared.io_mutex.lock().await;
         let mut old_thumb_to_delete: Option<String> = None;
         let mut promoted = false;
 
@@ -5098,7 +4962,7 @@ impl VaultManager {
             if self.current_session_epoch() != captured_epoch || self.vault_dir() != captured_dir {
                 return Err(VaultError::Conflict("保险箱已切换或锁定".to_string()));
             }
-            let mut st = self.state.write().unwrap();
+            let mut st = self.write_state()?;
             let unlocked = match &mut *st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -5179,6 +5043,7 @@ impl VaultManager {
             && entry.size <= MAX_IMAGE_THUMB_SOURCE_BYTES
         {
             let _permit = self
+                .shared
                 .thumb_gen_semaphore
                 .acquire()
                 .await
@@ -5216,6 +5081,7 @@ impl VaultManager {
             }
         } else if entry.kind == FileKind::Audio && entry.size > 0 {
             if self
+                .shared
                 .audio_no_cover_cache
                 .read()
                 .unwrap()
@@ -5224,6 +5090,7 @@ impl VaultManager {
                 return Ok(None);
             }
             let _permit = self
+                .shared
                 .thumb_gen_semaphore
                 .acquire()
                 .await
@@ -5246,7 +5113,7 @@ impl VaultManager {
 
             let blob_path = self.blobs_dir().join(format!("{}.vblob", latest.blob_id));
             let wrap_clone = Zeroizing::new(*file_wrap_key);
-            let media_engine = Arc::clone(&self.media_engine);
+            let media_engine = Arc::clone(&self.shared.media_engine);
             let jpeg_opt = tokio::task::spawn_blocking(move || -> VaultResult<Option<Vec<u8>>> {
                 let header = open_blob_header(&blob_path, &wrap_clone)?;
                 match media_engine.extract_audio_cover_and_tags(&blob_path, header, true) {
@@ -5261,7 +5128,8 @@ impl VaultManager {
                 let _ = self.save_thumbnail(file_id, jpeg.clone()).await;
                 return Ok(Some((jpeg, "image/jpeg")));
             } else {
-                self.audio_no_cover_cache
+                self.shared
+                    .audio_no_cover_cache
                     .write()
                     .unwrap()
                     .insert(latest.blob_id);
@@ -5312,7 +5180,8 @@ impl VaultManager {
                 "仅视频文件支持分辨率切换".to_string(),
             ));
         }
-        self.media_engine
+        self.shared
+            .media_engine
             .get_qualities(&entry.blob_id, blob_path, header)
             .await
     }
@@ -5329,7 +5198,8 @@ impl VaultManager {
                 "仅视频文件支持 HLS 实时转码".to_string(),
             ));
         }
-        self.media_engine
+        self.shared
+            .media_engine
             .build_hls_playlist(&entry.blob_id, blob_path, header, profile_id, ticket)
             .await
     }
@@ -5358,7 +5228,8 @@ impl VaultManager {
                 "仅视频文件支持 HLS 实时转码".to_string(),
             ));
         }
-        self.media_engine
+        self.shared
+            .media_engine
             .get_hls_segment_with_meta(
                 entry.blob_id,
                 blob_path,
@@ -5372,11 +5243,11 @@ impl VaultManager {
     /// Immediately cancels active transcode worker(s) and frees cached HLS segments for `file_id`.
     pub fn release_video_transcode(&self, file_id: &str) -> VaultResult<usize> {
         let entry = self.get_file_entry(file_id)?;
-        Ok(self.media_engine.release_blob(&entry.blob_id))
+        Ok(self.shared.media_engine.release_blob(&entry.blob_id))
     }
 
     pub fn transcoder_cached_bytes(&self) -> usize {
-        self.media_engine.cached_bytes()
+        self.shared.media_engine.cached_bytes()
     }
 
     /// Inspects rich metadata (video/audio codecs, bitrate, FPS, image resolution/color depth/EXIF,
@@ -5384,7 +5255,7 @@ impl VaultManager {
     /// `.vblob` via O(1) seekable decryption in RAM with zero temp files.
     pub async fn get_file_details(&self, file_id: &str) -> VaultResult<FileDetailsResponse> {
         let (entry, folder_path, file_wrap_key) = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
                 VaultState::Locked(_) | VaultState::HeaderMissing => {
@@ -5458,7 +5329,7 @@ impl VaultManager {
         &self,
         entry: &FileEntry,
     ) -> VaultResult<(Option<FileEntry>, Option<FileEntry>)> {
-        let st = self.state.read().unwrap();
+        let st = self.read_state()?;
         let unlocked = match &*st {
             VaultState::Unlocked { unlocked, .. } => unlocked,
             VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
@@ -5524,7 +5395,7 @@ impl VaultManager {
         let (sibling_lrc, sibling_cover) = self.find_sibling_lrc_and_cover(&entry)?;
 
         let wrap_clone = Zeroizing::new(*file_wrap_key);
-        let media_engine = Arc::clone(&self.media_engine);
+        let media_engine = Arc::clone(&self.shared.media_engine);
         let extracted = tokio::task::spawn_blocking(move || -> VaultResult<_> {
             let header = open_blob_header(&blob_path, &wrap_clone)?;
             match media_engine.extract_audio_cover_and_tags(&blob_path, header, false) {
@@ -5617,6 +5488,7 @@ impl VaultManager {
         let (_, sibling_cover) = self.find_sibling_lrc_and_cover(&entry)?;
 
         if !self
+            .shared
             .audio_no_cover_cache
             .read()
             .unwrap()
@@ -5624,7 +5496,7 @@ impl VaultManager {
         {
             let wrap_clone = Zeroizing::new(*file_wrap_key);
             let path_clone = blob_path.clone();
-            let media_engine = Arc::clone(&self.media_engine);
+            let media_engine = Arc::clone(&self.shared.media_engine);
             let embedded = tokio::task::spawn_blocking(
                 move || -> VaultResult<Option<(Vec<u8>, &'static str)>> {
                     let header = open_blob_header(&path_clone, &wrap_clone)?;
@@ -5643,7 +5515,8 @@ impl VaultManager {
                 self.touch_activity();
                 return Ok(Some(found));
             } else {
-                self.audio_no_cover_cache
+                self.shared
+                    .audio_no_cover_cache
                     .write()
                     .unwrap()
                     .insert(entry.blob_id.clone());
@@ -6073,7 +5946,7 @@ mod audit_internal_tests {
             .unwrap();
         let folder = vault.create_folder("folder", None).await.unwrap();
         {
-            let mut state = vault.state.write().unwrap();
+            let mut state = vault.shared.state.write().unwrap();
             let VaultState::Unlocked { unlocked, .. } = &mut *state else {
                 panic!()
             };
@@ -6136,7 +6009,7 @@ mod audit_internal_tests {
         let dup_id = dup.id.clone();
 
         {
-            let mut st = vault.state.write().unwrap();
+            let mut st = vault.shared.state.write().unwrap();
             if let VaultState::Unlocked { unlocked, .. } = &mut *st {
                 let mut candidate = unlocked.index.clone();
                 candidate.files.push(dup.clone());
@@ -6174,7 +6047,7 @@ mod audit_internal_tests {
         let seed = v.create_text_file("seed.txt", None, "x").await.unwrap();
 
         for n in [1_000usize, 10_000, 50_000] {
-            if let VaultState::Unlocked { unlocked, .. } = &mut *v.state.write().unwrap() {
+            if let VaultState::Unlocked { unlocked, .. } = &mut *v.shared.state.write().unwrap() {
                 unlocked.index.files = (0..n)
                     .map(|i| {
                         let mut f = seed.clone();
@@ -6320,7 +6193,7 @@ mod audit_internal_tests {
 
             // 2. Write-lock & commit phase timing breakdown at n files (clone vs json vs encrypt+persist)
             if n == 10_000 || n == 50_000 {
-                let mut st = v.state.write().unwrap();
+                let mut st = v.shared.state.write().unwrap();
                 if let VaultState::Unlocked { unlocked, .. } = &mut *st {
                     let t_clone = std::time::Instant::now();
                     let candidate = unlocked.index.clone();

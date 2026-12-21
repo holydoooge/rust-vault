@@ -9,7 +9,7 @@ impl VaultManager {
         self.touch_activity();
         let epoch = self.current_session_epoch();
         let revision = {
-            let state = self.state.read().unwrap();
+            let state = self.read_state()?;
             let VaultState::Unlocked { unlocked, .. } = &*state else {
                 return Err(VaultError::Locked);
             };
@@ -36,7 +36,7 @@ impl VaultManager {
         })
         .await
         .map_err(|e| VaultError::Internal(e.to_string()))??;
-        let state = self.state.read().unwrap();
+        let state = self.read_state()?;
         let VaultState::Unlocked { unlocked, .. } = &*state else {
             return Err(VaultError::Locked);
         };

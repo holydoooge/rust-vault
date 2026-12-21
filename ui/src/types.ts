@@ -70,6 +70,7 @@ export interface GeneratedRecoveryKey {
 }
 
 export interface LanAuthStatus {
+  can_login?: boolean;
   unlocked: boolean;
   authenticated: boolean;
   cookie_authenticated?: boolean;

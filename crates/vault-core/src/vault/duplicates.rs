@@ -21,6 +21,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub(super) struct Job {
+    owner: Arc<super::ClientSession>,
     id: String,
     stop: Arc<AtomicBool>,
     total_files: usize,
@@ -48,7 +49,7 @@ struct Running<'a> {
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         self.job.stop.store(true, Ordering::Release);
-        let mut slot = self.vault.duplicate_job.write().unwrap();
+        let mut slot = self.vault.shared.duplicate_job.write().unwrap();
         if slot.as_ref().is_some_and(|job| Arc::ptr_eq(&self.job, job)) {
             *slot = None;
         }
@@ -239,16 +240,17 @@ impl VaultManager {
         {
             return Err(VaultError::InvalidInput("检查任务标识无效".into()));
         }
-        let state = self.state.read().unwrap();
+        let state = self.read_state()?;
         if self.current_session_epoch() != epoch || !matches!(&*state, VaultState::Unlocked { .. })
         {
             return Err(VaultError::Locked);
         }
-        let mut slot = self.duplicate_job.write().unwrap();
+        let mut slot = self.shared.duplicate_job.write().unwrap();
         if slot.is_some() {
             return Err(VaultError::Conflict("已有重复文件检查正在运行".into()));
         }
         let job = Arc::new(Job {
+            owner: self.client.clone(),
             id,
             stop: Arc::new(AtomicBool::new(false)),
             total_files,
@@ -260,15 +262,19 @@ impl VaultManager {
         Ok(Running { vault: self, job })
     }
 
-    pub(super) fn stop_duplicate_job(&self) {
-        if let Some(job) = self.duplicate_job.write().unwrap().take() {
+    pub(super) fn stop_duplicate_job(&self, owner: &Arc<super::ClientSession>) {
+        let mut slot = self.shared.duplicate_job.write().unwrap();
+        if let Some(job) = slot.take_if(|job| Arc::ptr_eq(&job.owner, owner)) {
             job.stop.store(true, Ordering::Release);
         }
     }
 
     pub fn cancel_duplicate_job(&self, id: &str) -> bool {
-        let slot = self.duplicate_job.read().unwrap();
-        if let Some(job) = slot.as_ref().filter(|j| j.id == id) {
+        let slot = self.shared.duplicate_job.read().unwrap();
+        if let Some(job) = slot
+            .as_ref()
+            .filter(|j| j.id == id && Arc::ptr_eq(&j.owner, &self.client))
+        {
             job.stop.store(true, Ordering::Release);
             return true;
         }
@@ -276,8 +282,10 @@ impl VaultManager {
     }
 
     pub fn duplicate_progress(&self, id: &str) -> Option<DuplicateProgress> {
-        let slot = self.duplicate_job.read().unwrap();
-        let job = slot.as_ref().filter(|j| j.id == id)?;
+        let slot = self.shared.duplicate_job.read().unwrap();
+        let job = slot
+            .as_ref()
+            .filter(|j| j.id == id && Arc::ptr_eq(&j.owner, &self.client))?;
         Some(DuplicateProgress {
             total_files: job.total_files,
             completed_files: job.files.load(Ordering::Relaxed),
@@ -292,7 +300,7 @@ impl VaultManager {
         request: DuplicateReviewRequest,
     ) -> VaultResult<DuplicateReview> {
         self.touch_activity();
-        let state = self.state.read().unwrap();
+        let state = self.read_state()?;
         let VaultState::Unlocked { unlocked, .. } = &*state else {
             return Err(VaultError::Locked);
         };
@@ -325,7 +333,7 @@ impl VaultManager {
         self.touch_activity();
         let epoch = self.current_session_epoch();
         let (revision, source, files, total_files) = {
-            let state = self.state.read().unwrap();
+            let state = self.read_state()?;
             let VaultState::Unlocked { unlocked, .. } = &*state else {
                 return Err(VaultError::Locked);
             };
@@ -375,7 +383,7 @@ impl VaultManager {
         .await
         .map_err(|e| VaultError::Internal(e.to_string()))??;
         running.job.check()?;
-        let state = self.state.read().unwrap();
+        let state = self.read_state()?;
         let VaultState::Unlocked { unlocked, .. } = &*state else {
             return Err(VaultError::Locked);
         };
@@ -413,7 +421,7 @@ impl VaultManager {
             return Err(VaultError::InvalidInput("每组至少保留一份文件".into()));
         }
         let (source, pairs) = {
-            let state = self.state.read().unwrap();
+            let state = self.read_state()?;
             let VaultState::Unlocked { unlocked, .. } = &*state else {
                 return Err(VaultError::Locked);
             };
@@ -465,8 +473,8 @@ impl VaultManager {
             .map_err(|e| VaultError::Internal(e.to_string()))??;
         }
 
-        let _guard = self.io_mutex.lock().await;
-        let mut st = self.state.write().unwrap();
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
         let VaultState::Unlocked { unlocked, .. } = &mut *st else {
             return Err(VaultError::Locked);
         };

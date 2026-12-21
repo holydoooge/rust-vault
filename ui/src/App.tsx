@@ -119,6 +119,7 @@ import type { SortDirection, SortField } from "./sorting";
 import { ListingDetails, ListingHeaders, SortSelector } from "./components/ListingColumns";
 import { PageBar, thumbnailStyle } from "./components/BrowsingPreferences";
 import { useLibraryPreferences } from "./hooks/useLibraryPreferences";
+import { useSessionPolling } from "./hooks/useSessionPolling";
 import { useVaultListing } from "./hooks/useVaultListing";
 import { useVaultSelection } from "./hooks/useVaultSelection";
 
@@ -518,6 +519,7 @@ export default function App() {
     setCurrentFolderId(null);
     setDragOverlay(null);
     dragDepthRef.current = 0;
+    setImportProgress(null);
     setExporting(false);
     setExportProgress(null);
     healthCheckEpochRef.current += 1;
@@ -555,27 +557,40 @@ export default function App() {
     }
   }, [clearSelection, dismissDialog, isDesktop, resetListingState]);
 
-  const refreshStatus = useCallback(async (): Promise<boolean> => {
+  const closeSession = useCallback(() => {
+    // A status request started before a desktop lock must not restore the old view.
+    statusReqSeqRef.current++;
+    setDesktopStatus(prev => prev?.state === "unlocked"
+      ? { ...prev, state: "locked", idle_remaining_secs: null, stats: null }
+      : prev);
+    setLanServer(null);
+    setLanAuth(null);
+    scrubAllSessionState();
+  }, [scrubAllSessionState]);
+
+  const refreshStatus = useCallback(async (activity = false): Promise<boolean> => {
     const reqSeq = ++statusReqSeqRef.current;
     try {
       if (isDesktop) {
-        const [st, lan] = await Promise.all([
-          vaultApi.getDesktopStatus(),
-          vaultApi.getLanStatus(),
-        ]);
+        const st = await vaultApi.getDesktopStatus(activity);
         if (reqSeq !== statusReqSeqRef.current) {
           return st.state === "unlocked";
         }
         setDesktopStatus(st);
-        setLanServer(lan);
         if (st.state !== "unlocked") {
+          setLanServer(null);
           scrubAllSessionState();
           return false;
         }
+        // Device details require a desktop grant. A failed LAN status refresh
+        // should never delay a local lock or fail a valid desktop login.
+        void vaultApi.getLanStatus().then(lan => {
+          if (reqSeq === statusReqSeqRef.current) setLanServer(lan);
+        }).catch(() => {});
         return true;
       } else {
         const epochBefore = vaultApi.getLanAuthEpoch?.() ?? 0;
-        const st = await vaultApi.getLanAuthStatus();
+        const st = await vaultApi.getLanAuthStatus(activity);
         const epochAfter = vaultApi.getLanAuthEpoch?.() ?? 0;
         if (reqSeq !== statusReqSeqRef.current || epochBefore !== epochAfter) {
           return Boolean(st.unlocked && st.authenticated);
@@ -1037,13 +1052,21 @@ export default function App() {
     }
   }, []);
 
-  // Poll status every 10s to detect idle auto-lock immediately and scrub DOM
+  // The tray and idle watchdog run outside React, even while the window is hidden.
   useEffect(() => {
-    const id = window.setInterval(() => {
-      refreshStatus();
-    }, 10_000);
-    return () => window.clearInterval(id);
-  }, [refreshStatus]);
+    if (!isDesktop || !isAuthenticated) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    vaultApi.onDesktopLocked?.(() => {
+      if (!disposed) closeSession();
+    })?.then(unlisten => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    }).catch(() => {});
+    return () => { disposed = true; stop?.(); };
+  }, [isDesktop, isAuthenticated, closeSession]);
+
+  useSessionPolling(isAuthenticated, refreshStatus);
 
   // Suppress default browser context menu & desktop browser shortcuts so it behaves like a native Windows app
   useEffect(() => {
@@ -1201,18 +1224,9 @@ export default function App() {
 
   const handleLock = async () => {
     try {
-      await vaultApi.lockVault();
-      scrubAllSessionState();
-      await refreshStatus();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
-    }
-  };
-
-  const handleLogoutLan = async () => {
-    try {
-      await vaultApi.logoutLan();
-      scrubAllSessionState();
+      if (isDesktop) await vaultApi.lockVault();
+      else await vaultApi.logoutLan();
+      closeSession();
       await refreshStatus();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "err");
@@ -2604,18 +2618,16 @@ export default function App() {
         }
       );
     }
-    if (!readOnly || isDesktop) {
-      items.push(
-        { type: "divider", id: "div-ws-2" },
-        {
-          id: "ctx-lock",
-          label: t("nav.lockVaultNow"),
-          icon: <Lock className="w-3.5 h-3.5" />,
-          danger: true,
-          onSelect: () => handleLock(),
-        }
-      );
-    }
+    items.push(
+      { type: "divider", id: "div-ws-2" },
+      {
+        id: "ctx-lock",
+        label: t(isDesktop ? "nav.lockVaultNow" : "nav.logout"),
+        icon: isDesktop ? <Lock className="w-3.5 h-3.5" /> : <LogOut className="w-3.5 h-3.5" />,
+        danger: true,
+        onSelect: handleLock,
+      }
+    );
     setContextMenu({ x: e.clientX, y: e.clientY, items });
   };
 
@@ -2688,18 +2700,16 @@ export default function App() {
         }
       );
     }
-    if (!readOnly || isDesktop) {
-      items.push(
-        { type: "divider", id: "div-trash-lock" },
-        {
-          id: "ctx-trash-lock",
-          label: t("nav.lockVaultNow"),
-          icon: <Lock className="w-3.5 h-3.5" />,
-          danger: true,
-          onSelect: () => handleLock(),
-        }
-      );
-    }
+    items.push(
+      { type: "divider", id: "div-trash-lock" },
+      {
+        id: "ctx-trash-lock",
+        label: t(isDesktop ? "nav.lockVaultNow" : "nav.logout"),
+        icon: isDesktop ? <Lock className="w-3.5 h-3.5" /> : <LogOut className="w-3.5 h-3.5" />,
+        danger: true,
+        onSelect: handleLock,
+      }
+    );
     setContextMenu({ x: e.clientX, y: e.clientY, items });
   };
 
@@ -3101,9 +3111,10 @@ export default function App() {
         )}
 
         <div className="flex gap-1.5">
-          {(!readOnly || isDesktop) && (
+          {isDesktop ? (
             <button
               type="button"
+              title={t("nav.lockVaultNow")}
               onClick={() => {
                 setMobileNavOpen(false);
                 void handleLock();
@@ -3113,13 +3124,12 @@ export default function App() {
               <Lock className="w-3.5 h-3.5" />
               {t("nav.lockNow")}
             </button>
-          )}
-          {!isDesktop && (
+          ) : (
             <button
               type="button"
               onClick={() => {
                 setMobileNavOpen(false);
-                void handleLogoutLan();
+                void handleLock();
               }}
               className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer"
             >

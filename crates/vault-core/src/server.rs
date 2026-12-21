@@ -9,7 +9,9 @@ use crate::tls::{
 };
 use crate::vault::VaultManager;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRequestParts, Multipart, Path as AxumPath, Query, State,
+};
 use axum::http::header::{
     ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH,
     CONTENT_RANGE, CONTENT_TYPE, COOKIE, EXPIRES, PRAGMA, RANGE, SET_COOKIE,
@@ -101,7 +103,11 @@ async fn stream_decrypted_file(
     method: &Method,
     headers: &HeaderMap,
 ) -> VaultResult<Response> {
+    let authorized = vault.session_guard();
     let (entry, blob_path, blob_header) = vault.open_file_for_stream(file_id).await?;
+    if !authorized() {
+        return Err(VaultError::Locked);
+    }
     let total_len = blob_header.plaintext_len;
 
     let mut resp_builder = Response::builder()
@@ -161,9 +167,13 @@ async fn stream_decrypted_file(
     // Stream decrypted chunks through a small bounded channel (constant ~1 MiB RAM even for 10GB video!)
     let (tx, rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(4);
 
+    let still_authorized = authorized.clone();
     tokio::task::spawn_blocking(move || {
         match BlobRangeReader::open(blob_path, blob_header, range_start, range_end) {
             Ok(mut reader) => loop {
+                if !authorized() {
+                    break;
+                }
                 match reader.next_bytes() {
                     Ok(Some(chunk)) => {
                         if tx.blocking_send(Ok(chunk)).is_err() {
@@ -187,7 +197,10 @@ async fn stream_decrypted_file(
         }
     });
 
-    let stream = async_stream_from_mpsc(rx);
+    // Also stop any buffered chunks from crossing a lock or logout.
+    let stream = futures_util::StreamExt::take_while(async_stream_from_mpsc(rx), move |_| {
+        std::future::ready(still_authorized())
+    });
     resp_builder
         .body(Body::from_stream(stream))
         .map_err(|e| VaultError::Internal(e.to_string()))
@@ -303,6 +316,20 @@ fn hls_segment_response(
         .map_err(|e| VaultError::Internal(e.to_string()))
 }
 
+// A thumbnail, cover or transcode can finish after the user has locked
+// the desktop or signed out. Re-check the original grant before delivery.
+async fn authorized_media<T>(
+    vault: &VaultManager,
+    operation: impl Future<Output = VaultResult<T>>,
+) -> VaultResult<T> {
+    let authorized = vault.session_guard();
+    let result = operation.await?;
+    if !authorized() {
+        return Err(VaultError::Locked);
+    }
+    Ok(result)
+}
+
 async fn local_hls_playlist_handler(
     State(vault): State<Arc<VaultManager>>,
     AxumPath((file_id, profile)): AxumPath<(String, String)>,
@@ -311,9 +338,11 @@ async fn local_hls_playlist_handler(
     if !vault.validate_stream_ticket(&q.ticket, &file_id) {
         return Err(VaultError::Unauthorized);
     }
-    let m3u8 = vault
-        .get_hls_playlist(&file_id, &profile, Some(&q.ticket))
-        .await?;
+    let m3u8 = authorized_media(
+        &vault,
+        vault.get_hls_playlist(&file_id, &profile, Some(&q.ticket)),
+    )
+    .await?;
     hls_playlist_response(m3u8)
 }
 
@@ -326,14 +355,16 @@ async fn local_hls_segment_handler(
         return Err(VaultError::Unauthorized);
     }
     let seg_idx = parse_hls_segment_name(&seg_name)?;
-    let (bytes, cache_hit, encoder) = vault
-        .get_hls_segment_with_meta(&file_id, &profile, seg_idx)
-        .await?;
+    let (bytes, cache_hit, encoder) = authorized_media(
+        &vault,
+        vault.get_hls_segment_with_meta(&file_id, &profile, seg_idx),
+    )
+    .await?;
     hls_segment_response(bytes, cache_hit, encoder)
 }
 
 async fn serve_thumbnail_response(vault: &VaultManager, file_id: &str) -> VaultResult<Response> {
-    match vault.read_thumbnail_bytes(file_id).await? {
+    match authorized_media(vault, vault.read_thumbnail_bytes(file_id)).await? {
         Some((bytes, mime)) => Response::builder()
             .status(StatusCode::OK)
             .header(CONTENT_TYPE, mime)
@@ -346,7 +377,7 @@ async fn serve_thumbnail_response(vault: &VaultManager, file_id: &str) -> VaultR
 }
 
 async fn serve_audio_cover_response(vault: &VaultManager, file_id: &str) -> VaultResult<Response> {
-    match vault.read_audio_cover_bytes(file_id).await? {
+    match authorized_media(vault, vault.read_audio_cover_bytes(file_id)).await? {
         Some((bytes, mime)) => Response::builder()
             .status(StatusCode::OK)
             .header(CONTENT_TYPE, mime)
@@ -467,37 +498,54 @@ fn extract_user_agent(headers: &HeaderMap) -> Option<&str> {
         .and_then(|v| v.to_str().ok())
 }
 
-/// Validates LAN credentials from cookies (preferred) or `Authorization: Bearer` fallback.
-/// Returns `Some((valid_session_token, authenticated_via_cookie))` when authenticated.
-fn authenticate_lan_headers(vault: &VaultManager, headers: &HeaderMap) -> Option<(String, bool)> {
-    if !vault.is_unlocked() {
-        return None;
-    }
+/// The router holds the desktop manager for setup. Protected handlers receive
+/// only a handle bound to the requesting session, including multipart workers.
+struct LanAuth {
+    client: Arc<VaultManager>,
+    token: String,
+    via_cookie: bool,
+}
+
+fn authenticate_lan_headers(
+    vault: &VaultManager,
+    headers: &HeaderMap,
+    activity: bool,
+) -> Option<LanAuth> {
     let ua = extract_user_agent(headers);
-    for tok in extract_cookies_all(headers, SESSION_COOKIE_NAME) {
-        if vault.validate_lan_session_with_meta(&tok, ua, true) {
-            return Some((tok, true));
+    for token in extract_cookies_all(headers, SESSION_COOKIE_NAME) {
+        if let Some(client) = vault.lan_client(&token, ua, true, activity) {
+            return Some(LanAuth {
+                client,
+                token,
+                via_cookie: true,
+            });
         }
     }
-    if let Some(tok) = extract_bearer_token(headers) {
-        if vault.validate_lan_session_with_meta(&tok, ua, false) {
-            return Some((tok, false));
-        }
-    }
-    None
+    let token = extract_bearer_token(headers)?;
+    let client = vault.lan_client(&token, ua, false, activity)?;
+    Some(LanAuth {
+        client,
+        token,
+        via_cookie: false,
+    })
 }
 
-fn require_lan_auth_token(vault: &VaultManager, headers: &HeaderMap) -> VaultResult<String> {
-    if !vault.is_unlocked() {
-        return Err(VaultError::Locked);
+fn auth_error(vault: &VaultManager) -> VaultError {
+    if vault.is_unlocked() || vault.active_lan_session_count() > 0 {
+        VaultError::Unauthorized
+    } else {
+        VaultError::Locked
     }
-    authenticate_lan_headers(vault, headers)
-        .map(|(tok, _)| tok)
-        .ok_or(VaultError::Unauthorized)
 }
 
-fn require_lan_auth(vault: &VaultManager, headers: &HeaderMap) -> VaultResult<()> {
-    require_lan_auth_token(vault, headers).map(|_| ())
+impl FromRequestParts<Arc<VaultManager>> for LanAuth {
+    type Rejection = VaultError;
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        vault: &Arc<VaultManager>,
+    ) -> Result<Self, Self::Rejection> {
+        authenticate_lan_headers(vault, &parts.headers, true).ok_or_else(|| auth_error(vault))
+    }
 }
 
 fn require_lan_media_auth(
@@ -505,19 +553,11 @@ fn require_lan_media_auth(
     headers: &HeaderMap,
     file_id: &str,
     ticket: Option<&str>,
-) -> VaultResult<()> {
-    if !vault.is_unlocked() {
-        return Err(VaultError::Locked);
-    }
-    if authenticate_lan_headers(vault, headers).is_some() {
-        return Ok(());
-    }
-    if let Some(t) = ticket {
-        if vault.validate_lan_stream_ticket(t, file_id) {
-            return Ok(());
-        }
-    }
-    Err(VaultError::Unauthorized)
+) -> VaultResult<Arc<VaultManager>> {
+    authenticate_lan_headers(vault, headers, true)
+        .map(|auth| auth.client)
+        .or_else(|| ticket.and_then(|t| vault.lan_ticket_client(t, file_id)))
+        .ok_or_else(|| auth_error(vault))
 }
 
 fn require_lan_writable(vault: &VaultManager) -> VaultResult<()> {
@@ -531,6 +571,7 @@ fn require_lan_writable(vault: &VaultManager) -> VaultResult<()> {
 
 #[derive(Serialize)]
 struct LanAuthStatus {
+    can_login: bool,
     unlocked: bool,
     authenticated: bool,
     cookie_authenticated: bool,
@@ -544,24 +585,27 @@ async fn api_auth_status(
     State(vault): State<Arc<VaultManager>>,
     headers: HeaderMap,
 ) -> Json<LanAuthStatus> {
-    let status = vault.status();
-    let unlocked = vault.is_unlocked();
-    let auth = authenticate_lan_headers(&vault, &headers);
+    // Idle polls never extend a session. The UI may report recent input or
+    // actual playback progress on this request, scoped to its own grant.
+    let cfg = vault.config();
+    let activity = headers
+        .get("x-rustvault-activity")
+        .is_some_and(|v| v == "1");
+    let auth = authenticate_lan_headers(&vault, &headers, activity);
     let authenticated = auth.is_some();
-    let cookie_authenticated = auth.map(|(_, via_cookie)| via_cookie).unwrap_or(false);
-
     Json(LanAuthStatus {
-        unlocked,
+        can_login: vault.is_unlocked() || cfg.allow_lan_unlock,
+        unlocked: authenticated,
         authenticated,
-        cookie_authenticated,
-        allow_lan_unlock: status.config.allow_lan_unlock,
-        read_only: status.config.lan_read_only,
-        idle_remaining_secs: if authenticated {
-            status.idle_remaining_secs
+        cookie_authenticated: auth.as_ref().is_some_and(|a| a.via_cookie),
+        allow_lan_unlock: cfg.allow_lan_unlock,
+        read_only: cfg.lan_read_only,
+        idle_remaining_secs: auth.and_then(|a| a.client.idle_remaining_secs()),
+        state: if authenticated {
+            crate::models::VaultLockState::Unlocked
         } else {
-            None
+            crate::models::VaultLockState::Locked
         },
-        state: status.state,
     })
 }
 
@@ -580,32 +624,15 @@ async fn api_auth_login(
     let user_agent = extract_user_agent(&headers).unwrap_or("").to_string();
     vault.check_login_throttle(&ip)?;
 
-    let cfg = vault.config();
-    if !vault.is_unlocked() {
-        if !cfg.allow_lan_unlock {
-            return Err(VaultError::Locked);
+    let session_token = match vault.login_lan(&req.password, ip.clone(), user_agent).await {
+        Ok(token) => token,
+        Err(VaultError::InvalidPassword) => {
+            vault.record_login_failure(&ip);
+            return Err(VaultError::InvalidPassword);
         }
-        match vault.unlock(&req.password).await {
-            Ok(_) => {}
-            Err(VaultError::InvalidPassword) => {
-                vault.record_login_failure(&ip);
-                return Err(VaultError::InvalidPassword);
-            }
-            Err(e) => return Err(e),
-        }
-    } else {
-        match vault.verify_password(&req.password).await {
-            Ok(true) => {}
-            Ok(false) => {
-                vault.record_login_failure(&ip);
-                return Err(VaultError::InvalidPassword);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-
+        Err(e) => return Err(e),
+    };
     vault.record_login_success(&ip);
-    let session_token = vault.create_lan_session_with_meta(ip, user_agent);
 
     let cookie =
         format!("{SESSION_COOKIE_NAME}={session_token}; HttpOnly; Secure; SameSite=Lax; Path=/");
@@ -640,11 +667,11 @@ async fn api_auth_logout(State(vault): State<Arc<VaultManager>>, headers: Header
 async fn api_lock_vault(
     State(vault): State<Arc<VaultManager>>,
     headers: HeaderMap,
-) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
-    require_lan_writable(&vault)?;
-    vault.lock();
-    Ok(Json(json!({ "ok": true })))
+) -> VaultResult<Response> {
+    // Older WebUIs call /api/lock. It now ends only this browser's access,
+    // which must work even for clients restricted to read-only file access.
+    authenticate_lan_headers(&vault, &headers, false).ok_or_else(|| auth_error(&vault))?;
+    Ok(api_auth_logout(State(vault), headers).await)
 }
 
 #[derive(Deserialize)]
@@ -655,11 +682,9 @@ struct ListQuery {
 }
 
 async fn api_list(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Query(q): Query<ListQuery>,
 ) -> VaultResult<Json<crate::models::ListingResponse>> {
-    require_lan_auth(&vault, &headers)?;
     let fid = q.folder_id.as_deref().filter(|s| !s.is_empty());
     let res = vault.list_contents(fid, q.kind, q.q.as_deref())?;
     Ok(Json(res))
@@ -683,11 +708,9 @@ struct PagedListHttpQuery {
 }
 
 async fn api_list_paged(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Query(q): Query<PagedListHttpQuery>,
 ) -> VaultResult<Json<crate::models::PagedListingResponse>> {
-    require_lan_auth(&vault, &headers)?;
     let query = crate::models::PagedListingQuery {
         page_start: q.page_start,
         locate_file_id: q.locate_file_id,
@@ -712,11 +735,9 @@ struct CreateFolderReq {
 }
 
 async fn api_create_folder(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<CreateFolderReq>,
 ) -> VaultResult<Json<crate::models::FolderEntry>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let entry = vault.create_folder(&req.name, req.parent_id).await?;
     Ok(Json(entry))
@@ -729,12 +750,10 @@ struct UpdateFolderReq {
 }
 
 async fn api_rename_folder(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UpdateFolderReq>,
 ) -> VaultResult<Json<crate::models::FolderEntry>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let mut updated: Option<crate::models::FolderEntry> = None;
     if let Some(name) = req.name {
@@ -749,11 +768,9 @@ async fn api_rename_folder(
 }
 
 async fn api_delete_folder(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let deleted_files = vault.delete_folder(&id).await?;
     Ok(Json(json!({ "ok": true, "deleted_files": deleted_files })))
@@ -767,11 +784,9 @@ struct CreateTextReq {
 }
 
 async fn api_create_text(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<CreateTextReq>,
 ) -> VaultResult<Json<crate::models::FileEntry>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let entry = vault
         .create_text_file(&req.name, req.folder_id, &req.content)
@@ -780,11 +795,9 @@ async fn api_create_text(
 }
 
 async fn api_read_text(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<crate::models::TextReadResponse>> {
-    require_lan_auth(&vault, &headers)?;
     let resp = vault.read_text_file_with_meta(&id).await?;
     Ok(Json(resp))
 }
@@ -797,12 +810,10 @@ struct UpdateTextReq {
 }
 
 async fn api_update_text(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UpdateTextReq>,
 ) -> VaultResult<Json<crate::models::FileEntry>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let entry = vault
         .update_text_file_checked(&id, &req.content, req.expected_blob_id.as_deref())
@@ -826,12 +837,10 @@ struct PatchFileReq {
 }
 
 async fn api_patch_file(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<PatchFileReq>,
 ) -> VaultResult<Json<crate::models::FileEntry>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let mut updated = vault.get_file_entry(&id)?;
     if let Some(name) = req.name {
@@ -850,11 +859,9 @@ struct DeleteFileQuery {
 
 async fn api_delete_file(
     Query(query): Query<DeleteFileQuery>,
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     vault.delete_file_if_current(&id, query.revision).await?;
     Ok(Json(json!({ "ok": true })))
@@ -898,12 +905,10 @@ impl Read for ChannelReader {
 
 /// Streaming multipart file upload: zero-temp-file direct encryption from network stream to `.vblob`.
 async fn api_upload_files(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Query(q): Query<UploadQuery>,
     mut multipart: Multipart,
 ) -> VaultResult<Json<Vec<crate::models::FileEntry>>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
 
     let base_folder_id = q.folder_id.filter(|s| !s.is_empty());
@@ -1033,11 +1038,13 @@ struct OptionalTicketQuery {
 }
 
 async fn api_issue_file_ticket(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth {
+        client: vault,
+        token: session_token,
+        ..
+    }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    let session_token = require_lan_auth_token(&vault, &headers)?;
     let ticket = vault.issue_lan_stream_ticket(&id, &session_token)?;
     Ok(Json(json!({ "ticket": ticket })))
 }
@@ -1049,16 +1056,14 @@ async fn api_stream_file(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<OptionalTicketQuery>,
 ) -> VaultResult<Response> {
-    require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
+    let vault = require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
     stream_decrypted_file(&vault, &id, &method, &headers).await
 }
 
 async fn api_video_qualities(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<crate::models::VideoQualitiesResponse>> {
-    require_lan_auth(&vault, &headers)?;
     let res = vault.get_video_qualities(&id).await?;
     Ok(Json(res))
 }
@@ -1069,10 +1074,12 @@ async fn api_hls_playlist(
     AxumPath((id, profile)): AxumPath<(String, String)>,
     Query(q): Query<OptionalTicketQuery>,
 ) -> VaultResult<Response> {
-    require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
-    let m3u8 = vault
-        .get_hls_playlist(&id, &profile, q.ticket.as_deref())
-        .await?;
+    let vault = require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
+    let m3u8 = authorized_media(
+        &vault,
+        vault.get_hls_playlist(&id, &profile, q.ticket.as_deref()),
+    )
+    .await?;
     hls_playlist_response(m3u8)
 }
 
@@ -1082,40 +1089,36 @@ async fn api_hls_segment(
     AxumPath((id, profile, seg_name)): AxumPath<(String, String, String)>,
     Query(q): Query<OptionalTicketQuery>,
 ) -> VaultResult<Response> {
-    require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
+    let vault = require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
     let seg_idx = parse_hls_segment_name(&seg_name)?;
-    let (bytes, cache_hit, encoder) = vault
-        .get_hls_segment_with_meta(&id, &profile, seg_idx)
-        .await?;
+    let (bytes, cache_hit, encoder) = authorized_media(
+        &vault,
+        vault.get_hls_segment_with_meta(&id, &profile, seg_idx),
+    )
+    .await?;
     hls_segment_response(bytes, cache_hit, encoder)
 }
 
 async fn api_hls_release(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     let freed_bytes = vault.release_video_transcode(&id).unwrap_or(0);
     Ok(Json(json!({ "ok": true, "freed_bytes": freed_bytes })))
 }
 
 async fn api_file_details(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<crate::models::FileDetailsResponse>> {
-    require_lan_auth(&vault, &headers)?;
     let details = vault.get_file_details(&id).await?;
     Ok(Json(details))
 }
 
 async fn api_audio_meta(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<crate::models::AudioPlaybackMeta>> {
-    require_lan_auth(&vault, &headers)?;
     let meta = vault.get_audio_playback_meta(&id).await?;
     Ok(Json(meta))
 }
@@ -1126,7 +1129,7 @@ async fn api_get_cover(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<OptionalTicketQuery>,
 ) -> VaultResult<Response> {
-    require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
+    let vault = require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
     serve_audio_cover_response(&vault, &id).await
 }
 
@@ -1136,17 +1139,15 @@ async fn api_get_thumb(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<OptionalTicketQuery>,
 ) -> VaultResult<Response> {
-    require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
+    let vault = require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
     serve_thumbnail_response(&vault, &id).await
 }
 
 async fn api_put_thumb(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
     body: bytes::Bytes,
 ) -> VaultResult<Json<crate::models::FileEntry>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let updated = vault.save_thumbnail(&id, body.to_vec()).await?;
     Ok(Json(updated))
@@ -1158,65 +1159,53 @@ struct TrashListQuery {
 }
 
 async fn api_list_trash(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Query(q): Query<TrashListQuery>,
 ) -> VaultResult<Json<crate::models::TrashListingResponse>> {
-    require_lan_auth(&vault, &headers)?;
     let fid = q.folder_id.as_deref().filter(|s| !s.is_empty());
     let res = vault.list_trash_in_folder(fid)?;
     Ok(Json(res))
 }
 
 async fn api_empty_trash(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let purged = vault.empty_trash().await?;
     Ok(Json(json!({ "ok": true, "purged_files": purged })))
 }
 
 async fn api_restore_file(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<crate::models::FileEntry>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let restored = vault.restore_file(&id).await?;
     Ok(Json(restored))
 }
 
 async fn api_purge_file(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     vault.purge_file(&id).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn api_restore_folder(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<crate::models::FolderEntry>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let restored = vault.restore_folder(&id).await?;
     Ok(Json(restored))
 }
 
 async fn api_purge_folder(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let purged = vault.purge_folder(&id).await?;
     Ok(Json(json!({ "ok": true, "purged_files": purged })))
@@ -1240,11 +1229,9 @@ struct BatchItemsReq {
 }
 
 async fn api_batch_move(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<BatchMoveReq>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let moved = vault
         .batch_move_items(&req.file_ids, &req.folder_ids, req.folder_id)
@@ -1260,103 +1247,79 @@ struct RenameRequest {
 }
 
 async fn api_rename_preview(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<RenameRequest>,
 ) -> VaultResult<Json<Vec<RenameIssue>>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     Ok(Json(vault.preview_rename(&req.changes)?))
 }
 
 async fn api_name_repairs(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
 ) -> VaultResult<Json<Vec<RenameChange>>> {
-    require_lan_auth(&vault, &headers)?;
     Ok(Json(vault.preview_name_repairs()?))
 }
 
 async fn api_batch_rename(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<RenameRequest>,
 ) -> VaultResult<Json<usize>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     Ok(Json(vault.batch_rename(&req.changes, req.repair).await?))
 }
 
-async fn api_space_usage(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
-) -> VaultResult<Json<SpaceUsage>> {
-    require_lan_auth(&vault, &headers)?;
+async fn api_space_usage(LanAuth { client: vault, .. }: LanAuth) -> VaultResult<Json<SpaceUsage>> {
     Ok(Json(vault.space_usage().await?))
 }
 
 async fn api_scan_similar(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<DuplicateReport>> {
-    require_lan_auth(&vault, &headers)?;
     Ok(Json(vault.scan_similar(id).await?))
 }
 
 async fn api_duplicate_review(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<DuplicateReviewRequest>,
 ) -> VaultResult<Json<DuplicateReview>> {
-    require_lan_auth(&vault, &headers)?;
     Ok(Json(vault.duplicate_review(req)?))
 }
 
 async fn api_scan_duplicates(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<DuplicateReport>> {
-    require_lan_auth(&vault, &headers)?;
     Ok(Json(vault.scan_duplicates(id).await?))
 }
 
 async fn api_duplicate_progress(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<Option<DuplicateProgress>>> {
-    require_lan_auth(&vault, &headers)?;
     Ok(Json(vault.duplicate_progress(&id)))
 }
 
 async fn api_cancel_duplicates(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
 ) -> VaultResult<Json<bool>> {
-    require_lan_auth(&vault, &headers)?;
     Ok(Json(vault.cancel_duplicate_job(&id)))
 }
 
 async fn api_trash_duplicates(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<DuplicateCleanup>,
 ) -> VaultResult<Json<usize>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     Ok(Json(vault.trash_duplicates(id, req).await?))
 }
 
 async fn api_batch_delete(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<BatchItemsReq>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let count = vault
         .batch_delete_items(&req.file_ids, &req.folder_ids)
@@ -1365,11 +1328,9 @@ async fn api_batch_delete(
 }
 
 async fn api_batch_restore(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<BatchItemsReq>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let count = vault
         .batch_restore_items(&req.file_ids, &req.folder_ids)
@@ -1378,11 +1339,9 @@ async fn api_batch_restore(
 }
 
 async fn api_batch_purge(
-    State(vault): State<Arc<VaultManager>>,
-    headers: HeaderMap,
+    LanAuth { client: vault, .. }: LanAuth,
     Json(req): Json<BatchItemsReq>,
 ) -> VaultResult<Json<serde_json::Value>> {
-    require_lan_auth(&vault, &headers)?;
     require_lan_writable(&vault)?;
     let count = vault
         .batch_purge_items(&req.file_ids, &req.folder_ids)

@@ -998,7 +998,7 @@ mod tests {
                 "seg_{seg_idx}.ts video PTS {vp:.3}s drifted from expected {expected_start:.1}s"
             );
             assert!(
-                ap >= 0.0 && ap < 30.0 && (ap - expected_start).abs() < 1.2,
+                (0.0..30.0).contains(&ap) && (ap - expected_start).abs() < 1.2,
                 "seg_{seg_idx}.ts audio PTS {ap:.3}s must be non-negative (no 26.5h wrap!) and near {expected_start:.1}s"
             );
         }
@@ -1124,7 +1124,20 @@ mod tests {
             assert!(!name.ends_with(".ts") && !name.ends_with(".mp4") && !name.ends_with(".m3u8"));
         }
 
-        // Locking vault immediately clears transcoder cache and returns 423 LOCKED
+        // Desktop-only lock revokes the loopback ticket without cutting off LAN HLS.
+        vault.lock_desktop();
+        assert!(!vault.validate_stream_ticket(&desktop_ticket, &vid_16s.id));
+        let web_playlist = Request::builder()
+            .uri(format!("/api/files/{}/hls/480p/index.m3u8", vid_16s.id))
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(web_playlist).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        // Global teardown clears the transcoder cache and returns 423 LOCKED.
         vault.lock();
         let mut locked_req = Request::builder()
             .method(Method::GET)

@@ -1,4 +1,24 @@
+import { useMemo } from "react";
+import { buildFolderMoveOptions } from "../../folderPaths";
+import { useI18n } from "../../i18n";
+import type { FolderEntry } from "../../types";
+
 export type LocateFile = (file: { id: string; folder_id: string | null }) => void;
+
+export function useFolderPath(allFolders: FolderEntry[]) {
+  const { t } = useI18n();
+  const missing = t("modal.moveMissingParent");
+  return useMemo(() => {
+    // Most visits only change preferences or find no matches.
+    let paths: Map<string, string> | undefined;
+    return (id: string | null) => {
+      if (id === null) return "/";
+      paths ??= new Map(buildFolderMoveOptions(allFolders, missing).map((o) =>
+        [o.folder.id, o.shortId ? `${o.fullPath} ${o.shortId}` : o.fullPath]));
+      return paths.get(id) ?? `/${missing}`;
+    };
+  }, [allFolders, missing]);
+}
 
 export interface PanelProps {
   readOnly: boolean;

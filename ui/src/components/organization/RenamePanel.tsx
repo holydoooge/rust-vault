@@ -109,6 +109,7 @@ export function RenamePanel({ entries, busy, setBusy, readOnly, folderPath, onCh
     setBusy(true);
     try {
       const count = await vaultApi.batchRename(plan, repair);
+      if (repair) setRepairs([]);
       onChanged(t(repair ? "repair.done" : "rename.done", { count }));
     } catch {
       setFailed("apply");

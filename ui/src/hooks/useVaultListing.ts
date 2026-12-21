@@ -62,6 +62,7 @@ export interface RefreshListingOptions {
 }
 
 export interface UseVaultListingParams {
+  workspaceVisible: boolean;
   continuous: boolean;
   pageSize: number;
   previewFile: FileEntry | null;
@@ -88,6 +89,7 @@ export interface UseVaultListingParams {
 }
 
 export function useVaultListing({
+  workspaceVisible,
   continuous,
   pageSize,
   previewFile,
@@ -146,7 +148,9 @@ export function useVaultListing({
     trash: boolean, trashId: string | null, sort: SortField) =>
     JSON.stringify([folder, kind, search, trash, trashId, sort, sortDir, continuous, pageSize, isAuthenticated]);
   const pageScope = scopeFor(currentFolderId, kindFilter, deferredSearch, trashMode, trashFolderId, effectiveSortField);
-  type Position = { scope: string; number: number; locate?: string; found?: boolean };
+  // Each Locate click is a fresh request, even when it targets the same file.
+  // Keep its identity stable when the resolved page number is applied.
+  type Position = { scope: string; number: number; locate?: { id: string }; found?: boolean };
   const [position, setPosition] = useState<Position>({ scope: pageScope, number: 1 });
   const currentPosition = useRef(position);
   currentPosition.current = position;
@@ -162,7 +166,7 @@ export function useVaultListing({
   const revealInFolder = (file: Pick<FileEntry, "id" | "folder_id">) => {
     setPosition({
       scope: scopeFor(file.folder_id, null, "", false, null, sortField === "deleted_at" ? "name" : sortField),
-      number: 1, locate: file.id,
+      number: 1, locate: { id: file.id },
     });
   };
   useEffect(() => {
@@ -301,7 +305,7 @@ export function useVaultListing({
               sort_dir: reqSortDir,
               limit: remoteLimit,
               ...(remoteStart != null && { page_start: (requestedPage - 1) * remoteLimit }),
-              ...(initialReveal && { locate_file_id: locate }),
+              ...(initialReveal && { locate_file_id: locate.id }),
               cursor: null,
               include_meta: true,
             });
@@ -408,7 +412,7 @@ export function useVaultListing({
         if (reqSeq !== listingReqSeqRef.current) return { ok: true };
         setListing(data);
         if (initialReveal) {
-          const rank = sortFiles(data.files, effectiveSortField, sortDir).findIndex((f) => f.id === locate);
+          const rank = sortFiles(data.files, effectiveSortField, sortDir).findIndex((f) => f.id === locate.id);
           const number = rank < 0 ? 1 : Math.floor((rank + data.folders.length) / pageSize) + 1;
           setPosition((prev) => prev.locate === locate ? { ...prev, number, found: rank >= 0 } : prev);
           if (continuous && rank >= PAGE_SIZE) setVisibleLimit(rank + 1);
@@ -724,7 +728,7 @@ export function useVaultListing({
   }, [hasMoreLocalFiles, hasMoreRemoteFiles, visibleLimit, totalDisplayedFiles, loadNextPage]);
 
   useEffect(() => {
-    if (!hasMoreFiles) return;
+    if (!workspaceVisible || !hasMoreFiles) return;
     const el = loadMoreRef.current;
     if (!el) return;
     const obs = new IntersectionObserver(
@@ -737,7 +741,7 @@ export function useVaultListing({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [hasMoreFiles, handleLoadMore, viewMode, trashMode]);
+  }, [workspaceVisible, hasMoreFiles, handleLoadMore, viewMode, trashMode]);
 
   const handleThumbnailPersisted = useCallback((updated: FileEntry) => {
     setListing((prev) =>
@@ -768,7 +772,7 @@ export function useVaultListing({
     setPage,
     pageScope,
     revealInFolder,
-    revealedFileId: locate && position.found !== undefined ? (position.found ? locate : null) : undefined,
+    revealedFileId: locate && position.found !== undefined ? (position.found ? locate.id : null) : undefined,
     totalItems,
     sortedFolders: visibleFolders,
     sortedFiles: visibleFiles,

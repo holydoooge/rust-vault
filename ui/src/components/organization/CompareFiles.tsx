@@ -153,7 +153,7 @@ export function CompareView({ pair, selection, folderPath, onLocate, onTrash, tr
       <button type="button" autoFocus className={secondaryClass} onClick={onBack}><ArrowLeft className="size-4" />{t("compare.back")}</button>
       <span className="text-zinc-300">{pair.score === undefined ? t("compare.different") : t("compare.score", { score: pair.score })}</span>
     </div>
-    <div className="rv-compare-grid grid grid-cols-1 sm:grid-cols-2 auto-rows-max gap-3 text-xs min-h-44 overflow-y-auto overscroll-contain"
+    <div className="rv-compare-grid grid grid-cols-1 @min-[640px]:grid-cols-2 auto-rows-max gap-3 text-xs min-h-44 overflow-y-auto overscroll-contain"
       onPlayCapture={e => {
         for (const player of e.currentTarget.querySelectorAll<HTMLMediaElement>("audio,video")) {
           if (player !== e.target && !player.paused) player.pause();

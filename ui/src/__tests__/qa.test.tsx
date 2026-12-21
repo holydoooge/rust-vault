@@ -28,6 +28,7 @@ const mockVaultApi = vi.hoisted(() => ({
     files: [], folders: [], trash_files: 0, trash_size: 0, trash_disk_size: 0, missing_blobs: 0,
   }),
   scanDuplicates: vi.fn(),
+  duplicateReview: vi.fn(),
   duplicateProgress: vi.fn(),
   cancelDuplicateJob: vi.fn(),
   trashDuplicates: vi.fn(),
@@ -4117,6 +4118,29 @@ describe("WebUI privacy-safe opaque hash routing, refresh restoration & mobile B
     ).toBe(false);
   });
 
+  it("puts File tools in browser history and replaces the active tool without leaking file identifiers", async () => {
+    const user = userEvent.setup();
+    setupWebUiMocks();
+    const route = { ...ROOT_WEB_ROUTE, tool: "duplicates" as const };
+    expect(serializeWebRouteHash({ ...route, previewFileId: "secret", folderId: "private" })).toBe("#/tools/duplicates");
+    expect(parseWebRouteHash("#/tools/duplicates?p=secret")).toEqual(route);
+    expect(parseWebRouteHash("#/tools/not-valid")).toEqual(ROOT_WEB_ROUTE);
+    expect(buildSeedHistoryChain(route)).toEqual([ROOT_WEB_ROUTE, route]);
+    renderWithDialog(<App />);
+    await user.click(await screen.findByText("极密家庭录像库"));
+    await screen.findByTitle("私密旅行视频01.mp4");
+    await user.click(screen.getByRole("button", { name: "文件工具" }));
+    const tools = within(await screen.findByRole("main", { name: "文件工具" }));
+    await user.click(await tools.findByRole("tab", { name: "重复文件" }));
+    await waitFor(() => expect(location.hash).toBe("#/tools/duplicates"));
+    await act(async () => window.history.back());
+    await screen.findByTitle("私密旅行视频01.mp4");
+    expect(location.hash).toBe("#/f/fld_opaque_99");
+    await act(async () => window.history.forward());
+    await screen.findByRole("tab", { name: "重复文件", selected: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("syncs opaque hash on navigation and unwinds Details -> Preview -> Folder -> Root via browser Back", async () => {
     const user = userEvent.setup();
     setupWebUiMocks();
@@ -5994,6 +6018,120 @@ describe("Library controls and organization tools", () => {
     delete (mockVaultApi as Record<string, unknown>).listPaged;
   });
 
+  it("switches the main workspace to File tools and leaves only the current sidebar item selected", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await enterSelection(user);
+    const tools = screen.getByRole("button", { name: "文件工具" });
+    await user.click(tools);
+    const page = await screen.findByRole("main", { name: "文件工具" });
+    await within(page).findByRole("tab", { name: "空间分析", selected: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelectorAll('aside [aria-current="page"]')).toHaveLength(1);
+    expect(tools).toHaveAttribute("aria-current", "page");
+    expect(page.querySelector("[data-file-id], [data-header-toolbar-row], [role=toolbar]")).toBeNull();
+    await user.keyboard("{Control>}a{/Control}{Escape}");
+    expect(within(page).getByRole("tablist")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^回收站/ }));
+    await screen.findByText("secret_diary.md");
+    expect(tools).not.toHaveAttribute("aria-current");
+    await user.click(tools);
+    expect(document.querySelectorAll('aside [aria-current="page"]')).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: /^全部文件/ }));
+    await screen.findByTitle("notes.md");
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("returns from the tools page to the same folder, list and scroll position", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.list.mockImplementation(async id => id === sampleFolder.id ? {
+      ...makeListing(), folders: [], files: [{ ...sampleActiveFile, name: "inside.md", folder_id: id }],
+    } : makeListing());
+    renderWithDialog(<App />);
+    await user.click(await screen.findByTitle("WorkDocs"));
+    await screen.findByTitle("inside.md");
+    await user.click(screen.getByRole("button", { name: "列表视图" }));
+    const scroll = () => document.querySelector<HTMLElement>("[data-list-scroller]")!;
+    scroll().scrollTop = 325;
+    await user.click(screen.getByRole("button", { name: "文件工具" }));
+    await screen.findByRole("tab", { name: "空间分析" });
+    expect(scroll()).toBeNull();
+    await user.click(screen.getByRole("button", { name: "返回之前的文件列表" }));
+    expect(scroll().scrollTop).toBe(325);
+    expect(within(scroll()).getByText("inside.md")).toBeInTheDocument();
+  });
+
+  it("keeps a running scan across sidebar navigation and restores the reviewed results without rescanning", async () => {
+    const user = userEvent.setup();
+    let complete!: () => void;
+    const report = {
+      revision: 19, total_files: 2, checked_files: 2, unreadable_files: 0,
+      groups: [{ size: sampleActiveFile.size, files: [
+        sampleActiveFile, { ...sampleActiveFile, id: "copy", name: "Notes copy.md" },
+      ] }],
+    };
+    mockVaultApi.scanDuplicates.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve(report); }));
+    mockVaultApi.duplicateReview.mockResolvedValue({ revision: 19, files: null });
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    const menu = screen.getByRole("button", { name: "文件工具" });
+    await user.click(menu);
+    await user.click(await screen.findByRole("tab", { name: "重复文件" }));
+    await user.click(screen.getByRole("button", { name: "开始扫描" }));
+    await user.click(screen.getByRole("button", { name: /^全部文件/ }));
+    await screen.findByTitle("notes.md");
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(mockVaultApi.cancelDuplicateJob).not.toHaveBeenCalled();
+    await user.click(menu);
+    expect(await screen.findByRole("tab", { name: "重复文件", selected: true })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /^全部文件/ }));
+    await act(async () => complete());
+    expect(mockVaultApi.cancelDuplicateJob).not.toHaveBeenCalled();
+    await user.click(menu);
+    await screen.findByText(/已保留上次扫描结果/);
+    await user.click(await screen.findByRole("button", { name: "定位文件 notes.md" }));
+    await waitFor(() => expect(document.querySelector("[data-located]")).toHaveFocus());
+    await user.click(menu);
+    await screen.findByText(/已保留上次扫描结果/);
+    expect(screen.getByLabelText("/Notes copy.md")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "定位文件 notes.md" }));
+    await waitFor(() => expect(document.querySelector("[data-located]")).toHaveFocus());
+    expect(mockVaultApi.scanDuplicates).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a background tool job and discards its results when locked", async () => {
+    const user = userEvent.setup();
+    let unlocked = true;
+    mockVaultApi.getDesktopStatus.mockImplementation(async () => unlocked
+      ? makeUnlockedStatus() : makeUnlockedStatus({ state: "locked", stats: null, idle_remaining_secs: null }));
+    mockVaultApi.lockVault.mockImplementationOnce(async () => { unlocked = false; });
+    mockVaultApi.unlockDesktop.mockImplementationOnce(async () => { unlocked = true; return makeUnlockedStatus(); });
+    const report = { revision: 10, total_files: 1, checked_files: 1, groups: [] };
+    let finish!: () => void;
+    mockVaultApi.scanDuplicates.mockResolvedValueOnce(report)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(report); }));
+    renderWithDialog(<App />);
+    const tools = () => screen.findByRole("button", { name: "文件工具" });
+    await user.click(await tools());
+    await user.click(await screen.findByRole("tab", { name: "重复文件" }));
+    await user.click(screen.getByRole("button", { name: "开始扫描" }));
+    await user.click(await screen.findByRole("button", { name: "重新扫描" }));
+    await user.click(screen.getByRole("button", { name: /^全部文件/ }));
+    await user.click(screen.getByRole("button", { name: /立即锁定/ }));
+    const password = await screen.findByPlaceholderText("输入保险箱主密码...");
+    expect(mockVaultApi.cancelDuplicateJob).toHaveBeenCalledExactlyOnceWith(mockVaultApi.scanDuplicates.mock.calls[1][0]);
+    await act(async () => finish());
+    await user.type(password, "temporary-session");
+    await user.click(screen.getByRole("button", { name: /解锁保险箱/ }));
+    await user.click(await tools());
+    await screen.findByRole("tab", { name: "空间分析", selected: true });
+    await user.click(screen.getByRole("tab", { name: "重复文件" }));
+    expect(screen.getByRole("button", { name: "开始扫描" })).toBeEnabled();
+    expect(mockVaultApi.duplicateReview).not.toHaveBeenCalled();
+  });
+
   it("moves a single folder from its menu and excludes it and all descendants, even during search", async () => {
     const user = userEvent.setup();
     const sub = { ...sampleFolder, id: "sub", name: "Nested", parent_id: sampleFolder.id };
@@ -6058,8 +6196,8 @@ describe("Library controls and organization tools", () => {
     expect(screen.queryByText(/无痕窗口/)).not.toBeInTheDocument();
     expect(document.querySelector("[data-blur-thumbnails]")).toBeNull();
     await user.click(screen.getByRole("button", { name: "文件工具" }));
-    const tools = within(await screen.findByRole("dialog", { name: "文件工具" }));
-    await user.click(tools.getByRole("tab", { name: "浏览设置" }));
+    const tools = within(await screen.findByRole("main", { name: "文件工具" }));
+    await user.click(await tools.findByRole("tab", { name: "浏览设置" }));
     const blur = tools.getByRole("checkbox", { name: "模糊缩略图" });
     expect(blur).not.toBeChecked();
     expect(tools.queryByRole("slider")).toBeNull();
@@ -6067,7 +6205,7 @@ describe("Library controls and organization tools", () => {
     await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenLastCalledWith({
       ...standardPrefs, blurThumbnails: true,
     }));
-    const root = screen.getByTitle("notes.md").closest<HTMLElement>("[data-blur-thumbnails]")!;
+    const root = document.querySelector<HTMLElement>("[data-blur-thumbnails]")!;
     const strength = tools.getByRole("slider", { name: "模糊度" });
     const transparency = tools.getByRole("slider", { name: "透明度" });
     expect(strength).toHaveValue("50");
@@ -6096,7 +6234,6 @@ describe("Library controls and organization tools", () => {
     expect(blur).toBeDisabled();
     expect(blur).toBeChecked();
     expect(tools.queryByRole("slider")).toBeNull();
-    await user.click(tools.getByRole("button", { name: "关闭" }));
     await user.click(screen.getByRole("button", { name: "设置" }));
     const settings = within(await screen.findByRole("dialog", { name: "设置" }));
     await user.click(settings.getByLabelText("显示文件缩略图"));
@@ -6144,20 +6281,20 @@ describe("Library controls and organization tools", () => {
     renderWithDialog(<App />);
     await screen.findByTitle("notes.md");
     await user.click(screen.getByRole("button", { name: "文件工具" }));
-    const tools = within(await screen.findByRole("dialog", { name: "文件工具" }));
+    const tools = within(await screen.findByRole("main", { name: "文件工具" }));
     expect(mockVaultApi.scanDuplicates).not.toHaveBeenCalled();
-    await user.click(tools.getByRole("tab", { name: "浏览设置" }));
+    await user.click(await tools.findByRole("tab", { name: "浏览设置" }));
     await user.click(tools.getByLabelText("显示文件缩略图"));
     await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenCalledWith({
       ...standardPrefs, fileThumbnails: false,
     }));
     expect(tools.getByLabelText("显示文件夹缩略图")).toBeChecked();
     await user.click(tools.getByLabelText("显示文件夹缩略图"));
-    await user.click(tools.getByRole("button", { name: "关闭" }));
+    await user.click(screen.getByRole("button", { name: /^全部文件/ }));
     await waitFor(() => expect(mockVaultApi.setLibraryPreferences).toHaveBeenLastCalledWith({
       ...standardPrefs, fileThumbnails: false, folderThumbnails: false,
     }));
-    expect(screen.getByTitle("notes.md")).toBeInTheDocument();
+    expect(await screen.findByTitle("notes.md")).toBeInTheDocument();
   });
 
   it("hides cached thumbnails and stops new thumbnail requests independently for folders and files", async () => {
@@ -6190,19 +6327,24 @@ describe("Library controls and organization tools", () => {
     expect(getFile()).toBeNull();
     expect(getFolder()).toHaveLength(0);
     expect(mockVaultApi.getThumbUrl).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "文件工具" }));
-    const tools = within(await screen.findByRole("dialog", { name: "文件工具" }));
-    await user.click(tools.getByRole("tab", { name: "浏览设置" }));
-    await user.click(tools.getByLabelText("显示文件缩略图"));
+    const togglePreference = async (label: string) => {
+      await user.click(screen.getByRole("button", { name: "文件工具" }));
+      await user.click(await screen.findByRole("tab", { name: "浏览设置" }));
+      await user.click(screen.getByLabelText(label));
+      await user.click(screen.getByRole("button", { name: /^全部文件/ }));
+      await screen.findByTitle("test.jpg");
+    };
+    await togglePreference("显示文件缩略图");
     showCovers();
     await waitFor(() => expect(getFile()).toBeTruthy());
     expect(getFolder()).toHaveLength(0);
     expect(mockVaultApi.getThumbUrl).toHaveBeenCalledTimes(1);
-    await user.click(tools.getByLabelText("显示文件夹缩略图"));
+    await togglePreference("显示文件夹缩略图");
     showCovers();
     await waitFor(() => expect(getFolder()).toHaveLength(2));
     expect(mockVaultApi.getThumbUrl).toHaveBeenCalledTimes(2);
-    await user.click(tools.getByLabelText("显示文件缩略图"));
+    await togglePreference("显示文件缩略图");
+    showCovers();
     expect(getFile()).toBeNull();
     expect(getFolder()).toHaveLength(2);
     clearSessionCoverCache();

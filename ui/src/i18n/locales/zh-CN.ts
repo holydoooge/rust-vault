@@ -1070,6 +1070,7 @@ export const zhCN = {
   "pages.column": "切换此列的显示和排序字段",
   "pages.mode": "浏览方式",
   "tools.title": "文件工具",
+  "tools.back": "返回之前的文件列表",
   "tools.more": "显示更多（剩余 {count}）",
   "tools.readOnly": "只读模式下仅可预览。",
   "rename.batch": "批量重命名",

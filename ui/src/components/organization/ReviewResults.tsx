@@ -130,7 +130,7 @@ function SimilarPair({ pair, ...props }: ResultsProps & { pair: SimilarReport["p
           <ArrowLeftRight className="size-3.5" />{t("compare.open")}
         </button>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-1">
+      <div className="grid grid-cols-1 @min-[768px]:grid-cols-2 gap-1">
         <Member file={pair.left} {...props} />
         <Member file={pair.right} {...props} />
       </div>

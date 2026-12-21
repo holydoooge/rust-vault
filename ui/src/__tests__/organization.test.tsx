@@ -1,9 +1,12 @@
+import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearSessionCoverCache } from "../components/MediaCover";
 import { DialogProvider } from "../components/AppDialog";
-import { FileToolsModal, type FileToolsRequest } from "../components/organization/FileToolsModal";
+import { FileToolsPage } from "../components/organization/FileToolsPage";
+import { BatchRenameDialog } from "../components/organization/BatchRenameDialog";
+import type { FileToolTab } from "../webRoute";
 import { DEFAULT_LIBRARY } from "../hooks/useLibraryPreferences";
 import { setGlobalLanguage } from "../i18n";
 import { reconcileReport, reviewedFileIds, type DuplicateSession } from "../components/organization/duplicateReview";
@@ -49,19 +52,28 @@ const report: DuplicateReport = {
   ] }],
 };
 
-function setup(request: FileToolsRequest = { type: "tools" }, readOnly = false, fileThumbnails = true, duplicateSession?: DuplicateSession) {
+function setup(entries?: RenameChange[], readOnly = false, fileThumbnails = true, duplicateSession?: DuplicateSession) {
   const user = userEvent.setup();
   const onChanged = vi.fn();
-  const onClose = vi.fn();
   const onLocate = vi.fn();
+  function Page() {
+    const [tab, setTab] = useState<FileToolTab>("space");
+    const [busy, setBusy] = useState(false);
+    return (
+      <main>
+        <FileToolsPage tab={tab} onSelect={setTab} busy={busy} setBusy={setBusy} duplicateSession={duplicateSession}
+          library={{ ...DEFAULT_LIBRARY, fileThumbnails }} updateLibrary={vi.fn()}
+          readOnly={readOnly} allFolders={[folder]} onChanged={onChanged} onLocate={onLocate} />
+      </main>
+    );
+  }
   const { unmount } = render(
     <DialogProvider>
-      <FileToolsModal request={request} duplicateSession={duplicateSession} library={{ ...DEFAULT_LIBRARY, fileThumbnails }} updateLibrary={vi.fn()}
-        readOnly={readOnly} allFolders={[folder]} onClose={onClose} onChanged={onChanged} onLocate={onLocate} />
+      {entries ? <BatchRenameDialog entries={entries} allFolders={[folder]} onClose={vi.fn()} onChanged={onChanged} /> : <Page />}
     </DialogProvider>
   );
-  const tools = within(screen.getByRole("dialog"));
-  return { tools, user, onChanged, onClose, onLocate, unmount };
+  const tools = within(screen.getByRole(entries ? "dialog" : "main"));
+  return { tools, user, onChanged, onLocate, unmount };
 }
 
 beforeEach(() => {
@@ -110,7 +122,7 @@ describe("Filename rules", () => {
     let resolve!: (issues: RenameIssue[]) => void;
     api.previewRename.mockImplementationOnce(() => new Promise<RenameIssue[]>(done => { resolve = done; }));
     api.previewRename.mockResolvedValueOnce([{ row: 0, problem: "conflict" }]);
-    const { tools, user } = setup({ type: "rename", entries: [file, dir] });
+    const { tools, user } = setup([file, dir]);
     const apply = tools.getByRole("button", { name: "应用改名" });
     expect(apply).toBeDisabled();
     fireEvent.change(tools.getByLabelText("后缀"), { target: { value: "X" } });
@@ -129,19 +141,21 @@ describe("Filename rules", () => {
   it("repairs only the displayed plan and requires an explicit confirmation, including after cancellation", async () => {
     const plan = [{ ...file, new_name: "Pic.1 (2).png" }];
     api.previewNameRepairs.mockResolvedValue(plan);
-    const { tools, user, onChanged, onClose } = setup();
+    const { tools, user, onChanged } = setup();
     await user.click(tools.getByRole("tab", { name: "重名修复" }));
     expect(await tools.findByText("Pic.1 (2).png")).toBeInTheDocument();
     expect(tools.getByText("/Photos")).toBeInTheDocument();
     expect(api.batchRename).not.toHaveBeenCalled();
     await user.click(tools.getByRole("button", { name: "一键修复" }));
     await user.keyboard("{Escape}");
-    expect(onClose).not.toHaveBeenCalled();
+    expect(tools.getByRole("tabpanel")).toBeInTheDocument();
     expect(api.batchRename).not.toHaveBeenCalled();
     await user.click(tools.getByRole("button", { name: "一键修复" }));
     await user.click(screen.getByRole("button", { name: "确认修复" }));
     await waitFor(() => expect(api.batchRename).toHaveBeenCalledWith(plan, true));
     expect(onChanged).toHaveBeenCalledWith("已修复 1 个重名项");
+    expect(await tools.findByText("未发现同目录下的重名项")).toBeInTheDocument();
+    expect(tools.queryByText("Pic.1 (2).png")).toBeNull();
   });
 
   it("requires a new preview after the repair plan becomes stale", async () => {
@@ -160,7 +174,7 @@ describe("Filename rules", () => {
 });
 
 function openDuplicates(readOnly = false, fileThumbnails = true, session?: DuplicateSession) {
-  const view = setup({ type: "tools" }, readOnly, fileThumbnails, session);
+  const view = setup(undefined, readOnly, fileThumbnails, session);
   fireEvent.click(view.tools.getByRole("tab", { name: "重复文件" }));
   return view;
 }
@@ -182,7 +196,7 @@ describe("Duplicate cleanup", () => {
   });
 
   it("keeps the same panel and keyboard navigation across file tools, resetting only the scroll area", async () => {
-    const { user, tools, onClose } = setup();
+    const { user, tools } = setup();
     const panel = tools.getByRole("tabpanel");
     const tab = tools.getByRole("tab", { name: "空间分析", selected: true });
     tab.focus();
@@ -196,7 +210,8 @@ describe("Duplicate cleanup", () => {
     await user.keyboard("{ArrowRight}");
     expect(tab).toHaveFocus();
     await user.keyboard("{Escape}");
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(tab).toHaveFocus();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("filters exact groups by each represented type, keeps mixed copies together and clears hidden checks", async () => {
@@ -254,7 +269,7 @@ describe("Duplicate cleanup", () => {
   });
 
   it("verifies just the clicked exact file, clears other selections and keeps the results open", async () => {
-    const { user, tools, onChanged, onClose } = openDuplicates();
+    const { user, tools, onChanged } = openDuplicates();
     api.trashDuplicates.mockResolvedValueOnce(1);
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await user.click(await tools.findByLabelText("/Other.jpeg"));
@@ -270,7 +285,7 @@ describe("Duplicate cleanup", () => {
     expect(tools.queryByLabelText("/Photos/New.png")).toBeNull();
     expect(api.deleteFile).not.toHaveBeenCalled();
     expect(onChanged).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled();
+    expect(tools.getByRole("tabpanel")).toBeInTheDocument();
   });
 
   it("stops a running scan on cancellation and on session teardown", async () => {
@@ -325,7 +340,7 @@ describe("File comparison", () => {
 
   it("lists all eight equal-size files, compares selected versions on demand and returns focus", async () => {
     api.scanDuplicates.mockResolvedValueOnce(equal);
-    const { tools, user, onClose, onLocate } = openDuplicates();
+    const { tools, user, onLocate } = openDuplicates();
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await tools.findByText("8 个文件 · 8 个内容版本");
     const options = tools.getAllByRole("button", { name: /选择对比文件/ });
@@ -345,7 +360,7 @@ describe("File comparison", () => {
     expect(tools.queryByRole("button", { name: "移入回收站" })).toBeNull();
     expect(tools.getByRole("button", { name: "返回结果" })).toHaveFocus();
     await user.keyboard("{Escape}");
-    expect(onClose).not.toHaveBeenCalled();
+    expect(tools.getByRole("tabpanel")).toBeInTheDocument();
     expect(open).toHaveFocus();
     expect(options[7]).toHaveAttribute("aria-pressed", "true");
     await user.click(tools.getByRole("button", { name: "定位文件 note-7.txt" }));
@@ -504,7 +519,7 @@ describe("File comparison", () => {
   });
 
   it("requires confirmation on either side, keeps Escape local and removes only one file from same-size results", async () => {
-    const { user, tools, onClose } = openDuplicates();
+    const { user, tools } = openDuplicates();
     api.scanDuplicates.mockResolvedValueOnce(equal);
     await user.click(tools.getByRole("button", { name: "开始扫描" }));
     await user.click(await tools.findByRole("button", { name: "并排对比" }));
@@ -522,7 +537,7 @@ describe("File comparison", () => {
     expect(tools.queryByText("/Photos/note-1.txt")).toBeNull();
     await user.click(tools.getByRole("button", { name: "并排对比" }));
     expect(tools.getAllByRole("article").map(el => el.querySelector("bdi")?.textContent)).toEqual(["note-0.txt", "note-2.txt"]);
-    expect(onClose).not.toHaveBeenCalled();
+    expect(tools.getByRole("tabpanel")).toBeInTheDocument();
   });
 
   it("restores deep matches, filters and position after locating, without rescanning or keeping stale files", async () => {
@@ -645,7 +660,7 @@ describe("File comparison", () => {
 
 describe("Storage inspector", () => {
   it("drills down and changes size metric and grouping on one snapshot, even in read-only mode", async () => {
-    const { user, tools, onLocate } = setup({ type: "tools" }, true);
+    const { user, tools, onLocate } = setup(undefined, true);
     expect(tools.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["空间分析", "重复文件", "重名修复", "浏览设置"]);
     await tools.findByText("3.0 KB");
     expect(tools.getByText("9.0 KB")).toBeInTheDocument();

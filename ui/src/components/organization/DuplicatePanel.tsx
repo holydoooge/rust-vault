@@ -335,7 +335,7 @@ export function DuplicatePanel({ busy, setBusy, readOnly, folderPath, onChanged,
       <ReviewResults key={`${tab}-${report.revision}`} report={report} tab={tab} {...common} onCompare={compare} />
     </div>
     {!readOnly && (selected.size > 0 || (!pair && hasRows)) && (
-      <div className={`${footerClass} rv-review-actions bg-zinc-900`}>
+      <div className={`${footerClass} rv-review-actions bg-zinc-950`}>
         <span aria-live="polite" className="tabular-nums">
           {t("duplicates.picked", { count: selected.size, size: formatBytes(plan?.bytes ?? 0) })}
         </span>

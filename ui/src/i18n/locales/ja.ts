@@ -1072,6 +1072,7 @@ export const ja: Record<TranslationKey, string> = {
   "pages.column": "表示列と並べ替え項目を選択",
   "pages.mode": "表示方法",
   "tools.title": "ファイルツール",
+  "tools.back": "前のファイル一覧に戻る",
   "tools.more": "さらに表示（残り {count} 件）",
   "tools.readOnly": "読み取り専用のため、プレビューのみです。",
   "rename.batch": "一括名前変更",

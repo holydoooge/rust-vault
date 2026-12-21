@@ -1,8 +1,11 @@
 import type { FileKind } from "./types";
 
 export type WebOverlayKind = "drawer" | "create" | "webfs" | "preview-info";
+const fileTools = ["space", "duplicates", "repair", "display"] as const;
+export type FileToolTab = typeof fileTools[number];
 
 export interface WebRouteState {
+  tool: FileToolTab | null;
   folderId: string | null;
   kind: FileKind | null;
   trashMode: boolean;
@@ -13,6 +16,7 @@ export interface WebRouteState {
 }
 
 export const ROOT_WEB_ROUTE: WebRouteState = {
+  tool: null,
   folderId: null,
   kind: null,
   trashMode: false,
@@ -36,6 +40,7 @@ function sanitizeOpaqueId(raw: string | null | undefined): string | null {
  * Plaintext filenames, folder names, search queries, and credentials are NEVER placed in the URL.
  */
 export function serializeWebRouteHash(route: WebRouteState): string {
+  if (route.tool && fileTools.includes(route.tool)) return `#/tools/${route.tool}`;
   let pathPart = "";
   if (route.trashMode) {
     const tf = sanitizeOpaqueId(route.trashFolderId);
@@ -68,6 +73,11 @@ export function parseWebRouteHash(rawHash: string): WebRouteState {
   const queryStr = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "";
 
   const segments = pathStr.split("/").filter(Boolean);
+  if (segments[0] === "tools") {
+    // Tools are a top-level destination. No file or modal data belongs here.
+    base.tool = fileTools.find(tab => tab === (segments[1] ?? "space")) ?? null;
+    return base;
+  }
   if (segments[0] === "trash") {
     base.trashMode = true;
     base.trashFolderId = sanitizeOpaqueId(segments[1]);
@@ -105,6 +115,10 @@ export function buildSeedHistoryChain(target: WebRouteState): WebRouteState[] {
     }
   };
 
+  if (target.tool) {
+    pushUnique({ ...ROOT_WEB_ROUTE, tool: target.tool });
+    return chain;
+  }
   if (target.trashMode) {
     pushUnique({ ...ROOT_WEB_ROUTE, trashMode: true });
     if (target.trashFolderId) {

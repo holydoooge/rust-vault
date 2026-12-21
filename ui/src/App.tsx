@@ -59,6 +59,7 @@ import type {
   ImportProgress,
   LanAuthStatus,
   LanServerStatus,
+  RenameChange,
   ShredReport,
   TrashedFolderInfo,
   VaultStatus,
@@ -104,6 +105,7 @@ import {
   parseWebRouteHash,
   serializeWebRouteHash,
   webRouteKey,
+  type FileToolTab,
   type WebOverlayKind,
   type WebRouteState,
 } from "./webRoute";
@@ -113,7 +115,6 @@ import { MoveFilesModal } from "./components/MoveFilesModal";
 import { dedupeFilesById } from "./folderPaths";
 import { renameSelection, splitFilename } from "./rename";
 import type { DuplicateSession } from "./components/organization/duplicateReview";
-import type { FileToolsRequest } from "./components/organization/FileToolsModal";
 import type { SortDirection, SortField } from "./sorting";
 import { ListingDetails, ListingHeaders, SortSelector } from "./components/ListingColumns";
 import { PageBar, thumbnailStyle } from "./components/BrowsingPreferences";
@@ -125,8 +126,11 @@ const loadPreviewModal = () =>
   import("./components/PreviewModal").then((m) => ({ default: m.PreviewModal }));
 const LazyPreviewModal = React.lazy(loadPreviewModal);
 const loadFileTools = () =>
-  import("./components/organization/FileToolsModal").then((m) => ({ default: m.FileToolsModal }));
+  import("./components/organization/FileToolsPage").then((m) => ({ default: m.FileToolsPage }));
 const LazyFileTools = React.lazy(loadFileTools);
+const loadBatchRename = () =>
+  import("./components/organization/BatchRenameDialog").then((m) => ({ default: m.BatchRenameDialog }));
+const LazyBatchRename = React.lazy(loadBatchRename);
 
 function formatShredOutcome(shred?: ShredReport | null): { suffix: string; hasIssue: boolean } {
   if (!shred || !shred.requested) {
@@ -166,6 +170,10 @@ function nameError(err: unknown) {
   return text.includes("此目录中已存在同名") ? tGlobal("toast.nameConflict") : text;
 }
 
+function libraryScroller(workspace: HTMLDivElement | null) {
+  return workspace?.querySelector<HTMLElement>("[data-list-scroller]") ?? workspace;
+}
+
 export default function App() {
   const { t } = useI18n();
   const isDesktop = vaultApi.isDesktop();
@@ -180,6 +188,9 @@ export default function App() {
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<FileKind | null>(null);
   const [trashMode, setTrashMode] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolTab, setToolTab] = useState<FileToolTab>("space");
+  const [toolsBusy, setToolsBusy] = useState(false);
   const [trashFolderId, setTrashFolderId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [searchExpanded, setSearchExpanded] = useState(false);
@@ -236,7 +247,7 @@ export default function App() {
   const healthCheckEpochRef = useRef(0);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [duplicateSession, setDuplicateSession] = useState<DuplicateSession>({});
-  const [fileTools, setFileTools] = useState<FileToolsRequest | null>(null);
+  const [batchRename, setBatchRename] = useState<RenameChange[] | null>(null);
   const [destination, setDestination] = useState<DestinationRequest | null>(null);
   const dropEpoch = useRef(0);
   const moveFile = (file: FileEntry) => setDestination({ type: "move", files: [file], folders: [] });
@@ -309,6 +320,7 @@ export default function App() {
 
   const { library, updateLibrary, libraryReady } = useLibraryPreferences(isDesktop, showToast);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const toolsOrigin = useRef<{ scope: string; page: number; top: number } | null>(null);
   const isAuthenticated = isDesktop
     ? desktopStatus?.state === "unlocked"
     : Boolean(lanAuth?.unlocked && lanAuth?.authenticated);
@@ -357,6 +369,7 @@ export default function App() {
     markPendingTrashMetaRefresh,
     handleThumbnailPersisted,
   } = useVaultListing({
+    workspaceVisible: !toolsOpen,
     continuous: library.continuous,
     pageSize: library.pageSize,
     previewFile,
@@ -390,7 +403,8 @@ export default function App() {
       showNewText ||
       showImportOptions ||
       destination ||
-      fileTools ||
+      batchRename ||
+      toolsOpen ||
       isDialogOpen ||
       contextMenu
   );
@@ -427,12 +441,19 @@ export default function App() {
   });
 
   useEffect(() => {
-    const workspace = workspaceRef.current;
-    if (workspace) workspace.scrollTop = 0;
-    const table = workspace?.querySelector("table")?.parentElement;
-    if (table) table.scrollTop = 0;
+    const scroll = libraryScroller(workspaceRef.current);
+    if (scroll) scroll.scrollTop = 0;
     clearSelection();
   }, [page, pageScope, clearSelection]);
+
+  React.useLayoutEffect(() => {
+    if (toolsOpen || !toolsOrigin.current) return;
+    const origin = toolsOrigin.current;
+    toolsOrigin.current = null;
+    if (origin.scope !== pageScope || origin.page !== page) return;
+    const scroll = libraryScroller(workspaceRef.current);
+    if (scroll) scroll.scrollTop = origin.top;
+  }, [toolsOpen, page, pageScope]);
 
   useEffect(() => {
     if (revealedFileId === undefined) return;
@@ -480,7 +501,11 @@ export default function App() {
     setShowImportOptions(false);
     dropEpoch.current++;
     setDestination(null);
-    setFileTools(null);
+    toolsOrigin.current = null;
+    setToolsOpen(false);
+    setToolTab("space");
+    setToolsBusy(false);
+    setBatchRename(null);
     clearSelection();
     setContextMenu(null);
     setMobileNavOpen(false);
@@ -608,7 +633,10 @@ export default function App() {
     navStackRef.current = [...chain];
     lastSyncedRouteRef.current = finalRoute;
 
-    if (finalRoute.trashMode) {
+    if (finalRoute.tool) {
+      setToolsOpen(true);
+      setToolTab(finalRoute.tool);
+    } else if (finalRoute.trashMode) {
       setTrashMode(true);
       setTrashFolderId(finalRoute.trashFolderId);
       setKindFilter(null);
@@ -649,6 +677,9 @@ export default function App() {
   }, [previewFile]);
 
   const currentWebRoute = useMemo<WebRouteState>(() => {
+    if (toolsOpen) {
+      return { ...ROOT_WEB_ROUTE, tool: toolTab, overlay: mobileNavOpen ? "drawer" : null };
+    }
     let overlay: WebOverlayKind | null = null;
     if (previewFile) {
       if (previewInfoOpen) overlay = "preview-info";
@@ -659,6 +690,7 @@ export default function App() {
       overlay = "drawer";
     }
     return {
+      tool: null,
       folderId: !trashMode && !kindFilter ? currentFolderId : null,
       kind: !trashMode ? kindFilter : null,
       trashMode,
@@ -668,6 +700,8 @@ export default function App() {
       overlay,
     };
   }, [
+    toolsOpen,
+    toolTab,
     currentFolderId,
     kindFilter,
     trashMode,
@@ -703,14 +737,18 @@ export default function App() {
         } else {
           navStackRef.current = [currentWebRoute];
         }
-      } else if (isSamePreviewSiblingSwitch(prevRoute, currentWebRoute)) {
+      } else if (isSamePreviewSiblingSwitch(prevRoute, currentWebRoute) ||
+        (prevRoute.tool && currentWebRoute.tool && !prevRoute.overlay && !currentWebRoute.overlay)) {
         window.history.replaceState({ __rvWebRoute: currentWebRoute }, "", baseUrl + nextHash);
         if (stack.length > 0) {
           stack[stack.length - 1] = currentWebRoute;
         }
       } else {
         let matchIdx = -1;
-        const minIdx = Math.max(0, stack.length - 4);
+        // A located file may be in the folder we just came from. Keep the tools
+        // page in history so Back still returns to the review at that folder.
+        const changingPage = Boolean(prevRoute.tool) !== Boolean(currentWebRoute.tool);
+        const minIdx = changingPage ? stack.length : Math.max(0, stack.length - 4);
         for (let i = stack.length - 2; i >= minIdx; i--) {
           if (webRouteKey(stack[i]) === nextKey) {
             matchIdx = i;
@@ -771,10 +809,17 @@ export default function App() {
       }
       lastSyncedRouteRef.current = target;
 
-      setTrashMode(target.trashMode);
-      setTrashFolderId(target.trashFolderId);
-      setKindFilter(target.kind);
-      setCurrentFolderId(target.folderId);
+      setToolsOpen(!!target.tool);
+      if (target.tool) {
+        setToolTab(target.tool);
+        clearSelection();
+        setSearchExpanded(false);
+      } else {
+        setTrashMode(target.trashMode);
+        setTrashFolderId(target.trashFolderId);
+        setKindFilter(target.kind);
+        setCurrentFolderId(target.folderId);
+      }
       setMobileNavOpen(target.overlay === "drawer");
       setMobileCreateOpen(target.overlay === "create");
 
@@ -892,7 +937,7 @@ export default function App() {
 
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [isDesktop, isAuthenticated, webRouteHydrated, confirm]);
+  }, [isDesktop, isAuthenticated, webRouteHydrated, confirm, clearSelection]);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -1131,11 +1176,11 @@ export default function App() {
     };
   }, [isDesktop]);
 
-  const isAllFilesView = !trashMode && kindFilter === null;
+  const isAllFilesView = !toolsOpen && !trashMode && kindFilter === null;
   const canImportInCurrentView = isAllFilesView && !readOnly;
   const canCreateFolderInCurrentView = isAllFilesView && !readOnly;
   const canCreateTextInCurrentView =
-    !trashMode && !readOnly && (kindFilter === null || kindFilter === "text");
+    !toolsOpen && !trashMode && !readOnly && (kindFilter === null || kindFilter === "text");
 
   const handleSortHeaderClick = (field: SortField) => {
     if (effectiveSortField === field) {
@@ -1401,7 +1446,7 @@ export default function App() {
       showNewText ||
       showImportOptions ||
       destination ||
-      fileTools ||
+      batchRename ||
       isDialogOpen ||
       mobileNavOpen ||
       mobileCreateOpen
@@ -1409,6 +1454,7 @@ export default function App() {
 
   const dropState = {
     isAuthenticated,
+    toolsOpen,
     hasOpenModal,
     current: kindFilter === null && !search.trim()
       ? { id: currentFolderId, path: breadcrumbs.length ? "/" + breadcrumbs.map((f) => f.name).join("/") : currentFolderDisplayName }
@@ -1423,7 +1469,7 @@ export default function App() {
 
   const evaluateDropPolicy = useCallback((): { allowed: boolean; reason?: string } | null => {
     const st = dropStateRef.current;
-    if (!st.isAuthenticated || st.hasOpenModal) return null;
+    if (!st.isAuthenticated || st.toolsOpen || st.hasOpenModal) return null;
     if (st.busy) {
       return { allowed: false, reason: tGlobal("drag.errImporting") };
     }
@@ -1928,23 +1974,60 @@ export default function App() {
       sortedFolders.filter((f) => selectedFolderIds.has(f.id)),
       sortedFiles.filter((f) => selectedFileIds.has(f.id))
     );
-    if (entries.length) setFileTools({ type: "rename", entries });
+    if (entries.length) setBatchRename(entries);
   };
 
-  const locateFile = (file: Pick<FileEntry, "id" | "folder_id">) => {
-    setFileTools(null);
+  const openTools = () => {
+    setMobileNavOpen(false);
+    setMobileCreateOpen(false);
+    if (toolsOpen) return;
+    const scroll = libraryScroller(workspaceRef.current);
+    toolsOrigin.current = { scope: pageScope, page, top: scroll?.scrollTop ?? 0 };
+    setSearchExpanded(false);
+    clearSelection();
+    setToolsOpen(true);
+  };
+
+  const backFromTools = () => {
+    if (!isDesktop && navStackRef.current.length > 1) {
+      window.history.back();
+    } else {
+      setToolsOpen(false);
+    }
+  };
+
+  const openLibrary = (kind: FileKind | null, folderId: string | null = null) => {
+    setToolsOpen(false);
     setTrashMode(false);
     setTrashFolderId(null);
+    setKindFilter(kind);
+    if (!kind) setCurrentFolderId(folderId);
+    setMobileNavOpen(false);
+    setMobileCreateOpen(false);
+  };
+
+  const openTrash = () => {
+    setToolsOpen(false);
+    setTrashMode(true);
+    setTrashFolderId(null);
+    setTrashField("deleted_at");
+    setTrashDir("desc");
     setKindFilter(null);
     setSearch("");
     setSearchExpanded(false);
-    revealInFolder(file);
-    setCurrentFolderId(file.folder_id);
+    setMobileNavOpen(false);
+    setMobileCreateOpen(false);
   };
 
-  const finishFileTools = async (result: string, close = true) => {
-    if (close) setFileTools(null);
-    clearSelection();
+  const locateFile = (file: Pick<FileEntry, "id" | "folder_id">) => {
+    toolsOrigin.current = null;
+    openLibrary(null, file.folder_id);
+    setSearch("");
+    setSearchExpanded(false);
+    revealInFolder(file);
+  };
+
+  const finishFileChange = async (result: string) => {
     const refreshed = await refreshListing({ includeMetaInTrash: true, suppressErrorToast: true });
     await refreshStatus();
     if (refreshed.ok) showToast(result);
@@ -2358,13 +2441,7 @@ export default function App() {
         id: "open-folder",
         label: t("menu.openFolder"),
         icon: <Folder className="w-3.5 h-3.5 text-amber-400" />,
-        onSelect: () => {
-          setTrashMode(false);
-          setTrashFolderId(null);
-          setKindFilter(null);
-          setCurrentFolderId(folder.id);
-          setMobileNavOpen(false);
-        },
+        onSelect: () => openLibrary(null, folder.id),
       },
     ];
     if (!readOnly && !fromSidebar) {
@@ -2746,21 +2823,15 @@ export default function App() {
         ].map((item) => {
           const Icon = item.icon;
           const active =
-            !trashMode &&
+            !toolsOpen && !trashMode &&
             kindFilter === item.kind &&
             (item.kind !== null || currentFolderId === null);
           return (
             <button
               key={item.key}
               type="button"
-              onClick={() => {
-                setTrashMode(false);
-                setTrashFolderId(null);
-                setKindFilter(item.kind);
-                if (item.kind === null) setCurrentFolderId(null);
-                setMobileNavOpen(false);
-                setMobileCreateOpen(false);
-              }}
+              aria-current={active ? "page" : undefined}
+              onClick={() => openLibrary(item.kind)}
               className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
                 active
                   ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
@@ -2790,16 +2861,7 @@ export default function App() {
                   id: "side-open-trash",
                   label: t("menu.openTrash"),
                   icon: <Trash2 className="w-3.5 h-3.5 text-rose-400" />,
-                  onSelect: () => {
-                    setTrashMode(true);
-                    setTrashFolderId(null);
-                    setTrashField("deleted_at");
-                    setTrashDir("desc");
-                    setKindFilter(null);
-                    setSearch("");
-                    setSearchExpanded(false);
-                    setMobileNavOpen(false);
-                  },
+                  onSelect: openTrash,
                 },
               ];
               if (!readOnly && stats && stats.trash_items_count > 0) {
@@ -2837,18 +2899,10 @@ export default function App() {
               }
               setContextMenu({ x: e.clientX, y: e.clientY, items });
             }}
-            onClick={() => {
-              setTrashMode(true);
-              setTrashFolderId(null);
-              setTrashField("deleted_at");
-              setTrashDir("desc");
-              setKindFilter(null);
-              setSearch("");
-              setSearchExpanded(false);
-              setMobileNavOpen(false);
-            }}
+            aria-current={!toolsOpen && trashMode ? "page" : undefined}
+            onClick={openTrash}
             className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
-              trashMode
+              !toolsOpen && trashMode
                 ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
                 : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent"
             }`}
@@ -2860,7 +2914,7 @@ export default function App() {
             {stats && stats.trash_items_count > 0 && (
               <span
                 className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono ${
-                  trashMode
+                  !toolsOpen && trashMode
                     ? "bg-rose-500/25 text-rose-200"
                     : "bg-amber-500/15 text-amber-300"
                 }`}
@@ -2869,11 +2923,16 @@ export default function App() {
               </span>
             )}
           </button>
-          <button type="button"
-            onClick={() => { setMobileNavOpen(false); setFileTools({ type: "tools" }); }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent transition cursor-pointer">
+          <button type="button" aria-current={toolsOpen ? "page" : undefined}
+            onClick={openTools}
+            className={`mt-1 w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
+              toolsOpen
+                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
+                : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent"
+            }`}>
             <FolderSearch className="w-4 h-4" />
             {t("tools.title")}
+            {toolsBusy && <Loader2 className="ml-auto size-3.5 animate-spin text-emerald-400" aria-hidden="true" />}
           </button>
         </div>
 
@@ -2901,7 +2960,7 @@ export default function App() {
               ) : (
                 <div className="space-y-0.5 mt-1">
                   {pinnedFolders.map((folder) => {
-                    const active = !trashMode && kindFilter === null && currentFolderId === folder.id;
+                    const active = !toolsOpen && !trashMode && kindFilter === null && currentFolderId === folder.id;
                     return (
                       <div
                         key={folder.id}
@@ -2914,13 +2973,8 @@ export default function App() {
                         <button
                           type="button"
                           onContextMenu={(e) => openFolderContextMenu(e, folder, true)}
-                          onClick={() => {
-                            setTrashMode(false);
-                            setTrashFolderId(null);
-                            setKindFilter(null);
-                            setCurrentFolderId(folder.id);
-                            setMobileNavOpen(false);
-                          }}
+                          aria-current={active ? "page" : undefined}
+                          onClick={() => openLibrary(null, folder.id)}
                           className="flex-1 min-w-0 flex items-center gap-2 pl-3 pr-1.5 py-2 md:py-1.5 text-xs truncate cursor-pointer text-left"
                         >
                           <Folder className="w-3.5 h-3.5 text-amber-400/90 shrink-0" />
@@ -3123,9 +3177,9 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="@container relative flex-1 min-w-0 flex flex-col">
+      <main aria-labelledby={toolsOpen ? "file-tools-title" : undefined} className="@container relative flex-1 min-w-0 flex flex-col">
         {/* Top Header: Row 1 (Path / Breadcrumbs) + Row 2 (Dedicated Toolbar) */}
-        <header className="shrink-0 border-b border-zinc-800/80 bg-zinc-950/80">
+        <header className={`shrink-0 bg-zinc-950/80 ${toolsOpen ? "" : "border-b border-zinc-800/80"}`}>
           {/* Row 1: Path & Breadcrumbs (aligned h-14 with sidebar brand header) */}
           <div
             data-header-path-row=""
@@ -3142,7 +3196,18 @@ export default function App() {
               >
                 <Menu className="w-4 h-4" />
               </button>
-              {trashMode ? (
+              {toolsOpen ? (
+                <>
+                  <button type="button" onClick={backFromTools} aria-label={t("tools.back")} title={t("tools.back")}
+                    className="inline-flex items-center justify-center size-8 md:size-7 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-zinc-100 shrink-0 cursor-pointer transition mr-0.5">
+                    <ArrowLeft className="size-3.5" />
+                  </button>
+                  <h1 id="file-tools-title" className="inline-flex items-center gap-2 font-medium">
+                    <FolderSearch className="size-4 text-emerald-400" />
+                    {t("tools.title")}
+                  </h1>
+                </>
+              ) : trashMode ? (
                 <div className="flex items-center gap-1.5 min-w-0">
                   {trashFolderId && (
                     <button
@@ -3251,7 +3316,7 @@ export default function App() {
             </div>
 
             {/* Right-side quiet location summary (never collides with path or toolbar) */}
-            <div className="hidden @min-[480px]:flex items-center text-xs text-zinc-500 shrink-0 whitespace-nowrap">
+            {!toolsOpen && <div className="hidden @min-[480px]:flex items-center text-xs text-zinc-500 shrink-0 whitespace-nowrap">
               {trashMode
                 ? !trashFolderId && trashListing && trashListing.total_trashed_files > 0
                   ? t("toolbar.trashSummary", {
@@ -3273,11 +3338,11 @@ export default function App() {
                       ? t("common.folderCount", { count: listing.folders.length })
                       : t("common.fileCount", { count: totalKnownFiles })
                   : null}
-            </div>
+            </div>}
           </div>
 
           {/* Row 2: Dedicated Toolbar (Primary Actions on Left, Search / Multi-Select / Sort / View on Right) */}
-          <div
+          {!toolsOpen && <div
             data-header-toolbar-row=""
             className="relative h-12 px-3 @min-[700px]:px-5 flex items-center justify-between gap-2 bg-zinc-900/25 transition-[padding] duration-200 ease-out"
           >
@@ -3754,7 +3819,7 @@ export default function App() {
                 </div>
               </div>
             )}
-          </div>
+          </div>}
         </header>
 
         {/* Auto-heal / Disaster recovery notification banner */}
@@ -3955,7 +4020,22 @@ export default function App() {
           );
         })()}
 
+        {/* Keep an in-flight scan mounted across navigation. Locking the vault
+            still unmounts it and discards the session. */}
+        {(toolsOpen || toolsBusy) && (
+          <div className={toolsOpen ? "flex flex-col min-h-0 min-w-0 flex-1" : "hidden"} hidden={!toolsOpen}>
+            <LazyBoundary initialComponent={LazyFileTools} loader={loadFileTools} loadingText={t("tools.loading")}>
+              {(FileToolsPage) => (
+                <FileToolsPage tab={toolTab} onSelect={setToolTab} busy={toolsBusy} setBusy={setToolsBusy}
+                  allFolders={listing?.all_folders ?? []} readOnly={readOnly} duplicateSession={duplicateSession}
+                  library={library} updateLibrary={updateLibrary} onLocate={locateFile} onChanged={finishFileChange} />
+              )}
+            </LazyBoundary>
+          </div>
+        )}
+
         {/* File & Folder Workspace */}
+        {!toolsOpen && <>
         <div
           ref={workspaceRef}
           className={`flex-1 min-h-0 p-3 sm:p-5 ${
@@ -5356,6 +5436,8 @@ export default function App() {
           </div>
         )}
 
+        </>}
+
         {/* Drag-and-Drop Import Visual Overlay */}
         {dragOverlay && (
           <div
@@ -5619,22 +5701,16 @@ export default function App() {
         </div>
       )}
 
-      {fileTools && (fileTools.type === "tools" || !readOnly) && (
-        <LazyBoundary initialComponent={LazyFileTools} loader={loadFileTools}
-          variant="modal" loadingText={t("tools.loading")} onClose={() => setFileTools(null)}>
-          {(FileToolsModal) => (
-            <FileToolsModal
-              request={fileTools}
-              duplicateSession={duplicateSession}
-              onScanChanged={message => void finishFileTools(message, false)}
-              allFolders={listing?.all_folders ?? []}
-              readOnly={readOnly}
-              library={library}
-              updateLibrary={updateLibrary}
-              onClose={() => setFileTools(null)}
-              onLocate={locateFile}
-              onChanged={finishFileTools}
-            />
+      {batchRename && !readOnly && (
+        <LazyBoundary initialComponent={LazyBatchRename} loader={loadBatchRename}
+          variant="modal" loadingText={t("tools.loading")} onClose={() => setBatchRename(null)}>
+          {(BatchRenameDialog) => (
+            <BatchRenameDialog entries={batchRename} allFolders={listing?.all_folders ?? []}
+              onClose={() => setBatchRename(null)} onChanged={message => {
+                setBatchRename(null);
+                clearSelection();
+                void finishFileChange(message);
+              }} />
           )}
         </LazyBoundary>
       )}
@@ -5759,7 +5835,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed right-5 ${fileTools ? "z-[75]" : "z-[60]"} px-3.5 py-2.5 rounded-xl text-xs font-medium shadow-2xl border transition-all flex items-center gap-2.5 max-w-[min(92vw,34rem)] ${
+          className={`fixed right-5 ${batchRename ? "z-[75]" : "z-[60]"} px-3.5 py-2.5 rounded-xl text-xs font-medium shadow-2xl border transition-all flex items-center gap-2.5 max-w-[min(92vw,34rem)] ${
             isSelecting ? "bottom-32" : totalItems > 0 ? "bottom-14" : "bottom-5"
           } ${
             toast.action ? "" : "pointer-events-none"

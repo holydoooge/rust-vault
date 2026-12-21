@@ -1072,6 +1072,7 @@ export const en: Record<TranslationKey, string> = {
   "pages.column": "Choose column and sort field",
   "pages.mode": "Browsing mode",
   "tools.title": "File tools",
+  "tools.back": "Back to the previous file list",
   "tools.more": "Show more ({count} left)",
   "tools.readOnly": "Preview only in read-only mode.",
   "rename.batch": "Batch rename",

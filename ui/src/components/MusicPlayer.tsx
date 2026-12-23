@@ -1260,7 +1260,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
       if (variant === "desktop-cover") {
         return {
           aspectRatio: coverRatioStr,
-          width: `min(560px, 78vw, calc(min(400px, 42dvh) * ${r}))`,
+          width: `min(100%, 560px, 78vw, calc(min(400px, 42dvh) * ${r}))`,
           maxHeight: "min(400px, 42dvh)",
         };
       }
@@ -2330,7 +2330,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
   return (
     <div
       data-testid="music-player"
-      className="relative w-full h-full flex flex-col overflow-hidden select-none overscroll-contain"
+      className="@container relative w-full h-full flex flex-col overflow-hidden select-none overscroll-contain"
     >
       {/* Hidden native HTML5 Audio element (loop attribute ensures gapless native single-loop even in lock screen) */}
       <audio
@@ -3037,7 +3037,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
                 aria-label={t("music.playModeAria", { mode: t(PLAY_MODE_KEYS[playMode]) })}
                 title={t("music.playModeTitle", { mode: t(PLAY_MODE_KEYS[playMode]) })}
                 onClick={cyclePlayMode}
-                className={`w-9 h-9 sm:w-[112px] sm:h-10 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-200 active:scale-95 cursor-pointer shrink-0 ${
+                className={`w-9 h-9 @min-[40rem]:w-[112px] sm:h-10 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-200 active:scale-95 cursor-pointer shrink-0 ${
                   playMode !== "list-loop"
                     ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                     : "bg-zinc-900/80 border-zinc-800 text-zinc-300 hover:bg-zinc-800"
@@ -3046,7 +3046,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
                 <span key={playMode} className="rv-icon-pop inline-flex items-center justify-center">
                   {renderPlayModeIcon("w-4 h-4")}
                 </span>
-                <span className="hidden sm:inline whitespace-nowrap">
+                <span className="hidden @min-[40rem]:inline whitespace-nowrap">
                   {t(PLAY_MODE_KEYS[playMode])}
                 </span>
               </button>
@@ -3111,7 +3111,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
 
             {/* Right Wing: Volume (Desktop) + Fixed-Min-Width Playlist Button */}
             <div className="flex items-center justify-end gap-1.5 sm:gap-2 min-w-0">
-              <div className="hidden md:flex items-center gap-1.5 bg-zinc-900/80 border border-zinc-800 rounded-xl px-2.5 h-10 shrink-0">
+              <div className="hidden @min-[48rem]:flex items-center gap-1.5 bg-zinc-900/80 border border-zinc-800 rounded-xl px-2.5 h-10 shrink-0">
                 <button
                   type="button"
                   aria-label={muted || volume === 0 ? t("music.unmute") : t("music.mute")}

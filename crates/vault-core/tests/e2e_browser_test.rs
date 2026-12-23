@@ -875,39 +875,56 @@ try {
   }
   console.log("[MUSIC-E2E] ✓ Zero-flash Desktop track switch (Next -> Prev) verified:", JSON.stringify(flashAudit));
 
-  // Verify FileDetailsDrawer AND Playlist BOTH smoothly interpolate translate/scale/opacity on open & close (Tailwind v4 translate/scale!)
-  await sleep(240); // let previous Prev track-switch glide settle before measuring resting coverLeft
+  // The details drawer and music stage should share one moving edge. Keep
+  // the cover mounted throughout and restore its position when closed.
+  await sleep(240);
   const detailsAnim = await ev(`(async () => {
     const stage = document.querySelector('[data-testid="preview-stage"]');
     const cover = document.querySelector('[data-testid="desktop-cover-frame"]');
-    const before = { stageW: Math.round(stage.getBoundingClientRect().width), coverLeft: Math.round(cover.getBoundingClientRect().left) };
-    document.querySelector('button[aria-label="详情"]').click();
-    await new Promise((r) => setTimeout(r, 320));
-    const drawerEl = document.querySelector('[data-testid="file-details-drawer"]');
-    const openState = drawerEl?.getAttribute('data-drawer-state');
-    const openLeft = Math.round(drawerEl.getBoundingClientRect().left);
-    const drawerW = Math.round(drawerEl.getBoundingClientRect().width);
-    const during = { stageW: Math.round(stage.getBoundingClientRect().width), coverLeft: Math.round(cover.getBoundingClientRect().left) };
-    document.querySelector('button[aria-label="收起详情面板"]').click();
-    await new Promise((r) => setTimeout(r, 70));
-    const closingEl = document.querySelector('[data-testid="file-details-drawer"]');
-    const closingState = closingEl?.getAttribute('data-drawer-state');
-    const midCloseLeft = closingEl ? Math.round(closingEl.getBoundingClientRect().left) : -1;
-    await new Promise((r) => setTimeout(r, 280));
-    const unmounted = !document.querySelector('[data-testid="file-details-drawer"]');
-    return { before, during, openState, openLeft, drawerW, closingState, midCloseLeft, unmounted };
+    const drawer = () => document.querySelector('[data-testid="file-details-drawer"]');
+    const measure = () => {
+      const rect = stage.getBoundingClientRect();
+      const panel = drawer()?.getBoundingClientRect();
+      return {
+        width: rect.width, coverLeft: cover.getBoundingClientRect().left,
+        drawerWidth: panel?.width ?? 0, gap: (panel?.left ?? rect.right) - rect.right
+      };
+    };
+    const transition = async (label, open) => {
+      document.querySelector('button[aria-label="' + label + '"]').click();
+      const frames = [];
+      const deadline = performance.now() + 1500;
+      do {
+        await new Promise(requestAnimationFrame);
+        const frame = measure();
+        frames.push(frame);
+        if (open ? drawer()?.dataset.drawerState === 'open' &&
+          Math.abs(frame.width + frame.drawerWidth - before.width) < 0.5 : !drawer()) break;
+      } while (performance.now() < deadline);
+      return frames;
+    };
+    const before = measure();
+    const opening = await transition('详情', true);
+    const during = opening.at(-1);
+    const closing = await transition('收起详情面板', false);
+    const after = closing.at(-1);
+    const moving = frames => frames.some(f => f.width < before.width - 1 && f.width > during.width + 1);
+    return {
+      before, during, after, sameCover: cover.isConnected, unmounted: !drawer(),
+      aligned: [...opening, ...closing].every(f => Math.abs(f.gap) < 1),
+      animated: matchMedia('(prefers-reduced-motion: reduce)').matches || (moving(opening) && moving(closing))
+    };
   })()`);
+  const { before, during, after } = detailsAnim;
   if (
-    detailsAnim.before.stageW !== detailsAnim.during.stageW ||
-    detailsAnim.before.coverLeft !== detailsAnim.during.coverLeft ||
-    detailsAnim.openState !== "open" ||
-    detailsAnim.closingState !== "closing" ||
-    !(detailsAnim.midCloseLeft > detailsAnim.openLeft + 5 && detailsAnim.midCloseLeft < detailsAnim.openLeft + detailsAnim.drawerW - 5) ||
-    !detailsAnim.unmounted
+    !detailsAnim.aligned || !detailsAnim.animated || !detailsAnim.sameCover || !detailsAnim.unmounted ||
+    !during.drawerWidth || Math.abs(before.width - during.width - during.drawerWidth) > 1 ||
+    during.coverLeft >= before.coverLeft || Math.abs(after.coverLeft - before.coverLeft) > 1 ||
+    after.width !== before.width
   ) {
-    throw new Error("FileDetailsDrawer shoved MusicPlayer or teleported on close: " + JSON.stringify(detailsAnim));
+    throw new Error("Music preview and details drawer did not move together: " + JSON.stringify(detailsAnim));
   }
-  console.log("[MUSIC-E2E] ✓ Zero-shove FileDetailsDrawer smooth slide-in & pixel-interpolated slide-out verified:", JSON.stringify(detailsAnim));
+  console.log("[MUSIC-E2E] ✓ Music preview shifts with details and returns:", JSON.stringify(detailsAnim));
 
   const playlistCloseAnim = await ev(`(async () => {
     document.querySelector('[data-testid="music-playlist-btn"]').click();
@@ -1349,6 +1366,18 @@ try {
     return v.currentTime > 0.25 ? { t: Number(v.currentTime.toFixed(2)), w: v.videoWidth, h: v.videoHeight } : null;
   }`, "first video lazy load & playback advance");
   const firstVideoPlayMs = Date.now() - firstVideoClickMs;
+
+  // Side buttons may overflow the player, so the control gradient itself
+  // must follow the picture corners when the controls fade in.
+  const roundedLayers = await ev(`(() => {
+    const player = document.querySelector('.art-video-player');
+    const radius = getComputedStyle(player).borderBottomLeftRadius;
+    return parseFloat(radius) > 0 && ['.art-video', '.art-bottom'].every(selector => {
+      const style = getComputedStyle(player.querySelector(selector));
+      return style.borderBottomLeftRadius === radius && style.borderBottomRightRadius === radius;
+    });
+  })()`);
+  if (!roundedLayers) throw new Error("Video and control bar corners do not match");
 
   const afterVideoChunks = await ev(`performance.getEntriesByType('resource')
     .filter(r => r.name.endsWith('.js'))

@@ -31,7 +31,7 @@ const ImageFrame = memo(function ImageFrame({ file, phase, limit, animateView, v
 }) {
   const { t } = useI18n();
   const imageRef = useRef<HTMLImageElement>(null);
-  const [status, setStatus] = useState<"loading" | "error" | ImageCost>("loading");
+  const [status, setStatus] = useState<"loading" | "error" | (ImageCost & { ratio: number })>("loading");
   const [attempt, setAttempt] = useState(0);
   const selected = phase === "pending" || phase === "shown";
   useLayoutEffect(() => {
@@ -53,6 +53,7 @@ const ImageFrame = memo(function ImageFrame({ file, phase, limit, animateView, v
     image.onload = () => {
       if (active) setStatus({
         bytes: imageBytes(file.size, image.naturalWidth, image.naturalHeight),
+        ratio: image.naturalHeight ? image.naturalWidth / image.naturalHeight : 0,
         decoded: false,
       });
     };
@@ -96,6 +97,9 @@ const ImageFrame = memo(function ImageFrame({ file, phase, limit, animateView, v
 
   const { zoom, rotation, pan, dragging } = selected ? view : phase === "preload" ? defaultView : lastView.current;
   const swapAxes = rotation % 180 !== 0;
+  // Size the element to the actual photo. Rounding a letterboxed object-contain
+  // box would only round the empty space around a portrait or panoramic image.
+  const ratio = typeof status === "object" ? status.ratio : 0;
   return (
     <>
       <div
@@ -112,9 +116,11 @@ const ImageFrame = memo(function ImageFrame({ file, phase, limit, animateView, v
           style={{
             width: swapAxes ? "100cqh" : "100%",
             height: swapAxes ? "100cqw" : "100%",
+            maxWidth: ratio ? `calc(${swapAxes ? "100cqw" : "100cqh"} * ${ratio})` : undefined,
+            maxHeight: ratio ? `calc(${swapAxes ? "100cqh" : "100cqw"} / ${ratio})` : undefined,
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotation}deg)`,
           }}
-          className={`max-w-none shrink-0 object-contain select-none ${
+          className={`max-w-none shrink-0 rounded-xl object-contain select-none ${
             dragging || !animateView ? "" : "motion-safe:transition-transform motion-safe:duration-[120ms] ease-out"
           }`}
         />

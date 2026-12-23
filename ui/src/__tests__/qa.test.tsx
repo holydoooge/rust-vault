@@ -807,11 +807,18 @@ describe("3. PreviewModal: Unsaved Text Guard, JSON Format Safety & Image Contro
     );
 
     const photo = await screen.findByAltText(file.name);
-    expect(photo).toHaveClass("object-contain");
+    Object.defineProperties(photo, { naturalWidth: { value: 1600 }, naturalHeight: { value: 800 } });
+    await act(async () => { fireEvent.load(photo); });
+    expect(photo).toHaveClass("object-contain", "rounded-xl");
+    // Clip at the photo's own edges, including after a quarter turn.
+    expect(photo.style.maxWidth).toContain("cqh");
+    expect(photo.style.maxHeight).toContain("cqw");
     expect(photo.style.width).toBe("100%");
     expect(photo.style.height).toBe("100%");
     const rotate = screen.getByTitle("旋转 90°");
     fireEvent.click(rotate);
+    expect(photo.style.maxWidth).toContain("cqw");
+    expect(photo.style.maxHeight).toContain("cqh");
     expect(photo.style.width).toBe("100cqh");
     expect(photo.style.height).toBe("100cqw");
     fireEvent.keyDown(window, { key: "w" });

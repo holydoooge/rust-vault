@@ -208,6 +208,31 @@
   animation: mobileSheetUp 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.rv-details-drawer {
+  position: absolute;
+  inset: 0;
+}
+
+/* Move the drawer and resize the preview with the same flex layout. The
+   drawer stays full width throughout, so its text never reflows mid-slide. */
+@media (width >= 48rem) {
+  .rv-details-drawer {
+    --rv-details-width: 20rem;
+    position: relative;
+    inset: auto;
+    flex: none;
+    width: var(--rv-details-width);
+  }
+
+  .rv-details-drawer[data-drawer-state="closing"] {
+    margin-right: calc(-1 * var(--rv-details-width));
+  }
+}
+
+@media (width >= 64rem) {
+  .rv-details-drawer { --rv-details-width: 24rem; }
+}
+
 .rv-image-preview {
   container-type: inline-size;
 }
@@ -423,7 +448,9 @@
   overflow: visible;
 }
 
-.rv-art-player .art-video-player:is([data-controls-outside], [data-controls-anchored]) .art-video {
+/* Side controls can extend beyond the picture. Round the visible layers
+   individually instead of clipping those controls at the player's edge. */
+.rv-art-player .art-video-player :is(.art-video, .art-poster, .art-bottom) {
   border-radius: inherit;
 }
 
@@ -458,16 +485,11 @@
     overflow: visible;
   }
 
-  .rv-art-player .art-video-player .art-video {
-    border-radius: inherit;
-  }
-
   .rv-art-player .art-video-player:not(.art-fullscreen, .art-fullscreen-web) .art-bottom {
     inset-inline-start: 50%;
     translate: -50% 0;
     width: max(100%, min(400px, 100vw - 2rem));
     background-image: none;
-    border-radius: inherit;
   }
 
   .rv-art-player .art-video-player:not(.art-fullscreen, .art-fullscreen-web, .art-mini-progress-bar, .art-lock)
@@ -968,17 +990,6 @@
   }
 }
 
-@keyframes rv-desktop-drawer-in {
-  from {
-    opacity: 0;
-    transform: translate3d(24px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
 @keyframes rv-icon-pop {
   0% {
     transform: scale(0.8);
@@ -1003,16 +1014,6 @@
   animation: rv-lyrics-exit-down 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.rv-desktop-drawer-in {
-  animation: rv-desktop-drawer-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@media (min-width: 768px) {
-  .rv-details-drawer {
-    animation: rv-desktop-drawer-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-}
-
 .rv-icon-pop {
   animation: rv-icon-pop 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -1021,8 +1022,6 @@
   .rv-apple-fade-up,
   .rv-lyrics-exit-right,
   .rv-lyrics-exit-down,
-  .rv-desktop-drawer-in,
-  .rv-details-drawer,
   .rv-icon-pop {
     animation: none !important;
   }

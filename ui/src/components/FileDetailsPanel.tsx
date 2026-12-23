@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   X,
   Info,
@@ -582,57 +582,63 @@ export const FileDetailsModal: React.FC<{
   );
 };
 
+const drawerDurationMs = 250;
+const maxFrameStep = 1 / 12;
+
 export const FileDetailsDrawer: React.FC<{
   file: FileEntry;
   open?: boolean;
   onClose: () => void;
 }> = ({ file, open = true, onClose }) => {
   const { t } = useI18n();
-  const [mounted, setMounted] = useState(open);
-  const mountedRef = useRef(open);
-  mountedRef.current = mounted;
-  const [visible, setVisible] = useState(false);
-  const closeTimerRef = useRef<number | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const progress = useRef(0);
+  const [retained, setRetained] = useState(open);
 
-  // Keep the drawer mounted while it slides out and the preview expands.
-  useEffect(() => {
-    if (open) {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      setMounted(true);
-      let raf2 = 0;
-      const raf1 = window.requestAnimationFrame(() => {
-        raf2 = window.requestAnimationFrame(() => {
-          setVisible(true);
-        });
-      });
-      return () => {
-        window.cancelAnimationFrame(raf1);
-        if (raf2) window.cancelAnimationFrame(raf2);
-      };
-    } else if (mountedRef.current) {
-      setVisible(false);
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-      }
-      closeTimerRef.current = window.setTimeout(() => {
-        setMounted(false);
-        closeTimerRef.current = null;
-      }, 290);
-    }
-  }, [open]);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    if (open) setRetained(true);
 
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
+    const target = open ? 1 : 0;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    let last = performance.now();
+    let frame = 0;
+
+    // Resume from the last painted position when the user reverses direction.
+    // A slow video resize must not consume the rest of the slide in one frame.
+    const tick = (now: number) => {
+      const step = Math.min(Math.max(now - last, 0) / drawerDurationMs, maxFrameStep);
+      last = now;
+      const p = document.hidden || reduced?.matches
+        ? target
+        : Math.min(1, Math.max(0, progress.current + (open ? step : -step)));
+      progress.current = p;
+      const eased = p * p * (3 - 2 * p);
+      panel.style.setProperty("--rv-details-progress", String(eased));
+      if (p !== target) {
+        frame = requestAnimationFrame(tick);
+      } else {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        if (!open) setRetained(false);
       }
     };
-  }, []);
 
-  if (!mounted) return null;
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(frame);
+        tick(performance.now());
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    tick(last);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [open]);
+
+  if (!open && !retained) return null;
 
   const stopBubble = (e: React.SyntheticEvent) => {
     e.stopPropagation();
@@ -640,19 +646,18 @@ export const FileDetailsDrawer: React.FC<{
 
   return (
     <aside
+      ref={panelRef}
       data-testid="file-details-drawer"
-      data-drawer-state={visible ? "open" : "closing"}
-      aria-label={visible ? t("details.drawerAria") : undefined}
-      aria-hidden={!visible}
+      data-drawer-state={open ? "open" : "closing"}
+      aria-label={open ? t("details.drawerAria") : undefined}
+      aria-hidden={!open}
       onTouchStart={stopBubble}
       onTouchMove={stopBubble}
       onTouchEnd={stopBubble}
       onPointerDown={stopBubble}
       onMouseDown={stopBubble}
-      className={`rv-details-drawer z-[150] isolate border-l border-zinc-800/90 bg-zinc-950/96 shadow-2xl flex flex-col min-h-0 transition-[margin-right,translate,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
-        visible
-          ? "opacity-100 pointer-events-auto"
-          : "max-md:translate-y-6 opacity-0 pointer-events-none"
+      className={`rv-details-drawer z-[150] isolate border-l border-zinc-800/90 bg-zinc-950/96 shadow-2xl flex flex-col min-h-0 ${
+        open ? "pointer-events-auto" : "pointer-events-none"
       }`}
     >
       <div className="h-11 px-4 border-b border-zinc-800/90 bg-zinc-900/50 flex items-center justify-between shrink-0">

@@ -144,6 +144,7 @@ import {
 } from "../components/MusicPlayer";
 import { DialogProvider } from "../components/AppDialog";
 import { PreviewModal } from "../components/PreviewModal";
+import { FileDetailsDrawer } from "../components/FileDetailsPanel";
 import { SettingsModal } from "../components/SettingsModal";
 import { TextRichViewer } from "../components/TextRichViewer";
 import { clearSessionCoverCache, setCachedCover } from "../components/MediaCover";
@@ -1302,6 +1303,54 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
 // 7. FILE DETAILS INSPECTOR (CONTEXT MENU MODAL + PREVIEW DRAWER)
 // =========================================================================
 describe("7. File Details Inspector (Right-Click Modal & PreviewModal Drawer)", () => {
+  it("keeps FileDetailsDrawer moving through stalled frames and reverses without resetting", () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const frames = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+      frames.set(++id, callback);
+      return id;
+    });
+    const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(key => { frames.delete(key); });
+    const paint = (delay = 16) => act(() => {
+      vi.advanceTimersByTime(delay);
+      const queued = [...frames.values()];
+      frames.clear();
+      for (const callback of queued) callback(performance.now());
+    });
+    const drawer = (open: boolean) => <FileDetailsDrawer file={sampleActiveFile} open={open} onClose={vi.fn()} />;
+    mockVaultApi.getFileDetails.mockReturnValueOnce(new Promise(() => {}));
+    try {
+      const { rerender } = render(drawer(false));
+      rerender(drawer(true));
+      const panel = screen.getByTestId("file-details-drawer");
+      const progress = () => Number(panel.style.getPropertyValue("--rv-details-progress"));
+      for (let i = 0; i < 5; i++) paint();
+      const before = progress();
+      paint(350); // A missed paint longer than the entire nominal animation.
+      expect(progress()).toBeGreaterThan(before);
+      expect(progress() - before).toBeLessThan(0.13);
+      const midway = progress();
+      rerender(drawer(false));
+      paint(350);
+      expect(panel).toBeInTheDocument();
+      expect(progress()).toBeLessThan(midway);
+      expect(progress()).toBeGreaterThan(0);
+      rerender(drawer(true));
+      for (let i = 0; i < 16; i++) paint();
+      expect(progress()).toBe(1);
+      expect(mockVaultApi.getFileDetails).toHaveBeenCalledTimes(1);
+      rerender(drawer(false));
+      for (let i = 0; i < 16; i++) paint();
+      expect(panel).not.toBeInTheDocument();
+      expect(frames.size).toBe(0);
+    } finally {
+      request.mockRestore();
+      cancel.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("opens FileDetailsModal via right-click '查看详情 / 属性' showing video codec, image resolution/bit-depth & encryption", async () => {
     const user = userEvent.setup();
     renderWithDialog(<App />);

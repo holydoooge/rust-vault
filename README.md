@@ -69,7 +69,7 @@ These screenshots show the English Windows app with a separate demo vault. The l
 
 ### Organizing a large vault
 
-[RustVault 0.1.5](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.5) adds folder search, search scopes and bulk tagging for files and folders. Settings now opens in the main pane, and previews slide more smoothly when you open file details.
+[RustVault 0.1.6](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.6) adds shared import filters for desktop and WebUI, plus a searchable report of skipped items. Before shredding an original, RustVault reads back the vault copy and checks that both still match.
 
 - **Browse** by name in ascending order. The footer shows the total and page number. Enter a page number to jump, choose 50, 100 (default), or 200 items per page, or switch to continuous scrolling. On narrow screens, use the arrow beside the second column to change its field.
 - **Import and move** using the folder tree. In **All Files**, choose the current folder or pick another destination from the tree after dropping files. From a category or search result, choose the destination first. Dropping keeps the source files on disk.

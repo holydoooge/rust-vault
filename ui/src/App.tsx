@@ -33,6 +33,7 @@ import {
   Copy,
   Scissors,
   ClipboardPaste,
+  ClipboardList,
   CheckSquare,
   Check,
   RotateCcw,
@@ -57,6 +58,7 @@ import type {
   FileKind,
   FolderEntry,
   ImportProgress,
+  WebImportSummary,
   LanAuthStatus,
   LanServerStatus,
   RenameChange,
@@ -65,6 +67,7 @@ import type {
   VaultStatus,
 } from "./types";
 import { vaultApi } from "./api";
+import { ImportReportDialog, type ImportReport } from "./components/ImportReportDialog";
 import {
   extractDroppedEntries,
   hasDraggedFiles,
@@ -148,8 +151,9 @@ function formatShredOutcome(shred?: ShredReport | null): { suffix: string; hasIs
     };
   }
   const skipped = shred.skipped_changed?.length ?? 0;
+  const linked = shred.skipped_linked?.length ?? 0;
   const failed = shred.failed_paths?.length ?? 0;
-  if (skipped === 0 && failed === 0) {
+  if (skipped === 0 && failed === 0 && linked === 0) {
     return {
       suffix: tGlobal("toast.shredDeleted", { count: shred.deleted_count }),
       hasIssue: false,
@@ -157,6 +161,7 @@ function formatShredOutcome(shred?: ShredReport | null): { suffix: string; hasIs
   }
   const parts: string[] = [tGlobal("toast.shredPartDeleted", { count: shred.deleted_count })];
   if (skipped > 0) parts.push(tGlobal("toast.shredPartSkipped", { count: skipped }));
+  if (linked > 0) parts.push(tGlobal("imports.linkedCount", { count: linked }));
   if (failed > 0) parts.push(tGlobal("toast.shredPartFailed", { count: failed }));
   return {
     suffix: tGlobal("toast.shredSummarySuffix", { parts: parts.join(", ") }),
@@ -235,8 +240,13 @@ export default function App() {
   const [newTextContent, setNewTextContent] = useState("");
   const [showImportOptions, setShowImportOptions] = useState(false);
   const [shredAfterImport, setShredAfterImport] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [importReport, setImportReport] = useState<ImportReport | null>(null);
+  const [showImportReport, setShowImportReport] = useState(false);
+  const [importMode, setImportMode] = useState<"copy" | "shred" | null>(null);
+  const importing = importMode !== null;
   const [importProgress, setImportProgress] = useState<ImportProgress | null>(null);
+  const checkingOriginals = importMode === "shred" && importProgress !== null
+    && importProgress.completed_files === importProgress.total_files;
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [healthCheckState, setHealthCheckState] = useState<HealthCheckTaskState>({
@@ -417,6 +427,7 @@ export default function App() {
       showNewFolder ||
       showNewText ||
       showImportOptions ||
+      showImportReport ||
       destination ||
       batchRename ||
       tagTargets ||
@@ -532,6 +543,10 @@ export default function App() {
     setNewTextName("");
     setNewTextContent("");
     setShowImportOptions(false);
+    setShredAfterImport(false);
+    setImportMode(null);
+    setImportReport(null);
+    setShowImportReport(false);
     sessionEpochRef.current++;
     setDestination(null);
     libraryOrigin.current = null;
@@ -1303,10 +1318,45 @@ export default function App() {
     }
   };
 
+  const viewImportReport = useCallback(() => {
+    setToast(null);
+    setMobileNavOpen(false);
+    setShowImportOptions(false);
+    setShowImportReport(true);
+  }, []);
+
+  // Keep only the last import with skips or cleanup issues, in this session.
+  // A late result from a previous vault must not restore its filenames.
+  const finishImport = useCallback(async (result: WebImportSummary, message: string) => {
+    if (sessionEpoch !== sessionEpochRef.current) return;
+    const skipped = result.skipped_items?.length ?? 0;
+    const shred = formatShredOutcome(result.shred_report);
+    const hasReport = skipped > 0 || shred.hasIssue;
+    if (hasReport) {
+      // Don't retain metadata for every successfully imported file.
+      setImportReport({
+        files_imported: result.files_imported,
+        folders_created: result.folders_created,
+        skipped_items: result.skipped_items ?? [],
+        shred_report: result.shred_report,
+        completedAt: Date.now(),
+      });
+    }
+    await refreshListing();
+    await refreshStatus();
+    if (sessionEpoch !== sessionEpochRef.current) return;
+    const showCount = skipped > 0 && result.show_skipped !== false;
+    const label = showCount ? tGlobal("imports.skippedCount", { count: skipped }) : "";
+    const allSkipped = skipped && !result.files_imported && !result.folders_created;
+    const text = allSkipped ? tGlobal("imports.none") : message;
+    showToast([label, text + shred.suffix].filter(Boolean).join(" · "), shred.hasIssue ? "err" : "ok",
+      showCount || shred.hasIssue ? { label: tGlobal("common.viewDetails"), onClick: viewImportReport } : undefined);
+  }, [sessionEpoch, refreshListing, refreshStatus, showToast, viewImportReport]);
+
   const handleDesktopImport = async () => {
     try {
       const paths = await vaultApi.pickLocalFilesToImport();
-      if (paths.length === 0) return;
+      if (paths.length === 0 || sessionEpoch !== sessionEpochRef.current) return;
       if (shredAfterImport) {
         const ok = await confirm({
           title: t("dialog.shredFilesTitle"),
@@ -1314,48 +1364,28 @@ export default function App() {
           confirmText: t("dialog.shredFilesConfirm"),
           danger: true,
         });
-        if (!ok) return;
+        if (!ok || sessionEpoch !== sessionEpochRef.current) return;
       }
-      setImporting(true);
+      setImportMode(shredAfterImport ? "shred" : "copy");
+      setImportProgress(null);
       setShowImportOptions(false);
-      if (typeof vaultApi.importLocalFilesDetailed === "function") {
-        const summary = await vaultApi.importLocalFilesDetailed(
-          paths,
-          currentFolderId,
-          shredAfterImport
-        );
-        await refreshListing();
-        await refreshStatus();
-        const shredInfo = formatShredOutcome(summary.shred_report);
-        showToast(
-          t("toast.importFilesSuccess", {
-            count: summary.entries.length,
-            suffix: shredInfo.suffix,
-          }),
-          shredInfo.hasIssue ? "err" : "ok"
-        );
-      } else {
-        const imported = await vaultApi.importLocalFiles(paths, currentFolderId, shredAfterImport);
-        await refreshListing();
-        await refreshStatus();
-        showToast(
-          t("toast.importFilesSuccess", {
-            count: imported.length,
-            suffix: shredAfterImport ? t("toast.importFilesShredSuffix") : "",
-          })
-        );
-      }
+      const summary = await vaultApi.importLocalFilesDetailed(paths, currentFolderId, shredAfterImport);
+      await finishImport(
+        { ...summary, files_imported: summary.entries.length, folders_created: 0 },
+        t("toast.importFilesSuccess", { count: summary.entries.length, suffix: "" })
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
+      if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
     } finally {
-      setImporting(false);
+      setImportMode(null);
+      setImportProgress(null);
     }
   };
 
   const handleDesktopImportFolder = async (useShred = shredAfterImport) => {
     try {
       const dir = await vaultApi.pickLocalFolderToImport();
-      if (!dir) return;
+      if (!dir || sessionEpoch !== sessionEpochRef.current) return;
       if (useShred) {
         const ok = await confirm({
           title: t("dialog.shredFolderTitle"),
@@ -1363,28 +1393,22 @@ export default function App() {
           confirmText: t("dialog.shredFolderConfirm"),
           danger: true,
         });
-        if (!ok) return;
+        if (!ok || sessionEpoch !== sessionEpochRef.current) return;
       }
-      setImporting(true);
+      setImportMode(useShred ? "shred" : "copy");
       setImportProgress(null);
       setShowImportOptions(false);
       const summary = await vaultApi.importLocalFolder(dir, currentFolderId, useShred);
-      await refreshListing();
-      await refreshStatus();
-      const shredInfo = formatShredOutcome(summary.shred_report);
-      showToast(
-        t("toast.importFolderSuccess", {
-          name: summary.root_folder.name,
-          files: summary.files_imported,
-          folders: summary.folders_created,
-          suffix: shredInfo.suffix,
-        }),
-        shredInfo.hasIssue ? "err" : "ok"
-      );
+      await finishImport(summary, summary.root_folder ? t("toast.importFolderSuccess", {
+        name: summary.root_folder.name,
+        files: summary.files_imported,
+        folders: summary.folders_created,
+        suffix: "",
+      }) : t("imports.none"));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
+      if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
     } finally {
-      setImporting(false);
+      setImportMode(null);
       setImportProgress(null);
     }
   };
@@ -1393,14 +1417,10 @@ export default function App() {
     if (!files || files.length === 0) return;
     setUploadProgress(0);
     try {
-      const imported = await vaultApi.uploadWebFiles(files, currentFolderId, (p) =>
-        setUploadProgress(p)
-      );
-      await refreshListing();
-      await refreshStatus();
-      showToast(t("toast.uploadStreamSuccess", { count: imported.length }));
+      const result = await vaultApi.uploadWebFiles(files, currentFolderId, setUploadProgress);
+      await finishImport(result, t("toast.uploadStreamSuccess", { count: result.files_imported }));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
+      if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
     } finally {
       setUploadProgress(null);
       if (webFileInputRef.current) webFileInputRef.current.value = "";
@@ -1410,79 +1430,49 @@ export default function App() {
 
   const handleDesktopDropPaths = useCallback(
     async (paths: string[], targetFolderId: string | null) => {
-      if (paths.length === 0) return;
-      setImporting(true);
+      if (paths.length === 0 || sessionEpoch !== sessionEpochRef.current) return;
+      setImportMode("copy");
       setImportProgress(null);
       try {
         const summary = await vaultApi.importLocalPaths(paths, targetFolderId, false);
-        await refreshListing();
-        await refreshStatus();
-        if (summary.files_imported === 0 && summary.folders_created === 0) {
-          showToast(tGlobal("toast.noDropItems"), "err");
-        } else {
-          const parts: string[] = [];
-          if (summary.files_imported > 0) {
-            parts.push(tGlobal("common.fileCount", { count: summary.files_imported }));
-          }
-          if (summary.folders_created > 0) {
-            parts.push(tGlobal("common.folderCount", { count: summary.folders_created }));
-          }
-          const skippedNote =
-            summary.skipped > 0 ? tGlobal("toast.dropSkippedNote", { count: summary.skipped }) : "";
-          showToast(
-            tGlobal("toast.dropImportSuccess", {
-              parts: parts.join(tGlobal("common.listSeparator")),
-              skipped: skippedNote,
-            })
-          );
-        }
+        const parts: string[] = [];
+        if (summary.files_imported) parts.push(tGlobal("common.fileCount", { count: summary.files_imported }));
+        if (summary.folders_created) parts.push(tGlobal("common.folderCount", { count: summary.folders_created }));
+        await finishImport(summary, parts.length
+          ? tGlobal("toast.dropImportSuccess", { parts: parts.join(tGlobal("common.listSeparator")), skipped: "" })
+          : tGlobal("toast.noDropItems"));
       } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), "err");
+        if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
       } finally {
-        setImporting(false);
+        setImportMode(null);
         setImportProgress(null);
       }
     },
-    [refreshListing, refreshStatus, showToast]
+    [finishImport, showToast, sessionEpoch]
   );
 
   const handleWebDropUpload = useCallback(
     async (result: ExtractedDropResult, targetFolderId: string | null) => {
-      if (result.files.length === 0 && result.emptyDirs.length === 0) {
-        showToast(tGlobal("toast.noDropItems"), "err");
-        return;
-      }
       setUploadProgress(0);
       try {
-        const imported = await vaultApi.uploadWebFiles(
-          result.files,
-          targetFolderId,
-          (p) => setUploadProgress(p),
-          result.emptyDirs
-        );
-        await refreshListing();
-        await refreshStatus();
-        if (imported.length > 0 && result.folderCount > 0) {
-          showToast(
-            tGlobal("toast.dropUploadWithFolders", {
-              files: imported.length,
-              folders: result.folderCount,
-            })
-          );
-        } else if (imported.length > 0) {
-          showToast(tGlobal("toast.dropUploadFiles", { files: imported.length }));
-        } else if (result.emptyDirs.length > 0) {
-          showToast(tGlobal("toast.dropCreateDirs", { count: result.emptyDirs.length }));
-        } else {
-          showToast(tGlobal("toast.dropDone"));
-        }
+        const uploaded = await vaultApi.uploadWebFiles(result.groups, targetFolderId, setUploadProgress);
+        const files = uploaded.files_imported;
+        const folders = uploaded.folders_created;
+        const message = files && folders ? tGlobal("toast.dropUploadWithFolders", { files, folders })
+          : files ? tGlobal("toast.dropUploadFiles", { files })
+          : folders ? tGlobal("toast.dropCreateDirs", { count: folders })
+          : tGlobal("toast.dropDone");
+        await finishImport({
+          ...uploaded,
+          skipped_items: [...result.skippedItems, ...uploaded.skipped_items],
+        }, message);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), "err");
+        if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
       } finally {
         setUploadProgress(null);
       }
     },
-    [refreshListing, refreshStatus, showToast]
+    [finishImport, showToast, sessionEpoch]
   );
 
   const currentFolderDisplayName =
@@ -1493,6 +1483,7 @@ export default function App() {
       showNewFolder ||
       showNewText ||
       showImportOptions ||
+      showImportReport ||
       destination ||
       batchRename ||
       tagTargets ||
@@ -1655,7 +1646,7 @@ export default function App() {
       // Browser drag data can only be read synchronously in this event.
       void extractDroppedEntries(e.dataTransfer).then((drop) => {
         if (epoch !== sessionEpochRef.current || !evaluateDropPolicy()?.allowed) return;
-        if (drop.files.length || drop.emptyDirs.length) {
+        if (drop.groups.some(g => g.files.length || g.emptyDirs.length) || drop.skippedItems.length) {
           setDestination({ type: "web", drop, current });
         } else {
           dropStateRef.current.showToast(tGlobal("drag.empty"), "err");
@@ -3091,6 +3082,14 @@ export default function App() {
           />
         )}
 
+        {importReport && (
+          <button type="button" onClick={viewImportReport}
+            className="flex items-center gap-2 w-full rounded-xl border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-xs text-zinc-200 px-3 py-2 cursor-pointer">
+            <ClipboardList className="size-4 shrink-0 text-emerald-400" />
+            <span className="truncate">{t("imports.lastReport")}</span>
+            <ChevronRight className="size-3.5 ml-auto text-zinc-500" />
+          </button>
+        )}
         <ThemeCapsule
           value={themeMode}
           onChange={(mode) => void setThemeMode(mode)}
@@ -3297,23 +3296,21 @@ export default function App() {
           <div className="flex items-center gap-2 text-emerald-200 min-w-0">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
             <span className="truncate">
-              {t("banner.importingProgress", {
+              {checkingOriginals ? t("banner.verifyingOriginals") : t("banner.importingProgress", {
                 done: importProgress.completed_files,
                 total: importProgress.total_files,
               })}
               {importProgress.current_name ? `：${importProgress.current_name}` : ""}
             </span>
           </div>
-          <div className="w-36 h-1.5 rounded-full bg-zinc-900 overflow-hidden shrink-0">
-            <div
-              className="h-full bg-emerald-500 transition-all duration-150"
-              style={{
-                width: `${Math.round(
-                  (importProgress.completed_files / importProgress.total_files) * 100
-                )}%`,
-              }}
-            />
-          </div>
+          {!checkingOriginals && (
+            <div className="w-24 sm:w-36 h-1.5 rounded-full bg-zinc-900 overflow-hidden shrink-0">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-150"
+                style={{ width: `${Math.round(importProgress.completed_files / importProgress.total_files * 100)}%` }}
+              />
+            </div>
+          )}
         </div>
       )}
       {exporting && exportProgress && exportProgress.total_files > 0 && (
@@ -4025,6 +4022,7 @@ export default function App() {
             tab={settingsTab}
             onSelect={openSettings}
             importing={importing}
+            onViewImportReport={importReport ? viewImportReport : undefined}
             healthCheckState={healthCheckState}
             onStartHealthCheck={handleStartHealthCheck}
             onCancelHealthCheck={handleCancelHealthCheck}
@@ -5649,10 +5647,21 @@ export default function App() {
       )}
 
       {/* Desktop Import Options Dialog */}
+      {showImportReport && importReport && (
+        <ImportReportDialog report={importReport} onClose={() => setShowImportReport(false)}
+          onClear={() => { setShowImportReport(false); setImportReport(null); }} />
+      )}
+
       {showImportOptions && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4 shadow-2xl">
-            <h3 className="text-sm font-semibold text-zinc-100">{t("modal.importTitle")}</h3>
+            <div className="flex justify-between items-center gap-2 flex-wrap">
+              <h3 className="text-sm font-semibold text-zinc-100">{t("modal.importTitle")}</h3>
+              <button type="button" className="inline-flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                onClick={() => { setShowImportOptions(false); openSettings("imports"); }}>
+                <Settings className="size-3.5" />{t("imports.tab")}
+              </button>
+            </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
               {t("modal.importDescPre")}
               <span className="text-zinc-200 font-medium">{t("modal.importDescHighlight")}</span>

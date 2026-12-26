@@ -314,16 +314,70 @@ pub fn secure_delete_file(path: &Path) -> VaultResult<()> {
 pub enum VerifiedShredOutcome {
     Deleted,
     SkippedChanged,
+    SkippedLinked,
     Failed(String),
 }
 
-/// Atomically verifies that `path` still matches the exact `(expected_len, expected_sha256)`
-/// snapshot that was encrypted into the vault, and ONLY THEN overwrites and deletes THAT EXACT
-/// open file handle with zero TOCTOU race window on Windows (`share_mode(0)` + `FileDispositionInfo`).
+/// Device and file ID of the actual read handle. A file replaced with an
+/// identical copy between import and cleanup is still a different original.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceIdentity {
+    volume: u64,
+    id: u64,
+    linked: bool,
+}
+
+pub(crate) fn source_identity(file: &std::fs::File) -> std::io::Result<SourceIdentity> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is borrowed from a live File and info is a valid writable buffer.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(SourceIdentity {
+            volume: u64::from(info.dwVolumeSerialNumber),
+            id: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            linked: info.nNumberOfLinks != 1
+                || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+        })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        Ok(SourceIdentity {
+            volume: meta.dev(),
+            id: meta.ino(),
+            linked: meta.nlink() != 1,
+        })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
 pub fn verified_secure_delete_file(
     path: &Path,
     expected_len: u64,
     expected_sha256: &[u8; 32],
+) -> VerifiedShredOutcome {
+    verified_delete_original(path, expected_len, expected_sha256, None, || Ok(()))
+}
+
+// Keep both handles live until deletion. The caller can protect and verify the
+// committed copy after checking the source, before any destructive operation.
+pub(crate) fn verified_delete_original<G>(
+    path: &Path,
+    expected_len: u64,
+    expected_sha256: &[u8; 32],
+    expected_identity: Option<SourceIdentity>,
+    protect_copy: impl FnOnce() -> Result<G, String>,
 ) -> VerifiedShredOutcome {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -337,6 +391,7 @@ pub fn verified_secure_delete_file(
             .read(true)
             .write(true)
             .access_mode(0x8000_0000 | 0x4000_0000 | 0x0001_0000)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
             .share_mode(0)
             .open(path)
     };
@@ -352,6 +407,20 @@ pub fn verified_secure_delete_file(
             ));
         }
     };
+
+    let identity = match source_identity(&file) {
+        Ok(identity) => identity,
+        Err(e) => return VerifiedShredOutcome::Failed(format!("无法核实原文件身份，已保留: {e}")),
+    };
+    if identity.linked
+        || expected_identity.is_some_and(|original| original.linked)
+        || std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
+    {
+        return VerifiedShredOutcome::SkippedLinked;
+    }
+    if expected_identity.is_some_and(|original| original != identity) {
+        return VerifiedShredOutcome::SkippedChanged;
+    }
 
     let actual_len = match file.metadata() {
         Ok(m) => m.len(),
@@ -386,63 +455,68 @@ pub fn verified_secure_delete_file(
         return VerifiedShredOutcome::SkippedChanged;
     }
 
-    // Verified identical under exclusive lock -> overwrite in-place on the SAME open handle
-    if expected_len > 0 && file.seek(SeekFrom::Start(0)).is_ok() {
+    let _copy_guard = match protect_copy() {
+        Ok(guard) => guard,
+        Err(message) => return VerifiedShredOutcome::Failed(message),
+    };
+
+    // Do not report a successful shred if an overwrite failed.
+    if expected_len > 0 {
+        if let Err(e) = file.seek(SeekFrom::Start(0)) {
+            return VerifiedShredOutcome::Failed(format!("无法定位原文件: {e}"));
+        }
         let mut remaining = expected_len;
         while remaining > 0 {
             let n = remaining.min(buf.len() as u64) as usize;
             OsRng.fill_bytes(&mut buf[..n]);
-            if file.write_all(&buf[..n]).is_err() {
-                break;
+            if let Err(e) = file.write_all(&buf[..n]) {
+                return VerifiedShredOutcome::Failed(format!("原件覆写未完成: {e}"));
             }
             remaining -= n as u64;
         }
-        let _ = file.sync_all();
+        if let Err(e) = file.sync_all() {
+            return VerifiedShredOutcome::Failed(format!("原件覆写未能同步: {e}"));
+        }
     }
 
     #[cfg(windows)]
     {
-        use std::ffi::c_void;
         use std::os::windows::io::AsRawHandle;
-
-        #[repr(C)]
-        struct FileDispositionInfo {
-            delete_file: u8,
-        }
-
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn SetFileInformationByHandle(
-                hFile: *mut c_void,
-                FileInformationClass: u32,
-                lpFileInformation: *const c_void,
-                dwBufferSize: u32,
-            ) -> i32;
-        }
-
-        let info = FileDispositionInfo { delete_file: 1 };
-        // FileDispositionInfo = 4
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+        };
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: both the handle and the correctly sized disposition request
+        // stay alive for the call. Do not retry by path after closing this handle.
         let ok = unsafe {
             SetFileInformationByHandle(
                 file.as_raw_handle(),
-                4,
-                (&info as *const FileDispositionInfo).cast::<c_void>(),
-                std::mem::size_of::<FileDispositionInfo>() as u32,
+                FileDispositionInfo,
+                (&info as *const FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of_val(&info) as u32,
             )
         };
-        drop(file);
         if ok != 0 {
-            return VerifiedShredOutcome::Deleted;
-        }
-        match std::fs::remove_file(path) {
-            Ok(()) => VerifiedShredOutcome::Deleted,
-            Err(e) => VerifiedShredOutcome::Failed(format!("删除原文件失败: {e}")),
+            VerifiedShredOutcome::Deleted
+        } else {
+            VerifiedShredOutcome::Failed(format!(
+                "删除原文件失败: {}",
+                std::io::Error::last_os_error()
+            ))
         }
     }
 
     #[cfg(not(windows))]
     {
-        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if !std::fs::symlink_metadata(path)
+                .is_ok_and(|m| m.is_file() && m.dev() == identity.volume && m.ino() == identity.id)
+            {
+                return VerifiedShredOutcome::SkippedChanged;
+            }
+        }
         match std::fs::remove_file(path) {
             Ok(()) => VerifiedShredOutcome::Deleted,
             Err(e) => VerifiedShredOutcome::Failed(format!("删除原文件失败: {e}")),

@@ -52,6 +52,14 @@ These screenshots show the English Windows app with a separate demo vault. The l
 | Edit text | Preview Markdown alongside the source, format JSON, and preserve supported text encodings when saving. |
 | Manage the vault | Set an idle timeout, check file integrity, and generate an offline recovery key. |
 
+### Import filters and original files
+
+- Open **Settings → Import** on the desktop and save your changes. The encrypted vault index stores the rules for that vault. The next desktop or WebUI import uses them, including individual file selections and folder drops.
+- By default RustVault skips `.DS_Store`, `Thumbs.db`, `desktop.ini`, `ehthumbs.db` and `ehthumbs_vista.db`. You can turn this off. Additional macOS metadata and names starting with a dot have separate switches, so `.env` and `.git` are included by default.
+- Enter one file or folder name per line, such as `*.tmp`, `backup-??.log` or `node_modules`. Matches ignore case. Use `*` for any number of characters and `?` for one. A matching folder and its contents are skipped together and reported once. WebUI sends relative paths to the vault host for filtering before uploading file contents. Excluded contents stay on the browser's device.
+- Select **View Details** after import or **Last import report** in the sidebar. Search by name or path to see skipped items, reasons and any cleanup issues. Each window keeps only the latest report with skips or cleanup issues in memory for the unlocked session. You can clear it at any time.
+- If you select shredding, the desktop app reads each vault copy back and checks the original before overwriting and deleting it. Large files take longer to verify. Skipped files, changed or replaced originals, files with additional hard links and nonempty folders remain in place.
+
 ### Search and tags
 
 - Press `Ctrl+F` or tap the magnifying glass to search part of a file name, folder name, or tag. Search covers the entire vault at the root and includes subfolders inside a folder. You can limit it to the current folder or switch to the entire vault. Results show the parent path.

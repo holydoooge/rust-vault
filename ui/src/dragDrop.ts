@@ -1,12 +1,19 @@
+import type { ImportSkip } from "./types";
+
 export interface DroppedUploadFile {
   file: File;
   relativePath: string | null;
 }
 
-export interface ExtractedDropResult {
+export interface DroppedGroup {
   files: DroppedUploadFile[];
   emptyDirs: string[];
+}
+
+export interface ExtractedDropResult {
+  groups: DroppedGroup[];
   folderCount: number;
+  skippedItems: ImportSkip[];
 }
 
 interface WebkitEntry {
@@ -38,8 +45,6 @@ type DataTransferItemWithEntry = DataTransferItem & {
   webkitGetAsEntry?: () => WebkitEntry | null;
 };
 
-const OS_JUNK_FILES = new Set(["thumbs.db", "desktop.ini", ".ds_store"]);
-
 export function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
   if (!dt) return false;
   if (dt.types && Array.from(dt.types).includes("Files")) {
@@ -60,7 +65,7 @@ function readFileEntry(entry: WebkitFileEntry): Promise<File | null> {
   });
 }
 
-async function readAllDirectoryEntries(dir: WebkitDirectoryEntry): Promise<WebkitEntry[]> {
+async function readAllDirectoryEntries(dir: WebkitDirectoryEntry, path: string, skipped: ImportSkip[]): Promise<WebkitEntry[]> {
   const reader = dir.createReader();
   const all: WebkitEntry[] = [];
   // Chromium / Edge return at most 100 entries per readEntries() call; loop until empty.
@@ -68,7 +73,10 @@ async function readAllDirectoryEntries(dir: WebkitDirectoryEntry): Promise<Webki
     const batch = await new Promise<WebkitEntry[]>((resolve) => {
       reader.readEntries(
         (entries) => resolve(entries),
-        () => resolve([])
+        () => {
+          skipped.push({ path, is_folder: true, reason: "incomplete_folder" });
+          resolve([]);
+        }
       );
     });
     if (batch.length === 0) break;
@@ -82,14 +90,17 @@ async function walkEntry(
   parentPrefix: string,
   files: DroppedUploadFile[],
   emptyDirs: string[],
-  rootName = entry.name
+  skipped: ImportSkip[]
 ): Promise<boolean> {
   if (entry.isFile) {
-    if (parentPrefix && OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    const f = await readFileEntry(entry as WebkitFileEntry);
+    if (!f) {
+      skipped.push({
+        path: parentPrefix ? `${parentPrefix}/${entry.name}` : entry.name,
+        is_folder: false, reason: "unreadable",
+      });
       return false;
     }
-    const f = await readFileEntry(entry as WebkitFileEntry);
-    if (!f) return false;
     files.push({
       file: f,
       relativePath: parentPrefix ? `${parentPrefix}/${f.name}` : null,
@@ -98,11 +109,11 @@ async function walkEntry(
   }
 
   if (entry.isDirectory) {
-    const dirPath = parentPrefix ? `${parentPrefix}/${entry.name}` : rootName;
-    const children = await readAllDirectoryEntries(entry as WebkitDirectoryEntry);
+    const dirPath = parentPrefix ? `${parentPrefix}/${entry.name}` : entry.name;
+    const children = await readAllDirectoryEntries(entry as WebkitDirectoryEntry, dirPath, skipped);
     let hasMaterializedChild = false;
     for (const child of children) {
-      const childAdded = await walkEntry(child, dirPath, files, emptyDirs);
+      const childAdded = await walkEntry(child, dirPath, files, emptyDirs, skipped);
       if (childAdded) hasMaterializedChild = true;
     }
     if (!hasMaterializedChild) {
@@ -123,9 +134,10 @@ export async function extractDroppedEntries(
   dt: DataTransfer | null | undefined
 ): Promise<ExtractedDropResult> {
   if (!dt) {
-    return { files: [], emptyDirs: [], folderCount: 0 };
+    return { groups: [], folderCount: 0, skippedItems: [] };
   }
 
+  const skippedItems: ImportSkip[] = [];
   const entries: WebkitEntry[] = [];
   const itemFallbackFiles: File[] = [];
 
@@ -146,45 +158,31 @@ export async function extractDroppedEntries(
   const fallbackFiles = dt.files ? Array.from(dt.files) : [];
 
   if (entries.length > 0) {
-    const files: DroppedUploadFile[] = [];
-    const emptyDirs: string[] = [];
+    const groups: DroppedGroup[] = [{ files: [], emptyDirs: [] }];
     let folderCount = 0;
-
-    // Dropping results from different source locations can yield identical root
-    // paths. The multipart API groups parts by relative path within a request.
-    // Give each distinct tree its own prefix, including its empty directories.
-    const reserved = new Set(entries.map((e) => e.name.trim().toLowerCase()));
-    const nextNumber = new Map<string, number>();
+    // Keep original names through filtering. Directory prefixes can be shared
+    // within a group, but two dropped roots with the same name need separate
+    // groups. The vault allocates destination suffixes after filtering.
+    const seen = new Map<string, number>();
     for (const entry of entries) {
-      let rootName = entry.name.trim();
+      let index = 0;
       if (entry.isDirectory) {
-        folderCount += 1;
-        const key = rootName.toLowerCase();
-        const next = nextNumber.get(key);
-        if (next === undefined) {
-          nextNumber.set(key, 1);
-        } else {
-          const match = /^(.+) \(([1-9]\d{0,9})\)$/.exec(rootName);
-          const stem = Array.from(match?.[1] ?? rootName);
-          let n = Math.max(next, match ? Number(match[2]) + 1 : 1);
-          do {
-            const suffix = ` (${n++})`;
-            rootName = stem.slice(0, 255 - suffix.length).join("") + suffix;
-          } while (reserved.has(rootName.toLowerCase()));
-          reserved.add(rootName.toLowerCase());
-          nextNumber.set(key, n);
-        }
+        folderCount++;
+        const key = entry.name.trim().toLowerCase();
+        index = seen.get(key) ?? 0;
+        seen.set(key, index + 1);
       }
-      await walkEntry(entry, "", files, emptyDirs, rootName);
+      const group = groups[index] ??= { files: [], emptyDirs: [] };
+      await walkEntry(entry, "", group.files, group.emptyDirs, skippedItems);
     }
     for (const f of itemFallbackFiles) {
       const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
-      files.push({
+      groups[0].files.push({
         file: f,
         relativePath: rel && rel.includes("/") ? rel : null,
       });
     }
-    return { files, emptyDirs, folderCount };
+    return { groups, folderCount, skippedItems };
   }
 
   const list = itemFallbackFiles.length > 0 ? itemFallbackFiles : fallbackFiles;
@@ -202,8 +200,8 @@ export async function extractDroppedEntries(
     }
   }
   return {
-    files,
-    emptyDirs: [],
+    groups: [{ files, emptyDirs: [] }],
     folderCount: topFolders.size,
+    skippedItems,
   };
 }

@@ -209,12 +209,10 @@ async fn local_imports_return_committed_names_and_preserve_separate_directory_tr
             .import_local_folder(source.path().join("A"), None, false, |_| {})
             .await
             .unwrap();
-        assert_eq!(result.root_folder.name, expected);
+        let root = result.root_folder.unwrap();
+        assert_eq!(root.name, expected);
         assert_eq!(
-            v.list_contents(Some(&result.root_folder.id), None, None)
-                .unwrap()
-                .files[0]
-                .name,
+            v.list_contents(Some(&root.id), None, None).unwrap().files[0].name,
             "same.txt"
         );
     }

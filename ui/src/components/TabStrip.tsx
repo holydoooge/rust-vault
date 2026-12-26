@@ -21,11 +21,16 @@ interface Props<Id extends string> {
 
 export function TabStrip<Id extends string>({ id, label, tabs, active, onSelect, busy, page }: Props<Id>) {
   const { locale } = useI18n();
+  // Five settings tabs fit in one row in Chinese. Use two balanced rows
+  // for longer labels when the main pane is narrow.
+  const fiveTabs = page && tabs.length === 5;
+  const twoRows = fiveTabs && locale !== "zh-CN";
+  const pageGrid = fiveTabs
+    ? (twoRows ? "grid-cols-6" : "grid-cols-[auto_auto_auto_auto_auto]")
+    : (locale === "zh-CN" ? "grid-cols-4" : "grid-cols-2");
   return (
     <div role="tablist" aria-label={label}
-      className={page ? `grid @min-[520px]:flex @min-[520px]:px-3 border-b border-zinc-800/80 bg-zinc-900/25 shrink-0 ${
-        locale === "zh-CN" ? "grid-cols-4" : "grid-cols-2"
-      }` : `grid gap-1 p-1 rounded-xl bg-zinc-950/80 border border-zinc-800/90 ${
+      className={page ? `grid ${pageGrid} @min-[520px]:flex @min-[520px]:px-3 border-b border-zinc-800/80 bg-zinc-900/25 shrink-0` : `grid gap-1 p-1 rounded-xl bg-zinc-950/80 border border-zinc-800/90 ${
         locale === "zh-CN" ? "grid-cols-4" : "grid-cols-2 min-[620px]:grid-cols-4"
       }`}>
       {tabs.map(({ id: key, label, icon: TabIcon, badge, badgeTitle }, index) => (
@@ -41,7 +46,7 @@ export function TabStrip<Id extends string>({ id, label, tabs, active, onSelect,
             onSelect?.(tabs[next].id);
             document.getElementById(`${id}-${tabs[next].id}`)?.focus();
           }}
-          className={page ? `relative flex items-center justify-center min-w-0 gap-2 h-11 @min-[520px]:h-12 px-1 @min-[520px]:px-3 @min-[700px]:px-4 text-xs @min-[700px]:text-sm font-medium cursor-pointer disabled:cursor-default border-b-2 transition-colors ${
+          className={page ? `relative flex items-center justify-center min-w-0 gap-2 h-11 @min-[520px]:h-12 px-1 ${twoRows ? (index < 3 ? "col-span-2" : "col-span-3") : ""} @min-[520px]:px-3 @min-[700px]:px-4 text-xs @min-[700px]:text-sm font-medium cursor-pointer disabled:cursor-default border-b-2 transition-colors ${
             active === key ? "text-emerald-300 border-emerald-500" : "text-zinc-400 border-transparent hover:text-zinc-100 hover:bg-zinc-800/40"
           }` : `relative flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-1 py-2 text-[11px] sm:text-xs font-medium cursor-pointer disabled:cursor-default ${
             active === key ? "bg-zinc-800 text-emerald-300 shadow-sm" : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60"

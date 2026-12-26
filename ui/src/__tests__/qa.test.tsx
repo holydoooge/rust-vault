@@ -54,6 +54,8 @@ const mockVaultApi = vi.hoisted(() => ({
   cancelHealthCheck: vi.fn(async () => true),
   onHealthCheckProgress: vi.fn(async (_cb: (p: any) => void) => () => {}),
   updateConfig: vi.fn(),
+  getImportSettings: vi.fn(),
+  setImportSettings: vi.fn(),
   list: vi.fn(),
   updateTags: vi.fn(),
   createFolder: vi.fn(),
@@ -310,6 +312,10 @@ async function enterSelection(user: ReturnType<typeof userEvent.setup>, label = 
 beforeEach(() => {
   vi.clearAllMocks();
   mockVaultApi.isDesktop.mockReturnValue(true);
+  mockVaultApi.getImportSettings.mockResolvedValue({
+    skip_system_files: true, skip_macos_metadata: false, skip_dot_names: false, patterns: [], show_skipped: true,
+  });
+  mockVaultApi.setImportSettings.mockImplementation(async settings => settings);
   mockVaultApi.getLibraryPreferences.mockResolvedValue(standardPrefs);
   mockVaultApi.setLibraryPreferences.mockResolvedValue(undefined);
   mockVaultApi.previewRename.mockResolvedValue([]);
@@ -2689,7 +2695,7 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     expect(mockVaultApi.importLocalPaths).not.toHaveBeenCalled();
   });
 
-  it("recursively extracts nested folders, paginated >100 entries, empty folders and skips OS junk in extractDroppedEntries", async () => {
+  it("recursively extracts folders, paginated entries and empty directories without bypassing the shared import filter", async () => {
     const makeFileEntry = (name: string) => ({
       isFile: true as const,
       isDirectory: false as const,
@@ -2720,8 +2726,10 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
       files: [],
     } as unknown as DataTransfer);
     expect(repeated.folderCount).toBe(4);
-    expect(repeated.files.map((f) => f.relativePath)).toEqual(["Album/a.jpg", "Album (2)/b.jpg"]);
-    expect(repeated.emptyDirs).toEqual(["Album (2)/Empty", "album (1)", "ALBUM (3)"]);
+    expect(repeated.groups.map(g => g.files.map(f => f.relativePath))).toEqual([
+      ["Album/a.jpg"], ["Album/b.jpg"], [],
+    ]);
+    expect(repeated.groups.map(g => g.emptyDirs)).toEqual([["album (1)"], ["Album/Empty"], ["ALBUM"]]);
 
     const emptySub = makeDirEntry("EmptySub", []);
     const nestedDir = makeDirEntry("Sub", [[makeFileEntry("deep.md")]]);
@@ -2742,10 +2750,11 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
 
     const extracted = await extractDroppedEntries(dt);
     expect(extracted.folderCount).toBe(1);
-    expect(extracted.emptyDirs).toEqual(["Album/EmptySub"]);
-    expect(extracted.files.map((x) => x.relativePath ?? x.file.name)).toEqual([
+    expect(extracted.groups[0].emptyDirs).toEqual(["Album/EmptySub"]);
+    expect(extracted.groups[0].files.map((x) => x.relativePath ?? x.file.name)).toEqual([
       "readme.txt",
       "Album/p1.jpg",
+      "Album/Thumbs.db",
       "Album/p2.jpg",
       "Album/Sub/deep.md",
     ]);
@@ -2762,7 +2771,7 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
       idle_remaining_secs: 900,
       state: "unlocked",
     });
-    mockVaultApi.uploadWebFiles.mockResolvedValue([sampleActiveFile]);
+    mockVaultApi.uploadWebFiles.mockResolvedValue({ files_imported: 1, folders_created: 0, skipped_items: [], show_skipped: true });
 
     renderWithDialog(<App />);
     await screen.findByText("notes.md");
@@ -2792,10 +2801,9 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     await user.click(await screen.findByRole("button", { name: /导入当前目录/ }));
     await waitFor(() =>
       expect(mockVaultApi.uploadWebFiles).toHaveBeenCalledWith(
-        [{ file: droppedFile, relativePath: null }],
+        [{ files: [{ file: droppedFile, relativePath: null }], emptyDirs: [] }],
         null,
-        expect.any(Function),
-        []
+        expect.any(Function)
       )
     );
     expect(await screen.findByText(/已拖入流式加密上传 1 个文件/)).toBeInTheDocument();
@@ -2815,7 +2823,7 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     expect(next.getByRole("treeitem", { name: "根目录 (/)" })).toHaveAttribute("aria-selected", "true");
     await user.click(next.getByRole("button", { name: "导入到这里" }));
     await waitFor(() => expect(mockVaultApi.uploadWebFiles).toHaveBeenCalledWith(
-      [{ file: droppedFile, relativePath: null }], null, expect.any(Function), []
+      [{ files: [{ file: droppedFile, relativePath: null }], emptyDirs: [] }], null, expect.any(Function)
     ));
   });
 });
@@ -6378,6 +6386,103 @@ describe("Library controls and organization tools", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
+  it("saves import filters per vault and validates name patterns before saving", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("tab", { name: "导入设置" }));
+    const panel = within(await screen.findByTestId("import-settings"));
+    expect(panel.getByRole("switch", { name: "跳过常见系统文件" })).toBeChecked();
+    await user.click(panel.getByRole("switch", { name: /macOS/ }));
+    const rules = panel.getByRole("textbox", { name: "自定义忽略规则" });
+    fireEvent.change(rules, { target: { value: "dir/file.tmp" } });
+    expect(panel.getByRole("alert")).toBeInTheDocument();
+    const save = panel.getByRole("button", { name: "保存设置" });
+    expect(save).toBeDisabled();
+    fireEvent.change(rules, { target: { value: " *.tmp \n\n备份?.log " } });
+    await user.click(screen.getByRole("tab", { name: "常规" }));
+    await user.click(screen.getByRole("tab", { name: "导入设置" }));
+    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    expect(mockVaultApi.setImportSettings).toHaveBeenCalledWith({
+      skip_system_files: true, skip_macos_metadata: true, skip_dot_names: false,
+      patterns: ["*.tmp", "备份?.log"], show_skipped: true,
+    });
+    expect(await screen.findByText("已保存，下次导入时生效")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "恢复默认" }));
+    expect(screen.getByRole("textbox", { name: "自定义忽略规则" })).toHaveValue("");
+    expect(screen.getByRole("switch", { name: /macOS/ })).not.toBeChecked();
+  });
+
+  it("shows the verification phase after encryption and keeps muted skips available in the sidebar", async () => {
+    const user = userEvent.setup();
+    let encrypted!: () => void;
+    let finish!: () => void;
+    mockVaultApi.onImportProgress.mockImplementationOnce(async cb => {
+      encrypted = () => cb({ current_name: "", completed_files: 1, total_files: 1 });
+      return () => {};
+    });
+    mockVaultApi.pickLocalFilesToImport.mockResolvedValueOnce(["C:\\Demo\\a.txt", "C:\\Demo\\.DS_Store"]);
+    mockVaultApi.importLocalFilesDetailed.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({
+        entries: [sampleActiveFile], skipped: 1, show_skipped: false,
+        skipped_items: [{ path: ".DS_Store", is_folder: false, reason: "system_file" }],
+        shred_report: { requested: true, deleted_count: 1, skipped_changed: [], skipped_linked: [], failed_paths: [] },
+      });
+    }));
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await user.click(screen.getByRole("button", { name: "加密导入" }));
+    await user.click(screen.getByRole("checkbox", { name: /导入后粉碎已入库的原件/ }));
+    await user.click(screen.getByRole("button", { name: "选择文件..." }));
+    await user.click(await screen.findByRole("button", { name: "导入并粉碎原文件" }));
+    await waitFor(() => expect(mockVaultApi.importLocalFilesDetailed).toHaveBeenCalled());
+    act(() => encrypted());
+    expect(screen.getByText(/正在校验入库副本/)).toBeInTheDocument();
+    await act(async () => finish());
+    await screen.findByText(/已加密导入 1 个文件/);
+    expect(screen.queryByText(/正在校验入库副本|已跳过 1 项/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "最近导入明细" }));
+    expect(screen.getByText(".DS_Store")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "清除记录" }));
+    expect(screen.queryByRole("button", { name: "最近导入明细" })).toBeNull();
+  });
+
+  it("shows searchable import skips, separates retained sources and forgets the report on lock", async () => {
+    const user = userEvent.setup();
+    let lock!: () => void;
+    mockVaultApi.onDesktopLocked.mockImplementationOnce(async cb => { lock = cb; return () => {}; });
+    mockVaultApi.pickLocalFolderToImport.mockResolvedValueOnce("C:\\Demo\\Album");
+    mockVaultApi.importLocalFolder.mockResolvedValueOnce({
+      root_folder: { ...sampleFolder, name: "Album" }, files_imported: 1, folders_created: 1,
+      skipped: 2, show_skipped: true, skipped_items: [
+        { path: "Album/.DS_Store", is_folder: false, reason: "system_file" },
+        { path: "Album/Build", is_folder: true, reason: "custom_pattern" },
+      ],
+      shred_report: { requested: true, deleted_count: 0, skipped_changed: [], skipped_linked: ["Album/file.txt"], failed_paths: [] },
+    });
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await user.click(screen.getByRole("button", { name: "加密导入" }));
+    await user.click(screen.getByRole("button", { name: /选择整个文件夹/ }));
+    expect(await screen.findByText(/已跳过 2 项/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "查看详情" }));
+    const dialog = within(screen.getByRole("dialog", { name: "导入明细" }));
+    expect(dialog.getByText("Album/.DS_Store")).toBeInTheDocument();
+    expect(dialog.getByText("常见系统文件")).toBeInTheDocument();
+    expect(dialog.getByText("Album/Build")).toBeInTheDocument();
+    await user.type(dialog.getByRole("searchbox"), "bui");
+    expect(dialog.queryByText("Album/.DS_Store")).toBeNull();
+    await user.click(dialog.getByRole("button", { name: /原件清理/ }));
+    expect(dialog.getByText("Album/file.txt")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "最近导入明细" }));
+    expect(screen.getByText("Album/.DS_Store")).toBeInTheDocument();
+    act(() => lock());
+    expect(screen.queryByText("Album/.DS_Store")).toBeNull();
+    expect(screen.queryByRole("button", { name: "最近导入明细" })).toBeNull();
+  });
+
   it("shows Settings in the main pane, keeps navigation available and clears sensitive inputs when leaving", async () => {
     const user = userEvent.setup();
     renderWithDialog(<App />);
@@ -6394,7 +6499,7 @@ describe("Library controls and organization tools", () => {
     const body = within(page).getByRole("tabpanel", { name: "常规" });
     body.scrollTop = 200;
     await user.click(within(page).getByRole("tab", { name: "常规" }));
-    await user.keyboard("{ArrowRight}{ArrowRight}");
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
     expect(within(page).getByRole("tab", { name: "安全与恢复", selected: true })).toHaveFocus();
     expect(within(page).getByRole("tabpanel", { name: "安全与恢复" })).toBe(body);
     expect(body.scrollTop).toBe(0);

@@ -247,30 +247,51 @@ export interface ShredReport {
   requested: boolean;
   deleted_count: number;
   skipped_changed: string[];
+  skipped_linked: string[];
   failed_paths: string[];
   paused_reason: string | null;
 }
 
-export interface FilesImportSummary {
+export interface ImportSettings {
+  skip_system_files: boolean;
+  skip_macos_metadata: boolean;
+  skip_dot_names: boolean;
+  patterns: string[];
+  show_skipped: boolean;
+}
+
+export type SkipReason = "system_file" | "macos_metadata" | "dot_name" | "custom_pattern"
+  | "link" | "unreadable" | "incomplete_folder" | "unsupported" | "invalid_name";
+
+export interface ImportSkip {
+  path: string;
+  reason: SkipReason;
+  is_folder: boolean;
+}
+
+export interface ImportOutcome {
+  skipped_items: ImportSkip[];
+  show_skipped: boolean;
+  shred_report?: ShredReport | null;
+}
+
+export interface FilesImportSummary extends ImportOutcome {
   entries: FileEntry[];
-  shred_report?: ShredReport | null;
+  skipped: number;
 }
 
-export interface FolderImportSummary {
-  root_folder: FolderEntry;
-  folders_created: number;
+export interface WebImportSummary extends ImportOutcome {
   files_imported: number;
-  total_bytes: number;
-  skipped: number;
-  shred_report?: ShredReport | null;
+  folders_created: number;
 }
 
-export interface PathsImportSummary {
-  files_imported: number;
-  folders_created: number;
+export interface PathsImportSummary extends WebImportSummary {
   total_bytes: number;
   skipped: number;
-  shred_report?: ShredReport | null;
+}
+
+export interface FolderImportSummary extends PathsImportSummary {
+  root_folder: FolderEntry | null;
 }
 
 export interface TextReadResponse {

@@ -866,7 +866,7 @@ mod tests {
                 mk_file("f-early", Some("child"), "early.txt", 10, t0),
                 mk_file("f-later", Some("child"), "later.txt", 20, t0),
             ],
-            pending_purge_blobs: Vec::new(),
+            ..Default::default()
         };
 
         // Delete f-early independently in batch-1
@@ -907,7 +907,7 @@ mod tests {
             revision: 1,
             folders: vec![mk_folder("dir-1", None, "Dir1", t0)],
             files: vec![mk_file("f-1", Some("dir-1"), "doc.txt", 50, t0)],
-            pending_purge_blobs: Vec::new(),
+            ..Default::default()
         };
         let del = plan_soft_delete_folder(&idx, "dir-1", t0, "b1".to_string()).unwrap();
         let res = plan_restore_file(&del.next_index, "f-1", t0 + Duration::seconds(1)).unwrap();
@@ -923,7 +923,7 @@ mod tests {
             revision: 1,
             folders: vec![mk_folder("dir-1", None, "Dir1", t0)],
             files: vec![mk_file("f-active", Some("dir-1"), "alive.txt", 100, t0)],
-            pending_purge_blobs: Vec::new(),
+            ..Default::default()
         };
 
         assert!(matches!(
@@ -950,7 +950,7 @@ mod tests {
             revision: 1,
             folders: vec![mk_folder("d1", None, "D1", t0)],
             files: vec![mk_file("f1", Some("d1"), "a.txt", 12, t0)],
-            pending_purge_blobs: Vec::new(),
+            ..Default::default()
         };
         let empty_plan = plan_empty_trash(&active_only);
         assert!(!empty_plan.changed);
@@ -979,7 +979,7 @@ mod tests {
                 mk_file("f1", Some("c"), "nested.txt", 300, t0),
                 mk_file("f2", None, "root.txt", 100, t0),
             ],
-            pending_purge_blobs: Vec::new(),
+            ..Default::default()
         };
         let idx = plan_soft_delete_folder(&idx, "p", t0, "b1".to_string())
             .unwrap()

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use vault_core::import_rules::ImportSettings;
 use vault_core::models::{
     AudioPlaybackMeta, DuplicateCleanup, DuplicateProgress, DuplicateReport, DuplicateReview,
     DuplicateReviewRequest, ExportSummary, FileDetailsResponse, FileEntry, FileKind,
@@ -646,6 +647,23 @@ async fn set_folder_pinned(
 #[tauri::command]
 async fn delete_folder(state: State<'_, AppState>, folder_id: String) -> Result<usize, String> {
     state.vault.delete_folder(&folder_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+fn get_import_settings(state: State<'_, AppState>) -> Result<ImportSettings, String> {
+    state.vault.import_settings().map_err(err_str)
+}
+
+#[tauri::command]
+async fn set_import_settings(
+    state: State<'_, AppState>,
+    settings: ImportSettings,
+) -> Result<ImportSettings, String> {
+    state
+        .vault
+        .update_import_settings(settings)
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -1420,6 +1438,8 @@ pub fn run() {
             rename_folder,
             set_folder_pinned,
             delete_folder,
+            get_import_settings,
+            set_import_settings,
             import_local_files,
             import_local_files_detailed,
             import_local_folder,

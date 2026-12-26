@@ -1,5 +1,7 @@
 mod access;
 mod duplicates;
+mod imports;
+use crate::import_rules::{ImportFilter, ImportSkip, SkipReason};
 use access::ClientSession;
 #[cfg(test)]
 mod search_benchmark;
@@ -11,9 +13,9 @@ use crate::blob::{
 };
 use crate::crypto::{
     check_file_removable, decode_recovery_key, decrypt_index_bytes, derive_kek,
-    encode_recovery_key, encrypt_index_bytes, random_bytes, random_token_hex, unwrap_master_key,
-    unwrap_master_key_with_recovery, verified_secure_delete_file, wrap_master_key,
-    wrap_master_key_with_recovery, MasterKeys, VaultDirLock, VerifiedShredOutcome,
+    encode_recovery_key, encrypt_index_bytes, random_bytes, random_token_hex, source_identity,
+    unwrap_master_key, unwrap_master_key_with_recovery, wrap_master_key,
+    wrap_master_key_with_recovery, MasterKeys, SourceIdentity, VaultDirLock,
 };
 use crate::error::{VaultError, VaultResult};
 use crate::listing::{self, RevisionMetaSnapshot};
@@ -25,8 +27,8 @@ use crate::models::{
     ExportSummary, FileDetailsResponse, FileEntry, FileKind, FilesImportSummary, FolderEntry,
     FolderImportSummary, GeneratedRecoveryKey, HealthCheckProgress, ImportProgress, KdfParams,
     LanSessionInfo, ListingResponse, PagedListingQuery, PagedListingResponse, PathsImportSummary,
-    RecoveryKeySlot, SalvagedCandidate, ShredReport, TextReadResponse, TrashListingResponse,
-    VaultConfig, VaultHealthReport, VaultIndex, VaultLockState, VaultMeta, VaultStats, VaultStatus,
+    RecoveryKeySlot, SalvagedCandidate, TextReadResponse, TrashListingResponse, VaultConfig,
+    VaultHealthReport, VaultIndex, VaultLockState, VaultMeta, VaultStats, VaultStatus,
     VideoQualitiesResponse,
 };
 use crate::models::{EntryKind, RenameChange, RenameIssue, SearchFilters, TagUpdate};
@@ -39,7 +41,7 @@ use base64::Engine;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -91,8 +93,22 @@ enum VaultState {
     },
 }
 
-type StagedEncryptedFile = (String, Option<String>, String, FileKind, u64, [u8; 32]);
-type DirectoryTreeScan = (Vec<Vec<String>>, Vec<(Vec<String>, PathBuf)>, usize);
+type StagedEncryptedFile = (
+    String,
+    Option<String>,
+    String,
+    FileKind,
+    u64,
+    [u8; 32],
+    Option<SourceIdentity>,
+);
+struct ShredItem {
+    source: PathBuf,
+    identity: Option<SourceIdentity>,
+    len: u64,
+    digest: [u8; 32],
+    blob_id: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct LanSession {
@@ -2715,7 +2731,28 @@ impl VaultManager {
     ) -> VaultResult<StagedEncryptedFile> {
         let initial_mime = detect_mime(clean_name);
         let initial_kind = FileKind::classify(clean_name, &initial_mime);
-        let file_len = std::fs::metadata(source_path)?.len();
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+        }
+        let mut file = opts.open(source_path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || imports::is_link(&metadata) {
+            return Err(VaultError::InvalidInput(
+                "源文件已变化，请重新导入".to_string(),
+            ));
+        }
+        let file_len = metadata.len();
+        let identity = if fsync_blob {
+            source_identity(&file).ok()
+        } else {
+            None
+        };
 
         // Single-pass RAM path for raster images: read once, encrypt main blob + JPEG thumb to staging
         if initial_kind == FileKind::Image
@@ -2723,7 +2760,8 @@ impl VaultManager {
             && file_len > 0
             && file_len <= MAX_IMAGE_THUMB_SOURCE_BYTES
         {
-            let raw = std::fs::read(source_path)?;
+            let mut raw = Vec::with_capacity(file_len as usize);
+            file.read_to_end(&mut raw)?;
             let enc_info = encrypt_stream_to_staging_blob(
                 std::io::Cursor::new(&raw),
                 file_wrap_key,
@@ -2747,10 +2785,10 @@ impl VaultManager {
                 initial_kind,
                 enc_info.plaintext_len,
                 enc_info.plaintext_sha256,
+                identity,
             ));
         }
 
-        let file = File::open(source_path)?;
         let enc_info = encrypt_stream_to_staging_blob(file, file_wrap_key, blobs_dir, fsync_blob)?;
         let sample_opt =
             (!enc_info.header_sample.is_empty()).then_some(enc_info.header_sample.as_slice());
@@ -2787,6 +2825,7 @@ impl VaultManager {
             kind,
             enc_info.plaintext_len,
             enc_info.plaintext_sha256,
+            identity,
         ))
     }
 
@@ -2843,12 +2882,6 @@ impl VaultManager {
     where
         F: FnMut(ImportProgress),
     {
-        if paths.is_empty() {
-            return Ok(FilesImportSummary {
-                entries: Vec::new(),
-                shred_report: None,
-            });
-        }
         let captured_epoch = self.current_session_epoch();
         let captured_dir = self.vault_dir();
         let blobs_dir = captured_dir.join("blobs");
@@ -2875,13 +2908,24 @@ impl VaultManager {
             }
         }
 
-        for p in &paths {
-            self.reject_vault_self_path(p)?;
+        let filter = ImportFilter::new(self.import_settings()?);
+        let mut skipped_items = Vec::new();
+        let mut selected = Vec::with_capacity(paths.len());
+        for path in paths {
+            self.reject_vault_self_path(&path)?;
+            let meta = std::fs::symlink_metadata(&path)?;
+            if let Some(skip) = imports::selected_skip(&path, &meta, &filter) {
+                skipped_items.push(skip);
+            } else if meta.is_file() {
+                selected.push(path);
+            } else {
+                return Err(VaultError::InvalidInput("请选择文件".to_string()));
+            }
         }
 
         let (entries, shred_items, backup_had_warning) = self
             .import_local_files_internal(
-                paths,
+                selected,
                 folder_id,
                 shred_source,
                 captured_epoch,
@@ -2907,6 +2951,9 @@ impl VaultManager {
 
         Ok(FilesImportSummary {
             entries,
+            skipped: skipped_items.len(),
+            skipped_items,
+            show_skipped: filter.settings.show_skipped,
             shred_report,
         })
     }
@@ -2921,7 +2968,7 @@ impl VaultManager {
         captured_dir: &Path,
         blobs_dir: &Path,
         on_progress: &mut F,
-    ) -> VaultResult<(Vec<FileEntry>, Vec<(PathBuf, u64, [u8; 32])>, bool)>
+    ) -> VaultResult<(Vec<FileEntry>, Vec<ShredItem>, bool)>
     where
         F: FnMut(ImportProgress),
     {
@@ -2933,7 +2980,7 @@ impl VaultManager {
 
         let mut imported = Vec::with_capacity(total_files);
         let mut pending_entries: Vec<FileEntry> = Vec::new();
-        let mut verified_shred_items: Vec<(PathBuf, u64, [u8; 32])> = Vec::new();
+        let mut verified_shred_items: Vec<ShredItem> = Vec::new();
         let mut backup_had_warning = false;
 
         let cleanup_pending = |pending: &mut Vec<FileEntry>, bdir: &Path, mgr: &VaultManager| {
@@ -3005,7 +3052,7 @@ impl VaultManager {
             .await
             .map_err(|e| VaultError::Internal(e.to_string()));
 
-            let (blob_id, thumb_blob_id, mime, kind, size, sha256) = match enc_res {
+            let (blob_id, thumb_blob_id, mime, kind, size, sha256, identity) = match enc_res {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
                     cleanup_pending(&mut pending_entries, blobs_dir, self);
@@ -3022,6 +3069,15 @@ impl VaultManager {
                 self.register_in_flight_blob(tid);
             }
 
+            if shred_source {
+                verified_shred_items.push(ShredItem {
+                    source: source_path,
+                    identity,
+                    len: size,
+                    digest: sha256,
+                    blob_id: blob_id.clone(),
+                });
+            }
             let now = Utc::now();
             let entry = FileEntry {
                 id: Uuid::new_v4().to_string(),
@@ -3039,9 +3095,6 @@ impl VaultManager {
                 delete_batch_id: None,
             };
             pending_entries.push(entry);
-            if shred_source {
-                verified_shred_items.push((source_path, size, sha256));
-            }
 
             // For non-shred bulk imports, checkpoint every 64 files; for shred_source, wait until ALL
             // files are encrypted & committed before shredding ANY source file!
@@ -3084,71 +3137,6 @@ impl VaultManager {
         Ok((imported, verified_shred_items, backup_had_warning))
     }
 
-    async fn execute_verified_shred_phase(
-        &self,
-        items: Vec<(PathBuf, u64, [u8; 32])>,
-        captured_epoch: u64,
-        captured_dir: &Path,
-        backup_had_warning: bool,
-    ) -> ShredReport {
-        if items.is_empty() {
-            return ShredReport {
-                requested: true,
-                ..Default::default()
-            };
-        }
-        if self.current_session_epoch() != captured_epoch || self.vault_dir() != captured_dir {
-            return ShredReport {
-                requested: true,
-                paused_reason: Some(
-                    "保险箱已切换或锁定，已暂停清理源文件并保留全部原件".to_string(),
-                ),
-                ..Default::default()
-            };
-        }
-        if backup_had_warning || self.shared.backup_warning.read().unwrap().is_some() {
-            return ShredReport {
-                requested: true,
-                paused_reason: Some(
-                    "元数据冗余备份写入异常，为保障安全已自动暂停删除原文件，全部原件已保留"
-                        .to_string(),
-                ),
-                ..Default::default()
-            };
-        }
-
-        tokio::task::spawn_blocking(move || {
-            let mut report = ShredReport {
-                requested: true,
-                ..Default::default()
-            };
-            for (path, expected_len, expected_sha256) in items {
-                match verified_secure_delete_file(&path, expected_len, &expected_sha256) {
-                    VerifiedShredOutcome::Deleted => report.deleted_count += 1,
-                    VerifiedShredOutcome::SkippedChanged => {
-                        report
-                            .skipped_changed
-                            .push(path.to_string_lossy().to_string());
-                    }
-                    VerifiedShredOutcome::Failed(reason) => {
-                        report.failed_paths.push(format!(
-                            "{}（{}）",
-                            path.to_string_lossy(),
-                            reason
-                        ));
-                    }
-                }
-            }
-            report
-        })
-        .await
-        .unwrap_or_else(|e| ShredReport {
-            requested: true,
-            paused_reason: Some(format!("原件清理任务异常：{e}")),
-            ..Default::default()
-        })
-    }
-
     /// Unified local import for arbitrary dropped/selected paths (single files, multiple files,
     /// single folders, multiple folders, or mixed files + folders in one operation).
     /// Automatically deduplicates overlapping parent-folder + child-file selections and defers
@@ -3163,16 +3151,6 @@ impl VaultManager {
     where
         F: FnMut(ImportProgress),
     {
-        if paths.is_empty() {
-            return Ok(PathsImportSummary {
-                files_imported: 0,
-                folders_created: 0,
-                total_bytes: 0,
-                skipped: 0,
-                shred_report: None,
-            });
-        }
-
         let captured_epoch = self.current_session_epoch();
         let captured_dir = self.vault_dir();
         let blobs_dir = captured_dir.join("blobs");
@@ -3200,20 +3178,40 @@ impl VaultManager {
         }
 
         let mut seen: HashSet<PathBuf> = HashSet::new();
-        let mut raw_files: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut raw_files = Vec::new();
         let mut raw_dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut skipped = 0usize;
+        let filter = Arc::new(ImportFilter::new(self.import_settings()?));
+        let mut skipped_items = Vec::new();
 
         for path in paths {
+            self.reject_vault_self_path(&path)?;
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(_) => {
+                    skipped_items.push(ImportSkip {
+                        path: imports::label(&path),
+                        is_folder: false,
+                        reason: SkipReason::Unreadable,
+                    });
+                    continue;
+                }
+            };
+            if imports::is_link(&meta) {
+                skipped_items.push(ImportSkip {
+                    path: imports::label(&path),
+                    is_folder: meta.is_dir(),
+                    reason: SkipReason::Link,
+                });
+                continue;
+            }
             let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             if !seen.insert(canon.clone()) {
                 continue;
             }
-            self.reject_vault_self_path(&path)?;
-            match std::fs::metadata(&path) {
-                Ok(meta) if meta.is_file() => raw_files.push((path, canon)),
-                Ok(meta) if meta.is_dir() => raw_dirs.push((path, canon)),
-                _ => skipped += 1,
+            if meta.is_dir() {
+                raw_dirs.push((path, canon));
+            } else {
+                raw_files.push((path, canon, meta));
             }
         }
 
@@ -3228,16 +3226,22 @@ impl VaultManager {
             })
             .collect();
         let top_canon_dirs: Vec<PathBuf> = dir_paths.iter().map(|(_, c)| c.clone()).collect();
-        let file_paths: Vec<PathBuf> = raw_files
-            .into_iter()
-            .filter(|(_, c)| !top_canon_dirs.iter().any(|d| c.starts_with(d)))
-            .map(|(orig, _)| orig)
-            .collect();
+        let mut file_paths = Vec::new();
+        for (path, canon, meta) in raw_files {
+            if top_canon_dirs.iter().any(|d| canon.starts_with(d)) {
+                continue;
+            }
+            if let Some(item) = imports::selected_skip(&path, &meta, &filter) {
+                skipped_items.push(item);
+            } else {
+                file_paths.push(path);
+            }
+        }
 
         let mut files_imported = 0usize;
         let mut folders_created = 0usize;
         let mut total_bytes = 0u64;
-        let mut all_shred_items: Vec<(PathBuf, u64, [u8; 32])> = Vec::new();
+        let mut all_shred_items: Vec<ShredItem> = Vec::new();
         let mut dirs_to_cleanup: Vec<PathBuf> = Vec::new();
         let mut backup_had_warning = false;
 
@@ -3264,7 +3268,9 @@ impl VaultManager {
         for (dir, _) in dir_paths {
             let (summary, shred_items, warn) = self
                 .import_local_folder_internal(
-                    dir.clone(),
+                    Arc::clone(&filter),
+                    &mut dirs_to_cleanup,
+                    dir,
                     target_folder_id.clone(),
                     shred_source,
                     captured_epoch,
@@ -3276,9 +3282,8 @@ impl VaultManager {
             files_imported += summary.files_imported;
             folders_created += summary.folders_created;
             total_bytes += summary.total_bytes;
-            skipped += summary.skipped;
+            skipped_items.extend(summary.skipped_items);
             all_shred_items.extend(shred_items);
-            dirs_to_cleanup.push(dir);
             if warn {
                 backup_had_warning = true;
             }
@@ -3294,16 +3299,11 @@ impl VaultManager {
                 )
                 .await;
             if report.skipped_changed.is_empty()
+                && report.skipped_linked.is_empty()
                 && report.failed_paths.is_empty()
                 && report.paused_reason.is_none()
             {
-                let cleanup_dirs = dirs_to_cleanup;
-                let _ = tokio::task::spawn_blocking(move || {
-                    for d in cleanup_dirs {
-                        remove_empty_dirs_recursive(&d);
-                    }
-                })
-                .await;
+                imports::remove_imported_empty_dirs(dirs_to_cleanup).await;
             }
             Some(report)
         } else {
@@ -3314,7 +3314,9 @@ impl VaultManager {
             files_imported,
             folders_created,
             total_bytes,
-            skipped,
+            skipped: skipped_items.len(),
+            skipped_items,
+            show_skipped: filter.settings.show_skipped,
             shred_report,
         })
     }
@@ -3519,8 +3521,8 @@ impl VaultManager {
         Ok((current_parent, created))
     }
 
-    /// Recursively imports an entire local Windows directory into the vault, preserving nested
-    /// subfolder structure, skipping symlinks and OS junk files (`Thumbs.db`, `desktop.ini`, `.DS_Store`).
+    /// Import a local tree using the vault's current filter snapshot. Skips are
+    /// reported with relative paths. Never shred a source that was not imported.
     pub async fn import_local_folder<F>(
         &self,
         source_dir: PathBuf,
@@ -3535,9 +3537,13 @@ impl VaultManager {
         let captured_dir = self.vault_dir();
         let blobs_dir = captured_dir.join("blobs");
 
+        let filter = Arc::new(ImportFilter::new(self.import_settings()?));
+        let mut dirs_to_cleanup = Vec::new();
         let (mut summary, shred_items, backup_had_warning) = self
             .import_local_folder_internal(
-                source_dir.clone(),
+                filter,
+                &mut dirs_to_cleanup,
+                source_dir,
                 parent_folder_id,
                 shred_source,
                 captured_epoch,
@@ -3557,13 +3563,11 @@ impl VaultManager {
                 )
                 .await;
             if report.skipped_changed.is_empty()
+                && report.skipped_linked.is_empty()
                 && report.failed_paths.is_empty()
                 && report.paused_reason.is_none()
             {
-                let cleanup_dir = source_dir;
-                let _ =
-                    tokio::task::spawn_blocking(move || remove_empty_dirs_recursive(&cleanup_dir))
-                        .await;
+                imports::remove_imported_empty_dirs(dirs_to_cleanup).await;
             }
             summary.shred_report = Some(report);
         }
@@ -3574,6 +3578,8 @@ impl VaultManager {
     #[allow(clippy::too_many_arguments)]
     async fn import_local_folder_internal<F>(
         &self,
+        filter: Arc<ImportFilter>,
+        dirs_to_cleanup: &mut Vec<PathBuf>,
         source_dir: PathBuf,
         parent_folder_id: Option<String>,
         shred_source: bool,
@@ -3581,30 +3587,43 @@ impl VaultManager {
         captured_dir: &Path,
         blobs_dir: &Path,
         on_progress: &mut F,
-    ) -> VaultResult<(FolderImportSummary, Vec<(PathBuf, u64, [u8; 32])>, bool)>
+    ) -> VaultResult<(FolderImportSummary, Vec<ShredItem>, bool)>
     where
         F: FnMut(ImportProgress),
     {
-        if !source_dir.is_dir() {
+        self.reject_vault_self_path(&source_dir)?;
+        let meta = std::fs::symlink_metadata(&source_dir)?;
+        let show_skipped = filter.settings.show_skipped;
+        if let Some(skip) = imports::selected_skip(&source_dir, &meta, &filter) {
+            return Ok((
+                FolderImportSummary {
+                    root_folder: None,
+                    folders_created: 0,
+                    files_imported: 0,
+                    total_bytes: 0,
+                    skipped: 1,
+                    skipped_items: vec![skip],
+                    show_skipped,
+                    shred_report: None,
+                },
+                Vec::new(),
+                false,
+            ));
+        }
+        if !meta.is_dir() {
             return Err(VaultError::InvalidInput(
                 "所选路径不是有效文件夹".to_string(),
             ));
         }
-        self.reject_vault_self_path(&source_dir)?;
-
-        let root_name = source_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("导入的文件夹")
-            .to_string();
-
-        // Phase 1: Walk directory in blocking thread (collect relative subdirs & regular files)
+        let root_name = imports::label(&source_dir);
         let walk_root = source_dir.clone();
-        let (subdirs, files_to_import, skipped) =
-            tokio::task::spawn_blocking(move || collect_directory_tree(&walk_root))
-                .await
-                .map_err(|e| VaultError::Internal(e.to_string()))??;
+        let imports::DirectoryScan {
+            subdirs,
+            files: files_to_import,
+            skipped: skipped_items,
+        } = tokio::task::spawn_blocking(move || imports::scan(&walk_root, &filter))
+            .await
+            .map_err(|e| VaultError::Internal(e.to_string()))??;
 
         let mut backup_had_warning = false;
 
@@ -3674,7 +3693,7 @@ impl VaultManager {
         let mut files_imported = 0usize;
         let mut total_bytes = 0u64;
         let mut pending_entries: Vec<FileEntry> = Vec::with_capacity(BATCH_COMMIT_SIZE);
-        let mut verified_shred_items: Vec<(PathBuf, u64, [u8; 32])> = Vec::new();
+        let mut verified_shred_items: Vec<ShredItem> = Vec::new();
 
         let cleanup_pending = |pending: &mut Vec<FileEntry>, bdir: &Path, mgr: &VaultManager| {
             let mut ids = Vec::new();
@@ -3749,7 +3768,7 @@ impl VaultManager {
             .await
             .map_err(|e| VaultError::Internal(e.to_string()));
 
-            let (blob_id, thumb_blob_id, mime, kind, size, sha256) = match enc_res {
+            let (blob_id, thumb_blob_id, mime, kind, size, sha256, identity) = match enc_res {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
                     // Clean up uncommitted staging blobs; commit nothing partial when shredding or flush?
@@ -3768,6 +3787,15 @@ impl VaultManager {
                 self.register_in_flight_blob(tid);
             }
 
+            if shred_source {
+                verified_shred_items.push(ShredItem {
+                    source: file_path,
+                    identity,
+                    len: size,
+                    digest: sha256,
+                    blob_id: blob_id.clone(),
+                });
+            }
             let now = Utc::now();
             pending_entries.push(FileEntry {
                 id: Uuid::new_v4().to_string(),
@@ -3784,9 +3812,6 @@ impl VaultManager {
                 deleted_at: None,
                 delete_batch_id: None,
             });
-            if shred_source {
-                verified_shred_items.push((file_path, size, sha256));
-            }
             files_imported += 1;
             total_bytes += size;
 
@@ -3846,13 +3871,24 @@ impl VaultManager {
             }
         };
 
+        if shred_source {
+            dirs_to_cleanup.push(source_dir.clone());
+            dirs_to_cleanup.extend(
+                subdirs
+                    .into_iter()
+                    .map(|parts| source_dir.join(parts.iter().collect::<PathBuf>())),
+            );
+        }
+
         Ok((
             FolderImportSummary {
-                root_folder,
+                root_folder: Some(root_folder),
                 folders_created,
                 files_imported,
                 total_bytes,
-                skipped,
+                skipped: skipped_items.len(),
+                skipped_items,
+                show_skipped,
                 shred_report: None,
             },
             verified_shred_items,
@@ -5611,82 +5647,6 @@ fn file_stem_lower(name: &str) -> String {
         Some(idx) if idx > 0 => name[..idx].trim().to_ascii_lowercase(),
         _ => name.trim().to_ascii_lowercase(),
     }
-}
-
-fn is_os_junk_filename(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "thumbs.db" | "desktop.ini" | ".ds_store" | "ehthumbs.db" | "ehthumbs_vista.db"
-    )
-}
-
-fn collect_directory_tree(root: &Path) -> VaultResult<DirectoryTreeScan> {
-    let mut subdirs: Vec<Vec<String>> = Vec::new();
-    let mut files: Vec<(Vec<String>, PathBuf)> = Vec::new();
-    let mut skipped = 0usize;
-
-    fn walk(
-        cur_dir: &Path,
-        rel_segs: &[String],
-        subdirs: &mut Vec<Vec<String>>,
-        files: &mut Vec<(Vec<String>, PathBuf)>,
-        skipped: &mut usize,
-    ) -> VaultResult<()> {
-        let mut entries: Vec<_> = std::fs::read_dir(cur_dir)?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-
-        for entry in entries {
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                *skipped += 1;
-                continue;
-            };
-            // Skip symlinks to prevent directory cycles or leaking files outside target dir
-            if ft.is_symlink() {
-                *skipped += 1;
-                continue;
-            }
-            let Some(name_str) = entry.file_name().to_str().map(|s| s.to_string()) else {
-                *skipped += 1;
-                continue;
-            };
-
-            if ft.is_dir() {
-                let mut next_segs = rel_segs.to_vec();
-                next_segs.push(name_str);
-                subdirs.push(next_segs.clone());
-                walk(&path, &next_segs, subdirs, files, skipped)?;
-            } else if ft.is_file() {
-                if is_os_junk_filename(&name_str) {
-                    *skipped += 1;
-                    continue;
-                }
-                files.push((rel_segs.to_vec(), path));
-            } else {
-                *skipped += 1;
-            }
-        }
-        Ok(())
-    }
-
-    walk(root, &[], &mut subdirs, &mut files, &mut skipped)?;
-    Ok((subdirs, files, skipped))
-}
-
-fn remove_empty_dirs_recursive(dir: &Path) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                remove_empty_dirs_recursive(&p);
-            } else if let Some(name) = entry.file_name().to_str() {
-                if is_os_junk_filename(name) {
-                    let _ = std::fs::remove_file(&p);
-                }
-            }
-        }
-    }
-    let _ = std::fs::remove_dir(dir);
 }
 
 fn sanitize_hint(hint: Option<String>) -> VaultResult<Option<String>> {

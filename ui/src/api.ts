@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { tGlobal } from "./i18n/core";
+import { prepareWebImport, type UploadFiles, type UploadPlan } from "./webImport";
 import type {
   AppBehaviorSettings,
   LibraryPreferences,
@@ -26,6 +27,8 @@ import type {
   GeneratedRecoveryKey,
   HealthCheckProgress,
   ImportProgress,
+  ImportSettings,
+  WebImportSummary,
   LanAuthStatus,
   LanServerStatus,
   SearchFilters,
@@ -129,6 +132,14 @@ export const vaultApi = {
   isDesktop: isTauriDesktop,
 
   // ---------------- Desktop Vault Status & Auth ----------------
+  async getImportSettings(): Promise<ImportSettings> {
+    return invoke("get_import_settings");
+  },
+
+  async setImportSettings(settings: ImportSettings): Promise<ImportSettings> {
+    return invoke("set_import_settings", { settings });
+  },
+
   async getLibraryPreferences(): Promise<LibraryPreferences> {
     return invoke("get_library_preferences");
   },
@@ -542,40 +553,24 @@ export const vaultApi = {
     return listen("desktop-locked", cb);
   },
 
-  uploadWebFiles(
-    files: FileList | File[] | Array<{ file: File; relativePath?: string | null }>,
+  async uploadWebFiles(
+    files: UploadFiles,
     folderId: string | null,
-    onProgress?: (percent: number) => void,
-    emptyDirs?: string[]
-  ): Promise<FileEntry[]> {
+    onProgress?: (percent: number) => void
+  ): Promise<WebImportSummary> {
+    const epoch = lanAuthEpoch;
+    const { form, summary } = await prepareWebImport(files, async items => {
+      const plan = await fetchJson<UploadPlan>("/api/files/upload-plan", { method: "POST", body: JSON.stringify(items) });
+      if (epoch !== lanAuthEpoch) throw new Error(tGlobal("api.uploadNetworkError"));
+      return plan;
+    });
+    if (!form) return summary;
     return new Promise((resolve, reject) => {
-      const form = new FormData();
-      Array.from(files as ArrayLike<File | { file: File; relativePath?: string | null }>).forEach(
-        (item) => {
-          if ("file" in item && item.file instanceof File) {
-            if (item.relativePath && item.relativePath.includes("/")) {
-              form.append("rel_path", item.relativePath);
-            }
-            form.append("files", item.file, item.file.name);
-          } else {
-            const f = item as File;
-            const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
-            if (rel && rel.includes("/")) {
-              form.append("rel_path", rel);
-            }
-            form.append("files", f, f.name);
-          }
-        }
-      );
-      if (emptyDirs && emptyDirs.length > 0) {
-        emptyDirs.forEach((dir) => {
-          if (dir.trim()) form.append("empty_dir", dir.trim());
-        });
-      }
-      const qs = folderId ? `?folder_id=${encodeURIComponent(folderId)}` : "";
+      const qs = new URLSearchParams({ detailed: "true" });
+      if (folderId) qs.set("folder_id", folderId);
 
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `/api/files/upload${qs}`, true);
+      xhr.open("POST", `/api/files/upload?${qs}`, true);
       xhr.withCredentials = true;
       if (lanSessionToken) {
         xhr.setRequestHeader("Authorization", `Bearer ${lanSessionToken}`);
@@ -590,9 +585,10 @@ export const vaultApi = {
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) {
           try {
-            resolve(JSON.parse(xhr.responseText));
+            const result: WebImportSummary = JSON.parse(xhr.responseText);
+            resolve({ ...result, skipped_items: [...summary.skipped_items, ...result.skipped_items] });
           } catch {
-            resolve([]);
+            reject(new Error(tGlobal("api.uploadFailed", { status: xhr.status })));
           }
         } else {
           let msg = tGlobal("api.uploadFailed", { status: xhr.status });

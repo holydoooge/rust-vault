@@ -1,3 +1,4 @@
+use crate::import_rules::{ImportSettings, ImportSkip};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -380,6 +381,8 @@ pub struct VaultIndex {
     pub files: Vec<FileEntry>,
     #[serde(default)]
     pub pending_purge_blobs: Vec<String>,
+    #[serde(default)]
+    pub import_settings: ImportSettings,
 }
 
 impl Default for VaultIndex {
@@ -390,6 +393,7 @@ impl Default for VaultIndex {
             folders: Vec::new(),
             files: Vec::new(),
             pending_purge_blobs: Vec::new(),
+            import_settings: ImportSettings::default(),
         }
     }
 }
@@ -751,6 +755,8 @@ pub struct ShredReport {
     #[serde(default)]
     pub skipped_changed: Vec<String>,
     #[serde(default)]
+    pub skipped_linked: Vec<String>,
+    #[serde(default)]
     pub failed_paths: Vec<String>,
     #[serde(default)]
     pub paused_reason: Option<String>,
@@ -759,17 +765,24 @@ pub struct ShredReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilesImportSummary {
     pub entries: Vec<FileEntry>,
+    pub skipped: usize,
+    #[serde(default)]
+    pub skipped_items: Vec<ImportSkip>,
+    pub show_skipped: bool,
     #[serde(default)]
     pub shred_report: Option<ShredReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderImportSummary {
-    pub root_folder: FolderEntry,
+    pub root_folder: Option<FolderEntry>,
     pub folders_created: usize,
     pub files_imported: usize,
     pub total_bytes: u64,
     pub skipped: usize,
+    #[serde(default)]
+    pub skipped_items: Vec<ImportSkip>,
+    pub show_skipped: bool,
     #[serde(default)]
     pub shred_report: Option<ShredReport>,
 }
@@ -780,6 +793,9 @@ pub struct PathsImportSummary {
     pub folders_created: usize,
     pub total_bytes: u64,
     pub skipped: usize,
+    #[serde(default)]
+    pub skipped_items: Vec<ImportSkip>,
+    pub show_skipped: bool,
     #[serde(default)]
     pub shred_report: Option<ShredReport>,
 }

@@ -1,3 +1,4 @@
+mod uploads;
 use crate::blob::BlobRangeReader;
 use crate::error::{VaultError, VaultResult};
 use crate::models::{
@@ -10,7 +11,7 @@ use crate::tls::{
 use crate::vault::VaultManager;
 use axum::body::Body;
 use axum::extract::{
-    ConnectInfo, DefaultBodyLimit, FromRequestParts, Multipart, Path as AxumPath, Query, State,
+    ConnectInfo, DefaultBodyLimit, FromRequestParts, Path as AxumPath, Query, State,
 };
 use axum::http::header::{
     ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH,
@@ -29,7 +30,6 @@ use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::future::Future;
-use std::io::Read;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
@@ -916,171 +916,6 @@ async fn api_delete_file(
 }
 
 #[derive(Deserialize)]
-struct UploadQuery {
-    folder_id: Option<String>,
-}
-
-/// Backpressured blocking `Read` adapter over a Tokio mpsc channel of `Bytes`.
-struct ChannelReader {
-    rx: mpsc::Receiver<Result<bytes::Bytes, std::io::Error>>,
-    cur: bytes::Bytes,
-}
-
-impl ChannelReader {
-    fn new(rx: mpsc::Receiver<Result<bytes::Bytes, std::io::Error>>) -> Self {
-        Self {
-            rx,
-            cur: bytes::Bytes::new(),
-        }
-    }
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while self.cur.is_empty() {
-            match self.rx.blocking_recv() {
-                Some(Ok(chunk)) => self.cur = chunk,
-                Some(Err(e)) => return Err(e),
-                None => return Ok(0),
-            }
-        }
-        let n = self.cur.len().min(buf.len());
-        buf[..n].copy_from_slice(&self.cur[..n]);
-        let _ = self.cur.split_to(n);
-        Ok(n)
-    }
-}
-
-/// Streaming multipart file upload: zero-temp-file direct encryption from network stream to `.vblob`.
-async fn api_upload_files(
-    LanAuth { client: vault, .. }: LanAuth,
-    Query(q): Query<UploadQuery>,
-    mut multipart: Multipart,
-) -> VaultResult<Json<Vec<crate::models::FileEntry>>> {
-    require_lan_writable(&vault)?;
-
-    let base_folder_id = q.folder_id.filter(|s| !s.is_empty());
-    let mut imported = Vec::new();
-    let mut pending_rel_path: Option<String> = None;
-    let mut directories = std::collections::HashMap::new();
-
-    while let Some(mut field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| VaultError::InvalidInput(format!("上传流解析失败: {e}")))?
-    {
-        if field.name() == Some("rel_path") {
-            let txt = field
-                .text()
-                .await
-                .map_err(|e| VaultError::InvalidInput(format!("路径参数读取失败: {e}")))?;
-            let trimmed = txt.trim().to_string();
-            pending_rel_path = if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
-            };
-            continue;
-        }
-
-        if field.name() == Some("empty_dir") {
-            let txt = field
-                .text()
-                .await
-                .map_err(|e| VaultError::InvalidInput(format!("目录路径参数读取失败: {e}")))?;
-            let segs: Vec<String> = txt
-                .split(['/', '\\'])
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-                .map(|s| s.to_string())
-                .collect();
-            if !segs.is_empty() {
-                let _ = vault
-                    .upload_folder(base_folder_id.clone(), &segs, &mut directories)
-                    .await?;
-            }
-            continue;
-        }
-
-        let raw_name = pending_rel_path
-            .take()
-            .or_else(|| field.file_name().map(|s| s.to_string()))
-            .unwrap_or_else(|| "untitled.bin".to_string());
-
-        let parts: Vec<String> = raw_name
-            .split(['/', '\\'])
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-            .map(|s| s.to_string())
-            .collect();
-
-        let (dir_segs, filename) = if parts.len() >= 2 {
-            (&parts[..parts.len() - 1], parts[parts.len() - 1].clone())
-        } else {
-            (
-                &[][..],
-                parts
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| "untitled.bin".to_string()),
-            )
-        };
-
-        // Skip OS junk files when uploading folders
-        if matches!(
-            filename.to_ascii_lowercase().as_str(),
-            "thumbs.db" | "desktop.ini" | ".ds_store"
-        ) {
-            // Drain stream cleanly before moving to next multipart field
-            while let Ok(Some(_)) = field.chunk().await {}
-            continue;
-        }
-
-        let target_folder_id = if dir_segs.is_empty() {
-            base_folder_id.clone()
-        } else {
-            vault
-                .upload_folder(base_folder_id.clone(), dir_segs, &mut directories)
-                .await?
-        };
-
-        let mime = field.content_type().map(|s| s.to_string());
-
-        let (tx, rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(8);
-        let vault_clone = Arc::clone(&vault);
-
-        let import_task = tokio::spawn(async move {
-            vault_clone
-                .import_from_reader(ChannelReader::new(rx), &filename, target_folder_id, mime)
-                .await
-        });
-
-        loop {
-            match field.chunk().await {
-                Ok(Some(chunk)) => {
-                    if tx.send(Ok(chunk)).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
-                    break;
-                }
-            }
-        }
-        drop(tx);
-
-        let entry = import_task
-            .await
-            .map_err(|e| VaultError::Internal(e.to_string()))??;
-        imported.push(entry);
-    }
-
-    Ok(Json(imported))
-}
-
-#[derive(Deserialize)]
 struct OptionalTicketQuery {
     ticket: Option<String>,
 }
@@ -1452,7 +1287,7 @@ async fn serve_embedded_ui(uri: axum::http::Uri) -> Response {
 
 pub fn build_lan_router(vault: Arc<VaultManager>) -> Router {
     let upload_route = Router::new()
-        .route("/api/files/upload", post(api_upload_files))
+        .route("/api/files/upload", post(uploads::upload_files))
         .layer(DefaultBodyLimit::disable());
 
     // Continuous selection and a legacy repair can span thousands of entries.
@@ -1484,6 +1319,7 @@ pub fn build_lan_router(vault: Arc<VaultManager>) -> Router {
             "/api/list/paged",
             get(api_list_paged).post(api_search_paged),
         )
+        .route("/api/files/upload-plan", post(uploads::plan))
         .route("/api/batch/tags", post(api_update_tags))
         .route("/api/folders", post(api_create_folder))
         .route(

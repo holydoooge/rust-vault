@@ -190,7 +190,10 @@ async fn stress_benchmark_many_small_files_and_thumbnails() {
 
     // 6. Soft-delete entire 1000-file folder -> Restore -> Empty Trash
     let t_del = Instant::now();
-    vault.delete_folder(&summary.root_folder.id).await.unwrap();
+    vault
+        .delete_folder(&summary.root_folder.as_ref().unwrap().id)
+        .await
+        .unwrap();
     println!(
         "[SOFT-DELETE] Trashed {total_files}-file folder in {:?}",
         t_del.elapsed()
@@ -205,13 +208,19 @@ async fn stress_benchmark_many_small_files_and_thumbnails() {
     );
 
     let t_restore = Instant::now();
-    vault.restore_folder(&summary.root_folder.id).await.unwrap();
+    vault
+        .restore_folder(&summary.root_folder.as_ref().unwrap().id)
+        .await
+        .unwrap();
     println!(
         "[RESTORE] Restored {total_files}-file folder in {:?}",
         t_restore.elapsed()
     );
 
-    vault.delete_folder(&summary.root_folder.id).await.unwrap();
+    vault
+        .delete_folder(&summary.root_folder.as_ref().unwrap().id)
+        .await
+        .unwrap();
     let t_purge = Instant::now();
     let purged = vault.empty_trash().await.unwrap();
     assert_eq!(purged, total_files);

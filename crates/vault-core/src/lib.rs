@@ -1,6 +1,7 @@
 pub mod blob;
 pub mod crypto;
 pub mod error;
+pub mod import_rules;
 pub mod listing;
 pub mod media_engine;
 pub mod media_info;
@@ -493,16 +494,22 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(summary.root_folder.name, "MyArchive");
+        let root = summary.root_folder.as_ref().unwrap();
+        assert_eq!(root.name, "MyArchive");
         assert_eq!(summary.files_imported, 3);
         assert_eq!(summary.skipped, 1); // Thumbs.db
         assert_eq!(summary.folders_created, 4); // MyArchive, docs, sub, empty_dir
-        assert!(!src_folder.exists()); // shred_source cleaned up source directory!
+        assert_eq!(summary.skipped_items[0].path, "MyArchive/Thumbs.db");
+        assert_eq!(
+            std::fs::read(src_folder.join("Thumbs.db")).unwrap(),
+            b"junk"
+        );
+        assert!(!src_folder.join("readme.md").exists());
+        assert!(!src_folder.join("docs").exists());
+        assert!(!src_folder.join("empty_dir").exists());
 
         // Verify nested structure & decrypted contents
-        let root_list = vault
-            .list_contents(Some(&summary.root_folder.id), None, None)
-            .unwrap();
+        let root_list = vault.list_contents(Some(&root.id), None, None).unwrap();
         assert_eq!(root_list.files.len(), 1);
         assert_eq!(root_list.files[0].name, "readme.md");
         assert_eq!(

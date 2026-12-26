@@ -924,7 +924,7 @@ mod tests {
             revision: 7,
             folders: Vec::new(),
             files,
-            pending_purge_blobs: Vec::new(),
+            ..Default::default()
         };
         let meta = RevisionMetaSnapshot::build(1, &index);
 
@@ -1007,7 +1007,7 @@ mod tests {
                     )
                 })
                 .collect(),
-            pending_purge_blobs: Vec::new(),
+            ..Default::default()
         };
         let meta1 = RevisionMetaSnapshot::build(1, &index);
         let p1 = query_paged_listing(

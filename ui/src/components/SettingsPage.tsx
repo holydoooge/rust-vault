@@ -1,3 +1,4 @@
+import { ImportSettingsPanel } from "./ImportSettingsPanel";
 import { TabbedPage } from "./TabbedPage";
 import type { Tab } from "./TabStrip";
 import { BrowsingPreferences, type PreferenceProps } from "./BrowsingPreferences";
@@ -6,6 +7,7 @@ import {
   Clock,
   KeyRound,
   FolderOpen,
+  FolderInput,
   Check,
   AlertCircle,
   AlertTriangle,
@@ -77,7 +79,7 @@ function localizeLanAdapterLabel(label: string): string {
   return key ? tGlobal(key) : label;
 }
 
-export type SettingsTab = "general" | "lan" | "security" | "about";
+export type SettingsTab = "general" | "imports" | "lan" | "security" | "about";
 
 const FALLBACK_APP_VERSION =
   typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.1.5";
@@ -254,6 +256,7 @@ interface SettingsPageProps {
   tab: SettingsTab;
   onSelect: (tab: SettingsTab) => void;
   importing?: boolean;
+  onViewImportReport?: () => void;
   healthCheckState?: HealthCheckTaskState;
   onStartHealthCheck?: (deep: boolean) => Promise<void>;
   onCancelHealthCheck?: () => Promise<void>;
@@ -272,6 +275,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   notices,
   onSelect,
   importing = false,
+  onViewImportReport,
   healthCheckState,
   onStartHealthCheck,
   onCancelHealthCheck,
@@ -798,6 +802,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const tabs: Tab<SettingsTab>[] = [
     { id: "general", label: t("settings.tabGeneral"), icon: Settings },
+    { id: "imports", label: t("imports.tab"), icon: FolderInput },
     { id: "lan", label: t("settings.tabLan"), icon: Wifi, badge: Boolean(lanStatus?.running), badgeTitle: t("settings.lanOnlineTitle") },
     { id: "security", label: t("settings.tabSecurity"), icon: ShieldCheck, badge: healthRunning },
     { id: "about", label: t("settings.tabAbout"), icon: Info },
@@ -836,6 +841,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
           )}
 
+          <ImportSettingsPanel active={activeTab === "imports"} onViewReport={onViewImportReport} />
           {/* ==================== TAB 1: GENERAL (Startup/Tray · Appearance · Language · Storage) ==================== */}
           {activeTab === "general" && (
             <>

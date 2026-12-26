@@ -80,12 +80,12 @@ import {
 import { LockScreen } from "./components/LockScreen";
 import { LazyBoundary } from "./components/LazyBoundary";
 import {
-  SettingsModal,
+  SettingsPage,
   computeHealthCheckMetrics,
   summarizeHealthReport,
   type HealthCheckTaskState,
   type SettingsTab,
-} from "./components/SettingsModal";
+} from "./components/SettingsPage";
 import { MediaCover, clearSessionCoverCache } from "./components/MediaCover";
 import { FolderCover } from "./components/FolderCover";
 import {
@@ -160,6 +160,7 @@ function formatShredOutcome(shred?: ShredReport | null): { suffix: string; hasIs
   };
 }
 
+type WorkspacePage = { kind: "tools" } | { kind: "settings"; tab: SettingsTab };
 type CurrentDropFolder = { id: string | null; path: string };
 type DestinationRequest =
   | { type: "move"; files: FileEntry[]; folders: FolderEntry[] }
@@ -189,7 +190,10 @@ export default function App() {
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<FileKind | null>(null);
   const [trashMode, setTrashMode] = useState(false);
-  const [toolsOpen, setToolsOpen] = useState(false);
+  const [workspacePage, setWorkspacePage] = useState<WorkspacePage | null>(null);
+  const libraryOpen = workspacePage === null;
+  const toolsOpen = workspacePage?.kind === "tools";
+  const settingsTab = workspacePage?.kind === "settings" ? workspacePage.tab : null;
   const [toolTab, setToolTab] = useState<FileToolTab>("space");
   const [toolsBusy, setToolsBusy] = useState(false);
   const [trashFolderId, setTrashFolderId] = useState<string | null>(null);
@@ -218,7 +222,6 @@ export default function App() {
   const [audioPlayMode, setAudioPlayMode] = useState<AudioPlayMode>("list-loop");
   const [audioDesktopView, setAudioDesktopView] = useState<AudioDesktopView>("split");
   const [detailsFile, setDetailsFile] = useState<FileEntry | null>(null);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [dismissRecoveryBanner, setDismissRecoveryBanner] = useState(false);
 
   // Dialog states
@@ -243,14 +246,18 @@ export default function App() {
     msg: null,
     error: null,
   });
-  const settingsTabRef = useRef<SettingsTab | null>(null);
-  settingsTabRef.current = settingsTab;
   const healthCheckEpochRef = useRef(0);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [duplicateSession, setDuplicateSession] = useState<DuplicateSession>({});
   const [batchRename, setBatchRename] = useState<RenameChange[] | null>(null);
   const [destination, setDestination] = useState<DestinationRequest | null>(null);
-  const dropEpoch = useRef(0);
+  // Navigation can leave a settings save or a dropped file read in flight.
+  // Only the session that started the operation may apply its result.
+  const sessionEpochRef = useRef(0);
+  const sessionEpoch = sessionEpochRef.current;
+  const handleLanStatusChanged = useCallback((st: LanServerStatus) => {
+    if (sessionEpoch === sessionEpochRef.current) setLanServer(st);
+  }, [sessionEpoch]);
   const moveFile = (file: FileEntry) => setDestination({ type: "move", files: [file], folders: [] });
   const moveFolder = (folder: FolderEntry) => setDestination({ type: "move", files: [], folders: [folder] });
   const [movingBusy, setMovingBusy] = useState(false);
@@ -321,7 +328,7 @@ export default function App() {
 
   const { library, updateLibrary, libraryReady } = useLibraryPreferences(isDesktop, showToast);
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const toolsOrigin = useRef<{ scope: string; page: number; top: number } | null>(null);
+  const libraryOrigin = useRef<{ scope: string; page: number; top: number } | null>(null);
   const isAuthenticated = isDesktop
     ? desktopStatus?.state === "unlocked"
     : Boolean(lanAuth?.unlocked && lanAuth?.authenticated);
@@ -370,7 +377,7 @@ export default function App() {
     markPendingTrashMetaRefresh,
     handleThumbnailPersisted,
   } = useVaultListing({
-    workspaceVisible: !toolsOpen,
+    workspaceVisible: libraryOpen,
     continuous: library.continuous,
     pageSize: library.pageSize,
     previewFile,
@@ -399,13 +406,12 @@ export default function App() {
   const selectionShortcutsBlocked = Boolean(
     previewFile ||
       detailsFile ||
-      settingsTab !== null ||
       showNewFolder ||
       showNewText ||
       showImportOptions ||
       destination ||
       batchRename ||
-      toolsOpen ||
+      !libraryOpen ||
       isDialogOpen ||
       contextMenu
   );
@@ -447,14 +453,32 @@ export default function App() {
     clearSelection();
   }, [page, pageScope, clearSelection]);
 
+  const openWorkspacePage = (target: WorkspacePage) => {
+    setMobileNavOpen(false);
+    setMobileCreateOpen(false);
+    // Keep the original listing position when switching directly between pages.
+    if (libraryOpen) {
+      const scroll = libraryScroller(workspaceRef.current);
+      libraryOrigin.current = { scope: pageScope, page, top: scroll?.scrollTop ?? 0 };
+      setSearchExpanded(false);
+      clearSelection();
+    }
+    setWorkspacePage(target);
+  };
+
+  const openSettings = (tab: SettingsTab) => openWorkspacePage({ kind: "settings", tab });
+  // A background report may finish after the user has navigated to another folder.
+  const settingsNav = useRef({ settingsTab, openSettings });
+  settingsNav.current = { settingsTab, openSettings };
+
   React.useLayoutEffect(() => {
-    if (toolsOpen || !toolsOrigin.current) return;
-    const origin = toolsOrigin.current;
-    toolsOrigin.current = null;
+    if (!libraryOpen || !libraryOrigin.current) return;
+    const origin = libraryOrigin.current;
+    libraryOrigin.current = null;
     if (origin.scope !== pageScope || origin.page !== page) return;
     const scroll = libraryScroller(workspaceRef.current);
     if (scroll) scroll.scrollTop = origin.top;
-  }, [toolsOpen, page, pageScope]);
+  }, [libraryOpen, page, pageScope]);
 
   useEffect(() => {
     if (revealedFileId === undefined) return;
@@ -493,17 +517,16 @@ export default function App() {
     setAudioPlayMode("list-loop");
     setAudioDesktopView("split");
     setDetailsFile(null);
-    setSettingsTab(null);
     setShowNewFolder(false);
     setNewFolderName("");
     setShowNewText(false);
     setNewTextName("");
     setNewTextContent("");
     setShowImportOptions(false);
-    dropEpoch.current++;
+    sessionEpochRef.current++;
     setDestination(null);
-    toolsOrigin.current = null;
-    setToolsOpen(false);
+    libraryOrigin.current = null;
+    setWorkspacePage(null);
     setToolTab("space");
     setToolsBusy(false);
     setBatchRename(null);
@@ -649,7 +672,7 @@ export default function App() {
     lastSyncedRouteRef.current = finalRoute;
 
     if (finalRoute.tool) {
-      setToolsOpen(true);
+      setWorkspacePage({ kind: "tools" });
       setToolTab(finalRoute.tool);
     } else if (finalRoute.trashMode) {
       setTrashMode(true);
@@ -824,7 +847,7 @@ export default function App() {
       }
       lastSyncedRouteRef.current = target;
 
-      setToolsOpen(!!target.tool);
+      setWorkspacePage(target.tool ? { kind: "tools" } : null);
       if (target.tool) {
         setToolTab(target.tool);
         clearSelection();
@@ -1012,15 +1035,15 @@ export default function App() {
           await refreshListing();
         }
         await refreshStatus();
-        // If user closed SettingsModal while verification ran in background, notify with quick jump!
-        if (settingsTabRef.current !== "security") {
+        if (runEpoch !== healthCheckEpochRef.current) return;
+        if (settingsNav.current.settingsTab !== "security") {
           const toastText =
             summary.error ??
             summary.msg ??
             (deep ? tGlobal("toast.healthDeepDone") : tGlobal("toast.healthQuickDone"));
           showToast(toastText, summary.healthy ? "ok" : "err", {
             label: tGlobal("common.viewReport"),
-            onClick: () => setSettingsTab("security"),
+            onClick: () => settingsNav.current.openSettings("security"),
           });
         }
       } catch (err) {
@@ -1035,7 +1058,7 @@ export default function App() {
           msg: null,
           error: errMsg,
         }));
-        if (settingsTabRef.current !== "security") {
+        if (settingsNav.current.settingsTab !== "security") {
           showToast(errMsg, "err");
         }
       }
@@ -1199,11 +1222,11 @@ export default function App() {
     };
   }, [isDesktop]);
 
-  const isAllFilesView = !toolsOpen && !trashMode && kindFilter === null;
+  const isAllFilesView = libraryOpen && !trashMode && kindFilter === null;
   const canImportInCurrentView = isAllFilesView && !readOnly;
   const canCreateFolderInCurrentView = isAllFilesView && !readOnly;
   const canCreateTextInCurrentView =
-    !toolsOpen && !trashMode && !readOnly && (kindFilter === null || kindFilter === "text");
+    libraryOpen && !trashMode && !readOnly && (kindFilter === null || kindFilter === "text");
 
   const handleSortHeaderClick = (field: SortField) => {
     if (effectiveSortField === field) {
@@ -1455,7 +1478,6 @@ export default function App() {
   const hasOpenModal = Boolean(
     previewFile ||
       detailsFile ||
-      settingsTab !== null ||
       showNewFolder ||
       showNewText ||
       showImportOptions ||
@@ -1468,7 +1490,7 @@ export default function App() {
 
   const dropState = {
     isAuthenticated,
-    toolsOpen,
+    libraryOpen,
     hasOpenModal,
     current: kindFilter === null && !search.trim()
       ? { id: currentFolderId, path: breadcrumbs.length ? "/" + breadcrumbs.map((f) => f.name).join("/") : currentFolderDisplayName }
@@ -1483,7 +1505,7 @@ export default function App() {
 
   const evaluateDropPolicy = useCallback((): { allowed: boolean; reason?: string } | null => {
     const st = dropStateRef.current;
-    if (!st.isAuthenticated || st.toolsOpen || st.hasOpenModal) return null;
+    if (!st.isAuthenticated || !st.libraryOpen || st.hasOpenModal) return null;
     if (st.busy) {
       return { allowed: false, reason: tGlobal("drag.errImporting") };
     }
@@ -1616,17 +1638,17 @@ export default function App() {
         return;
       }
       const { current } = dropStateRef.current;
-      const epoch = dropEpoch.current;
+      const epoch = sessionEpochRef.current;
       // Browser drag data can only be read synchronously in this event.
       void extractDroppedEntries(e.dataTransfer).then((drop) => {
-        if (epoch !== dropEpoch.current || !evaluateDropPolicy()?.allowed) return;
+        if (epoch !== sessionEpochRef.current || !evaluateDropPolicy()?.allowed) return;
         if (drop.files.length || drop.emptyDirs.length) {
           setDestination({ type: "web", drop, current });
         } else {
           dropStateRef.current.showToast(tGlobal("drag.empty"), "err");
         }
       }).catch((err) => {
-        if (epoch === dropEpoch.current) dropStateRef.current.showToast(String(err), "err");
+        if (epoch === sessionEpochRef.current) dropStateRef.current.showToast(String(err), "err");
       });
     };
 
@@ -1991,27 +2013,16 @@ export default function App() {
     if (entries.length) setBatchRename(entries);
   };
 
-  const openTools = () => {
-    setMobileNavOpen(false);
-    setMobileCreateOpen(false);
-    if (toolsOpen) return;
-    const scroll = libraryScroller(workspaceRef.current);
-    toolsOrigin.current = { scope: pageScope, page, top: scroll?.scrollTop ?? 0 };
-    setSearchExpanded(false);
-    clearSelection();
-    setToolsOpen(true);
-  };
-
-  const backFromTools = () => {
+  const backToLibrary = () => {
     if (!isDesktop && navStackRef.current.length > 1) {
       window.history.back();
     } else {
-      setToolsOpen(false);
+      setWorkspacePage(null);
     }
   };
 
   const openLibrary = (kind: FileKind | null, folderId: string | null = null) => {
-    setToolsOpen(false);
+    setWorkspacePage(null);
     setTrashMode(false);
     setTrashFolderId(null);
     setKindFilter(kind);
@@ -2021,7 +2032,7 @@ export default function App() {
   };
 
   const openTrash = () => {
-    setToolsOpen(false);
+    setWorkspacePage(null);
     setTrashMode(true);
     setTrashFolderId(null);
     setTrashField("deleted_at");
@@ -2034,7 +2045,7 @@ export default function App() {
   };
 
   const locateFile = (file: Pick<FileEntry, "id" | "folder_id">) => {
-    toolsOrigin.current = null;
+    libraryOrigin.current = null;
     openLibrary(null, file.folder_id);
     setSearch("");
     setSearchExpanded(false);
@@ -2833,7 +2844,7 @@ export default function App() {
         ].map((item) => {
           const Icon = item.icon;
           const active =
-            !toolsOpen && !trashMode &&
+            libraryOpen && !trashMode &&
             kindFilter === item.kind &&
             (item.kind !== null || currentFolderId === null);
           return (
@@ -2909,10 +2920,10 @@ export default function App() {
               }
               setContextMenu({ x: e.clientX, y: e.clientY, items });
             }}
-            aria-current={!toolsOpen && trashMode ? "page" : undefined}
+            aria-current={libraryOpen && trashMode ? "page" : undefined}
             onClick={openTrash}
             className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
-              !toolsOpen && trashMode
+              libraryOpen && trashMode
                 ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
                 : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent"
             }`}
@@ -2924,7 +2935,7 @@ export default function App() {
             {stats && stats.trash_items_count > 0 && (
               <span
                 className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono ${
-                  !toolsOpen && trashMode
+                  libraryOpen && trashMode
                     ? "bg-rose-500/25 text-rose-200"
                     : "bg-amber-500/15 text-amber-300"
                 }`}
@@ -2934,7 +2945,7 @@ export default function App() {
             )}
           </button>
           <button type="button" aria-current={toolsOpen ? "page" : undefined}
-            onClick={openTools}
+            onClick={() => openWorkspacePage({ kind: "tools" })}
             className={`mt-1 w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
               toolsOpen
                 ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
@@ -2970,7 +2981,7 @@ export default function App() {
               ) : (
                 <div className="space-y-0.5 mt-1">
                   {pinnedFolders.map((folder) => {
-                    const active = !toolsOpen && !trashMode && kindFilter === null && currentFolderId === folder.id;
+                    const active = libraryOpen && !trashMode && kindFilter === null && currentFolderId === folder.id;
                     return (
                       <div
                         key={folder.id}
@@ -3056,10 +3067,7 @@ export default function App() {
             <button
               type="button"
               data-testid="sidebar-webui-status"
-              onClick={() => {
-                setMobileNavOpen(false);
-                setSettingsTab("lan");
-              }}
+              onClick={() => openSettings("lan")}
               className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs border transition cursor-pointer ${
                 lanServer?.running
                   ? "bg-emerald-500/10 hover:bg-emerald-500/15 border-emerald-500/30 text-emerald-200"
@@ -3098,13 +3106,15 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => {
-                setMobileNavOpen(false);
-                setSettingsTab("general");
-              }}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer"
+              aria-current={settingsTab !== null ? "page" : undefined}
+              onClick={() => openSettings("general")}
+              className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                settingsTab !== null
+                  ? "bg-emerald-500/15 border-emerald-500/25 text-emerald-300"
+                  : "bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-200"
+              }`}
             >
-              <Settings className="w-3.5 h-3.5 text-zinc-400" />
+              <Settings className="w-3.5 h-3.5" />
               {t("nav.settings")}
             </button>
           </div>
@@ -3139,6 +3149,210 @@ export default function App() {
           )}
         </div>
       </div>
+    </>
+  );
+
+  // Keep navigation stationary as notices and progress bars appear or disappear.
+  const workspaceNotices = (
+    <>
+      {/* Auto-heal / Disaster recovery notification banner */}
+      {isDesktop && desktopStatus?.recovery_notice && (
+        <div className="px-5 py-2 bg-emerald-500/15 border-b border-emerald-500/30 flex items-center justify-between gap-3 text-xs text-emerald-200">
+          <span className="truncate">{desktopStatus.recovery_notice}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openSettings("security")}
+              className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-100 font-medium cursor-pointer"
+            >
+              {t("banner.openHealthRecovery")}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await vaultApi.clearRecoveryNotice();
+                await refreshStatus();
+              }}
+              className="p-1 text-emerald-300/70 hover:text-emerald-100 cursor-pointer"
+              title={t("common.closeNotice")}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Backup degradation warning banner */}
+      {isDesktop && settingsTab === null && desktopStatus?.backup_warning && (
+        <div
+          role="alert"
+          className="px-5 py-2 bg-amber-500/15 border-b border-amber-500/35 flex items-center justify-between gap-3 text-xs text-amber-200"
+        >
+          <span className="truncate">
+            {t("banner.backupWarning", { warning: desktopStatus.backup_warning })}
+          </span>
+          <button
+            type="button"
+            onClick={() => openSettings("security")}
+            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-100 font-medium cursor-pointer shrink-0"
+          >
+            {t("banner.viewBackupHealth")}
+          </button>
+        </div>
+      )}
+
+      {/* Gentle Desktop reminder if no offline Recovery Key has been generated yet */}
+      {isDesktop &&
+        desktopStatus &&
+        settingsTab !== "security" &&
+        !desktopStatus.has_recovery_key &&
+        !dismissRecoveryBanner && (
+          <div className="px-5 py-2 bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between gap-3 text-xs text-amber-200">
+            <span className="truncate">{t("banner.recoveryPrompt")}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openSettings("security")}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-100 font-medium cursor-pointer"
+              >
+                {t("banner.goGenerateRecovery")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissRecoveryBanner(true)}
+                className="p-1 text-amber-300/70 hover:text-amber-100 cursor-pointer"
+                title={t("common.dismiss")}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Upload or Folder Import progress strip */}
+      {uploadProgress !== null && (
+        <div className="h-1 bg-zinc-900">
+          <div
+            className="h-full bg-emerald-500 transition-all duration-150"
+            style={{ width: `${uploadProgress}%` }}
+          />
+        </div>
+      )}
+      {importing && importProgress && importProgress.total_files > 0 && (
+        <div className="px-5 py-2 bg-emerald-950/40 border-b border-emerald-500/20 flex items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-2 text-emerald-200 min-w-0">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
+            <span className="truncate">
+              {t("banner.importingProgress", {
+                done: importProgress.completed_files,
+                total: importProgress.total_files,
+              })}
+              {importProgress.current_name ? `：${importProgress.current_name}` : ""}
+            </span>
+          </div>
+          <div className="w-36 h-1.5 rounded-full bg-zinc-900 overflow-hidden shrink-0">
+            <div
+              className="h-full bg-emerald-500 transition-all duration-150"
+              style={{
+                width: `${Math.round(
+                  (importProgress.completed_files / importProgress.total_files) * 100
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+      {exporting && exportProgress && exportProgress.total_files > 0 && (
+        <div className="px-5 py-2 bg-sky-950/40 border-b border-sky-500/20 flex items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-2 text-sky-200 min-w-0">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
+            <span className="truncate">
+              {t("banner.exportingProgress", {
+                done: exportProgress.completed_files,
+                total: exportProgress.total_files,
+              })}
+              {exportProgress.current_name ? `：${exportProgress.current_name}` : ""}
+            </span>
+          </div>
+          <div className="w-36 h-1.5 rounded-full bg-zinc-900 overflow-hidden shrink-0">
+            <div
+              className="h-full bg-sky-500 transition-all duration-150"
+              style={{
+                width: `${Math.round(
+                  (exportProgress.completed_files / exportProgress.total_files) * 100
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+      {isDesktop && settingsTab !== "security" && healthCheckState.running && (() => {
+        const metrics = computeHealthCheckMetrics(
+          healthCheckState.progress,
+          healthCheckState.startedAt,
+          healthCheckState.deep
+        );
+        const p = healthCheckState.progress;
+        return (
+          <div
+            data-testid="bg-health-check-banner"
+            className="px-4 sm:px-5 py-2 bg-emerald-950/45 border-b border-emerald-500/25 flex flex-wrap items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-center gap-2 text-emerald-200 min-w-0 flex-1">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
+              <span className="font-medium shrink-0">
+                {healthCheckState.cancelling ? t("banner.healthCancelling") : metrics.phaseLabel}
+              </span>
+              <span className="font-mono text-emerald-300 shrink-0">
+                {metrics.percent.toFixed(1)}%
+              </span>
+              {p && (
+                <span className="text-zinc-300 font-mono text-[11px] shrink-0">
+                  ({p.completed_files}/{p.total_files}
+                  {p.total_bytes > 0
+                    ? ` · ${formatBytes(p.processed_bytes)}/${formatBytes(p.total_bytes)}`
+                    : ""}
+                  )
+                </span>
+              )}
+              {metrics.speedText && (
+                <span className="hidden lg:inline text-emerald-300/90 font-mono text-[11px] shrink-0">
+                  {metrics.speedText}
+                  {metrics.etaText ? t("banner.etaLeft", { eta: metrics.etaText }) : ""}
+                </span>
+              )}
+              {p?.current_name && (
+                <span className="hidden xl:inline truncate text-zinc-400 font-mono text-[11px]">
+                  {p.current_name}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="hidden sm:block w-28 h-1.5 rounded-full bg-zinc-900 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 transition-[width] duration-150"
+                  style={{ width: `${Math.min(100, Math.max(2, metrics.percent))}%` }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => openSettings("security")}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-[11px] font-medium text-emerald-100 transition cursor-pointer"
+              >
+                {t("common.viewDetails")}
+              </button>
+              <button
+                type="button"
+                disabled={healthCheckState.cancelling}
+                onClick={() => void handleCancelHealthCheck()}
+                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[11px] font-medium text-rose-200 transition cursor-pointer disabled:opacity-50"
+              >
+                {healthCheckState.cancelling ? t("banner.cancelling") : t("common.cancel")}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </>
   );
 
@@ -3187,9 +3401,9 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main aria-labelledby={toolsOpen ? "file-tools-title" : undefined} className="@container relative flex-1 min-w-0 flex flex-col">
+      <main aria-labelledby={libraryOpen ? undefined : "workspace-title"} className="@container relative flex-1 min-w-0 flex flex-col">
         {/* Top Header: Row 1 (Path / Breadcrumbs) + Row 2 (Dedicated Toolbar) */}
-        <header className={`shrink-0 bg-zinc-950/80 ${toolsOpen ? "" : "border-b border-zinc-800/80"}`}>
+        <header className={`shrink-0 bg-zinc-950/80 ${libraryOpen ? "border-b border-zinc-800/80" : ""}`}>
           {/* Row 1: Path & Breadcrumbs (aligned h-14 with sidebar brand header) */}
           <div
             data-header-path-row=""
@@ -3206,15 +3420,15 @@ export default function App() {
               >
                 <Menu className="w-4 h-4" />
               </button>
-              {toolsOpen ? (
+              {!libraryOpen ? (
                 <>
-                  <button type="button" onClick={backFromTools} aria-label={t("tools.back")} title={t("tools.back")}
+                  <button type="button" onClick={backToLibrary} aria-label={t("tools.back")} title={t("tools.back")}
                     className="inline-flex items-center justify-center size-8 md:size-7 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-zinc-100 shrink-0 cursor-pointer transition mr-0.5">
                     <ArrowLeft className="size-3.5" />
                   </button>
-                  <h1 id="file-tools-title" className="inline-flex items-center gap-2 font-medium">
-                    <FolderSearch className="size-4 text-emerald-400" />
-                    {t("tools.title")}
+                  <h1 id="workspace-title" className="inline-flex items-center gap-2 font-medium">
+                    {toolsOpen ? <FolderSearch className="size-4 text-emerald-400" /> : <Settings className="size-4 text-emerald-400" />}
+                    {t(toolsOpen ? "tools.title" : "settings.title")}
                   </h1>
                 </>
               ) : trashMode ? (
@@ -3326,7 +3540,7 @@ export default function App() {
             </div>
 
             {/* Right-side quiet location summary (never collides with path or toolbar) */}
-            {!toolsOpen && <div className="hidden @min-[480px]:flex items-center text-xs text-zinc-500 shrink-0 whitespace-nowrap">
+            {libraryOpen && <div className="hidden @min-[480px]:flex items-center text-xs text-zinc-500 shrink-0 whitespace-nowrap">
               {trashMode
                 ? !trashFolderId && trashListing && trashListing.total_trashed_files > 0
                   ? t("toolbar.trashSummary", {
@@ -3352,7 +3566,7 @@ export default function App() {
           </div>
 
           {/* Row 2: Dedicated Toolbar (Primary Actions on Left, Search / Multi-Select / Sort / View on Right) */}
-          {!toolsOpen && <div
+          {libraryOpen && <div
             data-header-toolbar-row=""
             className="relative h-12 px-3 @min-[700px]:px-5 flex items-center justify-between gap-2 bg-zinc-900/25 transition-[padding] duration-200 ease-out"
           >
@@ -3832,204 +4046,6 @@ export default function App() {
           </div>}
         </header>
 
-        {/* Auto-heal / Disaster recovery notification banner */}
-        {isDesktop && desktopStatus?.recovery_notice && (
-          <div className="px-5 py-2 bg-emerald-500/15 border-b border-emerald-500/30 flex items-center justify-between gap-3 text-xs text-emerald-200">
-            <span className="truncate">{desktopStatus.recovery_notice}</span>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setSettingsTab("security")}
-                className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-100 font-medium cursor-pointer"
-              >
-                {t("banner.openHealthRecovery")}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await vaultApi.clearRecoveryNotice();
-                  await refreshStatus();
-                }}
-                className="p-1 text-emerald-300/70 hover:text-emerald-100 cursor-pointer"
-                title={t("common.closeNotice")}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Backup degradation warning banner */}
-        {isDesktop && desktopStatus?.backup_warning && (
-          <div
-            role="alert"
-            className="px-5 py-2 bg-amber-500/15 border-b border-amber-500/35 flex items-center justify-between gap-3 text-xs text-amber-200"
-          >
-            <span className="truncate">
-              {t("banner.backupWarning", { warning: desktopStatus.backup_warning })}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSettingsTab("security")}
-              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-100 font-medium cursor-pointer shrink-0"
-            >
-              {t("banner.viewBackupHealth")}
-            </button>
-          </div>
-        )}
-
-        {/* Gentle Desktop reminder if no offline Recovery Key has been generated yet */}
-        {isDesktop &&
-          desktopStatus &&
-          !desktopStatus.has_recovery_key &&
-          !dismissRecoveryBanner && (
-            <div className="px-5 py-2 bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between gap-3 text-xs text-amber-200">
-              <span className="truncate">{t("banner.recoveryPrompt")}</span>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setSettingsTab("security")}
-                  className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-100 font-medium cursor-pointer"
-                >
-                  {t("banner.goGenerateRecovery")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDismissRecoveryBanner(true)}
-                  className="p-1 text-amber-300/70 hover:text-amber-100 cursor-pointer"
-                  title={t("common.dismiss")}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-
-        {/* Upload or Folder Import progress strip */}
-        {uploadProgress !== null && (
-          <div className="h-1 bg-zinc-900">
-            <div
-              className="h-full bg-emerald-500 transition-all duration-150"
-              style={{ width: `${uploadProgress}%` }}
-            />
-          </div>
-        )}
-        {importing && importProgress && importProgress.total_files > 0 && (
-          <div className="px-5 py-2 bg-emerald-950/40 border-b border-emerald-500/20 flex items-center justify-between gap-4 text-xs">
-            <div className="flex items-center gap-2 text-emerald-200 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
-              <span className="truncate">
-                {t("banner.importingProgress", {
-                  done: importProgress.completed_files,
-                  total: importProgress.total_files,
-                })}
-                {importProgress.current_name ? `：${importProgress.current_name}` : ""}
-              </span>
-            </div>
-            <div className="w-36 h-1.5 rounded-full bg-zinc-900 overflow-hidden shrink-0">
-              <div
-                className="h-full bg-emerald-500 transition-all duration-150"
-                style={{
-                  width: `${Math.round(
-                    (importProgress.completed_files / importProgress.total_files) * 100
-                  )}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-        {exporting && exportProgress && exportProgress.total_files > 0 && (
-          <div className="px-5 py-2 bg-sky-950/40 border-b border-sky-500/20 flex items-center justify-between gap-4 text-xs">
-            <div className="flex items-center gap-2 text-sky-200 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
-              <span className="truncate">
-                {t("banner.exportingProgress", {
-                  done: exportProgress.completed_files,
-                  total: exportProgress.total_files,
-                })}
-                {exportProgress.current_name ? `：${exportProgress.current_name}` : ""}
-              </span>
-            </div>
-            <div className="w-36 h-1.5 rounded-full bg-zinc-900 overflow-hidden shrink-0">
-              <div
-                className="h-full bg-sky-500 transition-all duration-150"
-                style={{
-                  width: `${Math.round(
-                    (exportProgress.completed_files / exportProgress.total_files) * 100
-                  )}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-        {isDesktop && healthCheckState.running && (() => {
-          const metrics = computeHealthCheckMetrics(
-            healthCheckState.progress,
-            healthCheckState.startedAt,
-            healthCheckState.deep
-          );
-          const p = healthCheckState.progress;
-          return (
-            <div
-              data-testid="bg-health-check-banner"
-              className="px-4 sm:px-5 py-2 bg-emerald-950/45 border-b border-emerald-500/25 flex flex-wrap items-center justify-between gap-3 text-xs"
-            >
-              <div className="flex items-center gap-2 text-emerald-200 min-w-0 flex-1">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
-                <span className="font-medium shrink-0">
-                  {healthCheckState.cancelling ? t("banner.healthCancelling") : metrics.phaseLabel}
-                </span>
-                <span className="font-mono text-emerald-300 shrink-0">
-                  {metrics.percent.toFixed(1)}%
-                </span>
-                {p && (
-                  <span className="text-zinc-300 font-mono text-[11px] shrink-0">
-                    ({p.completed_files}/{p.total_files}
-                    {p.total_bytes > 0
-                      ? ` · ${formatBytes(p.processed_bytes)}/${formatBytes(p.total_bytes)}`
-                      : ""}
-                    )
-                  </span>
-                )}
-                {metrics.speedText && (
-                  <span className="hidden lg:inline text-emerald-300/90 font-mono text-[11px] shrink-0">
-                    {metrics.speedText}
-                    {metrics.etaText ? t("banner.etaLeft", { eta: metrics.etaText }) : ""}
-                  </span>
-                )}
-                {p?.current_name && (
-                  <span className="hidden xl:inline truncate text-zinc-400 font-mono text-[11px]">
-                    {p.current_name}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="hidden sm:block w-28 h-1.5 rounded-full bg-zinc-900 overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500 transition-[width] duration-150"
-                    style={{ width: `${Math.min(100, Math.max(2, metrics.percent))}%` }}
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSettingsTab("security")}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-[11px] font-medium text-emerald-100 transition cursor-pointer"
-                >
-                  {t("common.viewDetails")}
-                </button>
-                <button
-                  type="button"
-                  disabled={healthCheckState.cancelling}
-                  onClick={() => void handleCancelHealthCheck()}
-                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[11px] font-medium text-rose-200 transition cursor-pointer disabled:opacity-50"
-                >
-                  {healthCheckState.cancelling ? t("banner.cancelling") : t("common.cancel")}
-                </button>
-              </div>
-            </div>
-          );
-        })()}
-
         {/* Keep an in-flight scan mounted across navigation. Locking the vault
             still unmounts it and discards the session. */}
         {(toolsOpen || toolsBusy) && (
@@ -4037,6 +4053,7 @@ export default function App() {
             <LazyBoundary initialComponent={LazyFileTools} loader={loadFileTools} loadingText={t("tools.loading")}>
               {(FileToolsPage) => (
                 <FileToolsPage tab={toolTab} onSelect={setToolTab} busy={toolsBusy} setBusy={setToolsBusy}
+                  notices={toolsOpen && workspaceNotices}
                   allFolders={listing?.all_folders ?? []} readOnly={readOnly} duplicateSession={duplicateSession}
                   library={library} updateLibrary={updateLibrary} onLocate={locateFile} onChanged={finishFileChange} />
               )}
@@ -4044,8 +4061,43 @@ export default function App() {
           </div>
         )}
 
+        {settingsTab !== null && desktopStatus && (
+          <SettingsPage
+            notices={workspaceNotices}
+            preferences={{ library, updateLibrary }}
+            status={desktopStatus}
+            themeMode={themeMode}
+            tab={settingsTab}
+            onSelect={openSettings}
+            importing={importing}
+            healthCheckState={healthCheckState}
+            onStartHealthCheck={handleStartHealthCheck}
+            onCancelHealthCheck={handleCancelHealthCheck}
+            onThemeChange={setThemeMode}
+            onStatusUpdated={(st) => {
+              if (sessionEpoch !== sessionEpochRef.current) return;
+              setDesktopStatus(st);
+              if (st.state !== "unlocked") {
+                statusReqSeqRef.current++;
+                setLanServer(null);
+                scrubAllSessionState();
+              }
+            }}
+            onConfigUpdated={(cfg) => {
+              if (sessionEpoch !== sessionEpochRef.current) return;
+              setDesktopStatus((prev) => (prev ? { ...prev, config: cfg } : prev));
+            }}
+            onLanStatusChanged={handleLanStatusChanged}
+            onVaultRepaired={async () => {
+              await refreshListing();
+              await refreshStatus();
+            }}
+          />
+        )}
+
         {/* File & Folder Workspace */}
-        {!toolsOpen && <>
+        {libraryOpen && <>
+        {workspaceNotices}
         <div
           ref={workspaceRef}
           className={`flex-1 min-h-0 p-3 sm:p-5 ${
@@ -5546,35 +5598,6 @@ export default function App() {
 
       {detailsFile && (
         <FileDetailsModal file={detailsFile} onClose={() => setDetailsFile(null)} />
-      )}
-
-      {settingsTab !== null && desktopStatus && (
-        <SettingsModal
-          preferences={{ library, updateLibrary }}
-          status={desktopStatus}
-          themeMode={themeMode}
-          initialTab={settingsTab}
-          importing={importing}
-          healthCheckState={healthCheckState}
-          onStartHealthCheck={handleStartHealthCheck}
-          onCancelHealthCheck={handleCancelHealthCheck}
-          onThemeChange={setThemeMode}
-          onClose={() => setSettingsTab(null)}
-          onStatusUpdated={(st) => {
-            setDesktopStatus(st);
-            if (st.state !== "unlocked") {
-              scrubAllSessionState();
-            }
-          }}
-          onConfigUpdated={(cfg) =>
-            setDesktopStatus((prev) => (prev ? { ...prev, config: cfg } : prev))
-          }
-          onLanStatusChanged={(st) => setLanServer(st)}
-          onVaultRepaired={async () => {
-            await refreshListing();
-            await refreshStatus();
-          }}
-        />
       )}
 
       {/* New Folder Dialog */}

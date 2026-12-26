@@ -804,9 +804,8 @@ export const en: Record<TranslationKey, string> = {
   "rich.copyFullText": "Copy All",
   "rich.emptyTextFile": "Empty text file",
 
-  // === SettingsModal ===
+  // === SettingsPage ===
   "settings.title": "Settings",
-  "settings.closeAria": "Close settings",
   "settings.tabsAria": "Settings sections",
   "settings.tabGeneral": "General",
   "settings.tabLan": "LAN WebUI",
@@ -977,7 +976,7 @@ export const en: Record<TranslationKey, string> = {
   "settings.healthEstimating": "Estimating...",
   "settings.healthCurrent": "Current: {name}",
   "settings.healthCorruptFound": "Issues found: {count}",
-  "settings.healthBgHint": "Closing Settings won't stop verification; progress remains visible at the top of the main window.",
+  "settings.healthBgHint": "Verification continues when you leave this page. You can follow its progress at the top of the main window.",
   "settings.healthCancelBtn": "Cancel Check",
   "settings.healthModeLabel": "Mode",
   "settings.healthModeDeep": "Deep Chunk AEAD Verification",

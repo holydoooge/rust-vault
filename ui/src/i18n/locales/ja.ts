@@ -804,9 +804,8 @@ export const ja: Record<TranslationKey, string> = {
   "rich.copyFullText": "全文をコピー",
   "rich.emptyTextFile": "空のテキストファイル",
 
-  // === SettingsModal ===
+  // === SettingsPage ===
   "settings.title": "設定",
-  "settings.closeAria": "設定を閉じる",
   "settings.tabsAria": "設定カテゴリ",
   "settings.tabGeneral": "一般",
   "settings.tabLan": "LAN WebUI",
@@ -977,7 +976,7 @@ export const ja: Record<TranslationKey, string> = {
   "settings.healthEstimating": "推定中...",
   "settings.healthCurrent": "現在：{name}",
   "settings.healthCorruptFound": "異常検出：{count} 件",
-  "settings.healthBgHint": "設定パネルを閉じても検証は継続され、メイン画面上部に進捗が表示されます。",
+  "settings.healthBgHint": "このページを離れても検証は続きます。進捗はメイン画面の上部に表示されます。",
   "settings.healthCancelBtn": "検証を中止",
   "settings.healthModeLabel": "検証モード",
   "settings.healthModeDeep": "全チャンク AEAD 詳細検証",

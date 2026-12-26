@@ -41,7 +41,7 @@ export function TabStrip<Id extends string>({ id, label, tabs, active, onSelect,
             onSelect?.(tabs[next].id);
             document.getElementById(`${id}-${tabs[next].id}`)?.focus();
           }}
-          className={page ? `flex items-center justify-center min-w-0 gap-2 h-11 @min-[520px]:h-12 px-1 @min-[520px]:px-3 @min-[700px]:px-4 text-xs @min-[700px]:text-sm font-medium cursor-pointer disabled:cursor-default border-b-2 transition-colors ${
+          className={page ? `relative flex items-center justify-center min-w-0 gap-2 h-11 @min-[520px]:h-12 px-1 @min-[520px]:px-3 @min-[700px]:px-4 text-xs @min-[700px]:text-sm font-medium cursor-pointer disabled:cursor-default border-b-2 transition-colors ${
             active === key ? "text-emerald-300 border-emerald-500" : "text-zinc-400 border-transparent hover:text-zinc-100 hover:bg-zinc-800/40"
           }` : `relative flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-1 py-2 text-[11px] sm:text-xs font-medium cursor-pointer disabled:cursor-default ${
             active === key ? "bg-zinc-800 text-emerald-300 shadow-sm" : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60"

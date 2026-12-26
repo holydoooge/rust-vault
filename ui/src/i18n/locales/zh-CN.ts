@@ -802,9 +802,8 @@ export const zhCN = {
   "rich.copyFullText": "复制全文",
   "rich.emptyTextFile": "空文本文件",
 
-  // === SettingsModal ===
+  // === SettingsPage ===
   "settings.title": "设置",
-  "settings.closeAria": "关闭设置",
   "settings.tabsAria": "设置分类",
   "settings.tabGeneral": "常规",
   "settings.tabLan": "内网 WebUI",
@@ -975,7 +974,7 @@ export const zhCN = {
   "settings.healthEstimating": "估算中...",
   "settings.healthCurrent": "当前：{name}",
   "settings.healthCorruptFound": "已发现异常：{count} 个",
-  "settings.healthBgHint": "关闭设置面板不会中断校验，任务将在后台继续运行并于主界面顶部显示进度。",
+  "settings.healthBgHint": "离开此页后，校验会在后台继续，进度显示在主界面顶部。",
   "settings.healthCancelBtn": "取消校验",
   "settings.healthModeLabel": "校验模式",
   "settings.healthModeDeep": "逐块 AEAD 深度校验",

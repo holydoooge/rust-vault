@@ -20,7 +20,6 @@ interface Props<Id extends string> {
   children: ReactNode;
 }
 
-// Settings keeps its header in place while the panel scrolls.
 // The standalone batch rename form has no tabs and keeps its compact size.
 export function TabbedDialog<Id extends string>({
   icon: Icon, title, closeLabel, tabsLabel, tabs, active, onSelect, onClose, busy, children,

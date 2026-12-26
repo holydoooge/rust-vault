@@ -1,4 +1,5 @@
-import { TabbedDialog } from "./TabbedDialog";
+import { TabbedPage } from "./TabbedPage";
+import type { Tab } from "./TabStrip";
 import { BrowsingPreferences, type PreferenceProps } from "./BrowsingPreferences";
 import React, { useCallback, useEffect, useState } from "react";
 import {
@@ -245,34 +246,36 @@ export function summarizeHealthReport(report: VaultHealthReport): {
   };
 }
 
-interface SettingsModalProps {
+interface SettingsPageProps {
+  notices?: React.ReactNode;
   preferences?: PreferenceProps;
   status: VaultStatus;
   themeMode: ThemeMode;
-  initialTab?: SettingsTab;
+  tab: SettingsTab;
+  onSelect: (tab: SettingsTab) => void;
   importing?: boolean;
   healthCheckState?: HealthCheckTaskState;
   onStartHealthCheck?: (deep: boolean) => Promise<void>;
   onCancelHealthCheck?: () => Promise<void>;
   onThemeChange: (mode: ThemeMode) => void;
-  onClose: () => void;
   onStatusUpdated: (st: VaultStatus) => void;
   onConfigUpdated?: (cfg: VaultConfig) => void;
   onLanStatusChanged?: (st: LanServerStatus) => void;
   onVaultRepaired?: () => Promise<void>;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({
+export const SettingsPage: React.FC<SettingsPageProps> = ({
   status,
   themeMode,
   preferences,
-  initialTab = "general",
+  tab: activeTab,
+  notices,
+  onSelect,
   importing = false,
   healthCheckState,
   onStartHealthCheck,
   onCancelHealthCheck,
   onThemeChange,
-  onClose,
   onStatusUpdated,
   onConfigUpdated,
   onLanStatusChanged,
@@ -280,7 +283,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const { t, setLanguage } = useI18n();
   const { confirm } = useAppDialog();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
   // App behavior settings (shared cleanly across General & LAN tabs without UI duplication)
   const [behaviorBusy, setBehaviorBusy] = useState(false);
@@ -400,11 +402,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     status.config.idle_lock_minutes,
   ]);
 
-  const switchTab = (tab: SettingsTab) => {
-    setActiveTab(tab);
+  // Sidebar shortcuts and background reports can also change the selected tab.
+  React.useLayoutEffect(() => {
     setError(null);
     setMsg(null);
-  };
+  }, [activeTab]);
 
   // ---------------- General & Behavior Handlers ----------------
   const handleUpdateBehavior = async (
@@ -443,7 +445,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const st = await vaultApi.switchVaultDir(dir);
       onStatusUpdated(st);
-      onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -468,7 +469,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       allow_lan_unlock: nextUnlock,
     });
     onConfigUpdated?.(updated);
-    onStatusUpdated({ ...status, config: updated });
     return updated;
   };
 
@@ -796,13 +796,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const tabs: Array<{
-    id: SettingsTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-    badge?: boolean;
-    badgeTitle?: string;
-  }> = [
+  const tabs: Tab<SettingsTab>[] = [
     { id: "general", label: t("settings.tabGeneral"), icon: Settings },
     { id: "lan", label: t("settings.tabLan"), icon: Wifi, badge: Boolean(lanStatus?.running), badgeTitle: t("settings.lanOnlineTitle") },
     { id: "security", label: t("settings.tabSecurity"), icon: ShieldCheck, badge: healthRunning },
@@ -820,9 +814,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <TabbedDialog icon={Settings} title={t("settings.title")} closeLabel={t("settings.closeAria")}
-      tabs={tabs} tabsLabel={t("settings.tabsAria")} active={activeTab} onSelect={switchTab}
-      busy={busy || lanBusy} onClose={onClose}>
+    <TabbedPage tabs={tabs} label={t("settings.tabsAria")} active={activeTab}
+      onSelect={onSelect} busy={busy || lanBusy} notices={notices}>
         <div className="w-full max-w-4xl mx-auto space-y-6 [overflow-wrap:anywhere]">
           {status.backup_warning && (
             <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2">
@@ -975,7 +968,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* 3. Display Language (scalable dropdown driven by LANGUAGE_OPTIONS) */}
               <div className="pt-4 border-t border-zinc-800">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex flex-col @min-[560px]:flex-row @min-[560px]:items-center @min-[560px]:justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
                       <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -1760,7 +1753,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           />
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                        <div className="grid grid-cols-2 @min-[560px]:grid-cols-3 gap-2 text-[11px]">
                           <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/80 px-2.5 py-1.5">
                             <div className="text-zinc-500">{t("settings.healthFileProgress")}</div>
                             <div className="font-mono text-zinc-200 mt-0.5">
@@ -1777,7 +1770,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 : t("settings.healthCalculating")}
                             </div>
                           </div>
-                          <div className="col-span-2 sm:col-span-1 rounded-lg bg-zinc-950/75 border border-zinc-800/80 px-2.5 py-1.5">
+                          <div className="col-span-2 @min-[560px]:col-span-1 rounded-lg bg-zinc-950/75 border border-zinc-800/80 px-2.5 py-1.5">
                             <div className="text-zinc-500">{t("settings.healthRateEta")}</div>
                             <div className="font-mono text-emerald-300 mt-0.5 truncate">
                               {metrics.speedText
@@ -2094,6 +2087,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             );
           })()}
         </div>
-    </TabbedDialog>
+    </TabbedPage>
   );
 };

@@ -145,7 +145,7 @@ import {
 import { DialogProvider } from "../components/AppDialog";
 import { PreviewModal } from "../components/PreviewModal";
 import { FileDetailsDrawer } from "../components/FileDetailsPanel";
-import { SettingsModal } from "../components/SettingsModal";
+import { SettingsPage, type SettingsTab } from "../components/SettingsPage";
 import { TextRichViewer } from "../components/TextRichViewer";
 import { clearSessionCoverCache, setCachedCover } from "../components/MediaCover";
 import { detectTextFormat } from "../textFormats";
@@ -290,6 +290,12 @@ const defaultLanStatus: LanServerStatus = {
 
 function renderWithDialog(ui: React.ReactElement) {
   return render(<DialogProvider>{ui}</DialogProvider>);
+}
+
+function TestSettings({ initialTab = "general", ...props }:
+  Omit<React.ComponentProps<typeof SettingsPage>, "tab" | "onSelect"> & { initialTab?: SettingsTab }) {
+  const [tab, setTab] = React.useState(initialTab);
+  return <SettingsPage {...props} tab={tab} onSelect={setTab} />;
 }
 
 function useContinuousPages() {
@@ -672,14 +678,13 @@ describe("2. Recycle Bin & Destructive Action Confirmation Safety", () => {
     expect(mockVaultApi.purgeFile).not.toHaveBeenCalled();
   });
 
-  it("SettingsModal destructive buttons (recovery key & LAN TLS cert regen) never execute before explicit confirmation", async () => {
+  it("SettingsPage destructive buttons (recovery key & LAN TLS cert regen) never execute before explicit confirmation", async () => {
     const user = userEvent.setup();
     renderWithDialog(
-      <SettingsModal
+      <TestSettings
         status={makeUnlockedStatus()}
         themeMode="system"
         onThemeChange={vi.fn()}
-        onClose={vi.fn()}
         onStatusUpdated={vi.fn()}
         onConfigUpdated={vi.fn()}
         onLanStatusChanged={vi.fn()}
@@ -1687,13 +1692,11 @@ describe("11. LockScreen Purity & Startup / LAN Auto-Start / Tray Close Settings
 
   it("keeps auto_start_lan exclusively in LAN WebUI tab while persisting auto_start, close_to_tray, and auto_start_lan", async () => {
     const user = userEvent.setup();
-    const onClose = vi.fn();
     renderWithDialog(
-      <SettingsModal
+      <TestSettings
         status={makeUnlockedStatus()}
         themeMode="system"
         onThemeChange={vi.fn()}
-        onClose={onClose}
         onStatusUpdated={vi.fn()}
         onConfigUpdated={vi.fn()}
         onLanStatusChanged={vi.fn()}
@@ -1757,9 +1760,9 @@ describe("11. LockScreen Purity & Startup / LAN Auto-Start / Tray Close Settings
     });
     expect(lanAutoCb).not.toBeChecked();
 
-    // Pressing Escape when no confirm dialog is open closes SettingsModal
     await user.keyboard("{Escape}");
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("tab", { name: /内网 WebUI/, selected: true })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("shows standalone WebUI service status card separate from the clean 设置 button in sidebar", async () => {
@@ -1797,6 +1800,11 @@ describe("11. LockScreen Purity & Startup / LAN Auto-Start / Tray Close Settings
     expect(lanTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: /^常规$/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /^安全与恢复$/ })).toBeInTheDocument();
+    expect(unifiedBtn).toHaveAttribute("aria-current", "page");
+    await user.click(unifiedBtn);
+    expect(screen.getByRole("tab", { name: "常规", selected: true })).toBeInTheDocument();
+    await user.click(webuiCard);
+    expect(lanTab).toHaveAttribute("aria-selected", "true");
   });
 });
 
@@ -3491,13 +3499,12 @@ describe("19. Codex Audit Regressions (RV-001, RV-003, RV-010, RV-011, RV-012, R
 
     // 1) While importing=true, both directory switch and health check buttons must be disabled!
     const { rerender } = renderWithDialog(
-      <SettingsModal
+      <TestSettings
         status={makeUnlockedStatus({ backup_warning: "备份磁盘只读" })}
         themeMode="system"
         initialTab="general"
         importing={true}
         onThemeChange={vi.fn()}
-        onClose={vi.fn()}
         onStatusUpdated={vi.fn()}
       />
     );
@@ -3527,13 +3534,12 @@ describe("19. Codex Audit Regressions (RV-001, RV-003, RV-010, RV-011, RV-012, R
 
     rerender(
       <DialogProvider>
-        <SettingsModal
+        <TestSettings
           status={makeUnlockedStatus()}
           themeMode="system"
           initialTab="security"
           importing={false}
           onThemeChange={vi.fn()}
-          onClose={vi.fn()}
           onStatusUpdated={vi.fn()}
         />
       </DialogProvider>
@@ -3786,7 +3792,7 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     Object.defineProperty(window, "innerHeight", { configurable: true, value: origH });
   });
 
-  it("displays detailed LAN session info in SettingsModal and supports kicking a single session", async () => {
+  it("displays detailed LAN session info in SettingsPage and supports kicking a single session", async () => {
     const user = userEvent.setup();
     const sessPhone = {
       session_id: "S-AAA11111",
@@ -3834,12 +3840,11 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     });
 
     renderWithDialog(
-      <SettingsModal
+      <TestSettings
         status={makeUnlockedStatus()}
         themeMode="system"
         initialTab="lan"
         onThemeChange={vi.fn()}
-        onClose={vi.fn()}
         onStatusUpdated={vi.fn()}
       />
     );
@@ -3972,7 +3977,7 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     expect(settingsBtn.textContent).toBe("设置");
   });
 
-  it("keeps deep AEAD health check running in background when SettingsModal is closed, displays live top progress & cancel, and preserves report on completion", async () => {
+  it("keeps deep AEAD health checks running outside Settings and opens the report from a different tab", async () => {
     const user = userEvent.setup();
     let emitProgress: ((p: {
       deep: boolean;
@@ -4022,7 +4027,7 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     expect(await screen.findByTestId("settings-health-progress")).toBeInTheDocument();
     await waitFor(() => expect(emitProgress).toBeTypeOf("function"));
 
-    // Push live byte/file progress while SettingsModal is open
+    // The security page already displays progress. Avoid a second banner.
     act(() => {
       emitProgress!({
         deep: true,
@@ -4039,8 +4044,8 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     expect(screen.getByTestId("settings-health-progress").textContent).toContain("800 / 2000");
     expect(screen.getByTestId("settings-health-progress").textContent).toContain("4k_movie.mp4");
 
-    // Close SettingsModal mid-scan -> task MUST continue in background & show top progress bar!
-    await user.click(screen.getByRole("button", { name: "关闭设置" }));
+    expect(screen.queryByTestId("bg-health-check-banner")).toBeNull();
+    await user.click(within(sidebar).getByRole("button", { name: /^全部文件/ }));
     await waitFor(() =>
       expect(screen.queryByTestId("settings-health-progress")).not.toBeInTheDocument()
     );
@@ -4048,7 +4053,7 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     expect(bgBanner.textContent).toContain("50.0%");
     expect(bgBanner.textContent).toContain("800/2000");
 
-    // Update progress while SettingsModal is closed -> top banner updates live
+    // The file list shows live progress while the task runs in the background.
     act(() => {
       emitProgress!({
         deep: true,
@@ -4063,7 +4068,10 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     });
     expect(screen.getByTestId("bg-health-check-banner").textContent).toContain("80.0%");
 
-    // Finish scan while SettingsModal is closed -> toast appears with 查看报告 action button!
+    await user.click(within(bgBanner).getByRole("button", { name: "查看详情" }));
+    expect(screen.getByRole("tab", { name: "安全与恢复", selected: true })).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "关于" }));
+    // If the job finishes on another tab, the toast should link directly to its report.
     await act(async () => {
       resolveHealth({
         total_indexed_files: 2000,
@@ -4083,6 +4091,7 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     );
     const viewReportBtn = await screen.findByRole("button", { name: "查看报告" });
     await user.click(viewReportBtn);
+    expect(screen.getByRole("tab", { name: "安全与恢复", selected: true })).toBeInTheDocument();
     expect(await screen.findByText("2000 / 2000 正常")).toBeInTheDocument();
   });
 });
@@ -4244,6 +4253,7 @@ describe("WebUI privacy-safe opaque hash routing, refresh restoration & mobile B
     renderWithDialog(<App />);
     await user.click(await screen.findByText("极密家庭录像库"));
     await screen.findByTitle("私密旅行视频01.mp4");
+    expect(screen.queryByRole("button", { name: "设置" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "文件工具" }));
     const tools = within(await screen.findByRole("main", { name: "文件工具" }));
     await user.click(await tools.findByRole("tab", { name: "重复文件" }));
@@ -5023,7 +5033,7 @@ describe("23. Internationalization (zh-CN / en / ja) & Desktop Window Fullscreen
     expect(trigger).toHaveAttribute("aria-haspopup", "listbox");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
 
-    // Opening dropdown and pressing Escape closes ONLY the dropdown, keeping SettingsModal open
+    // Escape closes the dropdown without navigating away from Settings.
     await user.click(trigger);
     expect(await screen.findByRole("listbox")).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
@@ -6159,7 +6169,86 @@ describe("Library controls and organization tools", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("returns from the tools page to the same folder, list and scroll position", async () => {
+  it("shows Settings in the main pane, keeps navigation available and clears sensitive inputs when leaving", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await enterSelection(user);
+    const settings = screen.getByRole("button", { name: "设置" });
+    await user.click(settings);
+    const page = screen.getByRole("main", { name: "设置" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "关闭设置" })).toBeNull();
+    expect(settings).toHaveAttribute("aria-current", "page");
+    expect(document.querySelectorAll('aside [aria-current="page"]')).toHaveLength(1);
+    expect(page.querySelector("[data-file-id], [data-header-toolbar-row], [role=toolbar]")).toBeNull();
+    const body = within(page).getByRole("tabpanel", { name: "常规" });
+    body.scrollTop = 200;
+    await user.click(within(page).getByRole("tab", { name: "常规" }));
+    await user.keyboard("{ArrowRight}{ArrowRight}");
+    expect(within(page).getByRole("tab", { name: "安全与恢复", selected: true })).toHaveFocus();
+    expect(within(page).getByRole("tabpanel", { name: "安全与恢复" })).toBe(body);
+    expect(body.scrollTop).toBe(0);
+    await user.type(within(page).getByPlaceholderText("当前主密码"), "test-only");
+    await user.click(screen.getByRole("button", { name: /^回收站/ }));
+    await screen.findByText("secret_diary.md");
+    expect(settings).not.toHaveAttribute("aria-current");
+    await user.click(screen.getByRole("button", { name: "打开菜单" }));
+    const drawer = screen.getByRole("dialog", { name: "导航菜单" });
+    await user.click(within(drawer).getByRole("button", { name: "设置" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "安全与恢复" }));
+    expect(screen.getByPlaceholderText("当前主密码")).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "返回之前的文件列表" }));
+    expect(await screen.findByText("secret_diary.md")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("keeps a pending LAN preference across navigation and opens the recovery reminder in place", async () => {
+    const user = userEvent.setup();
+    const status = makeUnlockedStatus({ has_recovery_key: false, recovery_key_id: null, recovery_created_at: null });
+    mockVaultApi.getDesktopStatus.mockResolvedValue(status);
+    let finish!: (cfg: VaultStatus["config"]) => void;
+    mockVaultApi.updateConfig.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    renderWithDialog(<App />);
+    const lan = await screen.findByTestId("sidebar-webui-status");
+    await user.click(lan);
+    await user.click(screen.getByRole("checkbox", { name: /内网只读预览模式/ }));
+    const next = { ...status.config, lan_read_only: true };
+    expect(mockVaultApi.updateConfig).toHaveBeenCalledWith(next);
+    await user.click(screen.getByRole("button", { name: "文件工具" }));
+    await screen.findByRole("tab", { name: "空间分析" });
+    await act(async () => finish(next));
+    await user.click(lan);
+    expect(screen.getByRole("checkbox", { name: /内网只读预览模式/ })).toBeChecked();
+    const tabs = screen.getByRole("tablist");
+    await user.click(screen.getByRole("button", { name: "去生成恢复密钥" }));
+    expect(screen.getByRole("tablist")).toBe(tabs);
+    expect(screen.getByRole("tab", { name: "安全与恢复", selected: true })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("ignores a late Settings save after locking directly from the sidebar", async () => {
+    const user = userEvent.setup();
+    let finish!: (saved: VaultStatus) => void;
+    mockVaultApi.setPasswordHint.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    mockVaultApi.lockVault.mockImplementationOnce(async () => {
+      mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus({ state: "locked", stats: null }));
+    });
+    renderWithDialog(<App />);
+    await user.click(await screen.findByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("tab", { name: "安全与恢复" }));
+    await user.click(screen.getByRole("button", { name: "保存提示" }));
+    expect(mockVaultApi.setPasswordHint).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "立即锁定" }));
+    await screen.findByPlaceholderText("输入保险箱主密码...");
+    await act(async () => finish(makeUnlockedStatus()));
+    expect(screen.getByPlaceholderText("输入保险箱主密码...")).toBeInTheDocument();
+    expect(screen.queryByRole("main", { name: "设置" })).toBeNull();
+    expect(screen.queryByTitle("notes.md")).toBeNull();
+  });
+
+  it("returns from Settings and File tools to the same folder, list and scroll position", async () => {
     const user = userEvent.setup();
     mockVaultApi.list.mockImplementation(async id => id === sampleFolder.id ? {
       ...makeListing(), folders: [], files: [{ ...sampleActiveFile, name: "inside.md", folder_id: id }],
@@ -6170,8 +6259,16 @@ describe("Library controls and organization tools", () => {
     await user.click(screen.getByRole("button", { name: "列表视图" }));
     const scroll = () => document.querySelector<HTMLElement>("[data-list-scroller]")!;
     scroll().scrollTop = 325;
-    await user.click(screen.getByRole("button", { name: "文件工具" }));
+    const settings = screen.getByRole("button", { name: "设置" });
+    const tools = screen.getByRole("button", { name: "文件工具" });
+    await user.click(settings);
+    expect(scroll()).toBeNull();
+    await user.click(tools);
     await screen.findByRole("tab", { name: "空间分析" });
+    expect(settings).not.toHaveAttribute("aria-current");
+    await user.click(settings);
+    expect(tools).not.toHaveAttribute("aria-current");
+    expect(screen.getAllByRole("tablist")).toHaveLength(1);
     expect(scroll()).toBeNull();
     await user.click(screen.getByRole("button", { name: "返回之前的文件列表" }));
     expect(scroll().scrollTop).toBe(325);
@@ -6350,7 +6447,7 @@ describe("Library controls and organization tools", () => {
     expect(blur).toBeChecked();
     expect(tools.queryByRole("slider")).toBeNull();
     await user.click(screen.getByRole("button", { name: "设置" }));
-    const settings = within(await screen.findByRole("dialog", { name: "设置" }));
+    const settings = within(await screen.findByRole("main", { name: "设置" }));
     await user.click(settings.getByLabelText("显示文件缩略图"));
     const restored = settings.getByRole("checkbox", { name: "模糊缩略图" });
     expect(restored).toBeChecked();

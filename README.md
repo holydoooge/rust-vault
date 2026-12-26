@@ -52,7 +52,7 @@ These screenshots show the English Windows app with a separate demo vault. The l
 | Edit text | Preview Markdown alongside the source, format JSON, and preserve supported text encodings when saving. |
 | Manage the vault | Set an idle timeout, check file integrity, and generate an offline recovery key. |
 
-### Search and tags (development build)
+### Search and tags
 
 - Press `Ctrl+F` or tap the magnifying glass to search part of a file name, folder name, or tag. Search covers the entire vault at the root and includes subfolders inside a folder. You can limit it to the current folder or switch to the entire vault. Results show the parent path.
 - Right-click an item or tap `⋮` and choose **Edit tags**. Select multiple files and folders to add or remove tags in one step. A label marked `1/3` applies to one of the three selected items. Untouched labels stay as they are. Tagging a folder leaves its contents unchanged.
@@ -61,7 +61,7 @@ These screenshots show the English Windows app with a separate demo vault. The l
 
 ### Organizing a large vault
 
-[RustVault 0.1.4](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.4) keeps desktop and browser sessions independent. File tools opens in the main pane, and nearby photos preload as you browse.
+[RustVault 0.1.5](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.5) adds folder search, search scopes and bulk tagging for files and folders. Settings now opens in the main pane, and previews slide more smoothly when you open file details.
 
 - **Browse** by name in ascending order. The footer shows the total and page number. Enter a page number to jump, choose 50, 100 (default), or 200 items per page, or switch to continuous scrolling. On narrow screens, use the arrow beside the second column to change its field.
 - **Import and move** using the folder tree. In **All Files**, choose the current folder or pick another destination from the tree after dropping files. From a category or search result, choose the destination first. Dropping keeps the source files on disk.

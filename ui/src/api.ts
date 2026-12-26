@@ -28,6 +28,8 @@ import type {
   ImportProgress,
   LanAuthStatus,
   LanServerStatus,
+  SearchFilters,
+  TagUpdate,
   ListingFileItem,
   ListingResponse,
   PagedListingQuery,
@@ -367,24 +369,26 @@ export const vaultApi = {
   },
 
   // ---------------- Listing & Folders ----------------
+  async updateTags(change: TagUpdate): Promise<number> {
+    if (isTauriDesktop()) return invoke<number>("update_tags", { change });
+    return fetchJson<number>("/api/batch/tags", {
+      method: "POST", body: JSON.stringify(change),
+    });
+  },
+
   async list(
     folderId: string | null,
     kind: FileKind | null,
-    search: string
+    search: string,
+    filters?: SearchFilters
   ): Promise<ListingResponse> {
+    const params = { kind, search: search.trim() || null, ...(filters && { filters }) };
     if (isTauriDesktop()) {
-      return invoke<ListingResponse>("list_contents", {
-        folderId,
-        kind,
-        search: search.trim() || null,
-      });
+      return invoke<ListingResponse>("list_contents", { folderId, ...params });
     }
-    const params = new URLSearchParams();
-    if (folderId) params.set("folder_id", folderId);
-    if (kind) params.set("kind", kind);
-    if (search.trim()) params.set("q", search.trim());
-    const qs = params.toString();
-    return fetchJson<ListingResponse>(`/api/list${qs ? `?${qs}` : ""}`);
+    return fetchJson<ListingResponse>("/api/list", {
+      method: "POST", body: JSON.stringify({ folder_id: folderId, ...params }),
+    });
   },
 
   async listPaged(query: PagedListingQuery): Promise<PagedListingResponse> {
@@ -404,41 +408,24 @@ export const vaultApi = {
     });
 
     type RawPaged = Omit<PagedListingResponse, "files"> & { files: ListingFileItem[] };
-    let raw: RawPaged;
-    if (isTauriDesktop()) {
-      raw = await invoke<RawPaged>("list_contents_paged", {
-        query: {
-          ...(query.page_start != null && { page_start: query.page_start }),
-          ...(query.locate_file_id && { locate_file_id: query.locate_file_id }),
-          ...(query.preview_kind && { preview_kind: query.preview_kind }),
-          folder_id: query.folder_id ?? null,
-          kind: query.kind ?? null,
-          search: query.search?.trim() || null,
-          sort_field: query.sort_field ?? "updated_at",
-          sort_dir: query.sort_dir ?? "desc",
-          limit: query.limit ?? 200,
-          cursor: query.cursor ?? null,
-          include_meta: query.include_meta ?? null,
-        },
-      });
-    } else {
-      const params = new URLSearchParams();
-      if (query.page_start != null) params.set("page_start", String(query.page_start));
-      if (query.locate_file_id) params.set("locate_file_id", query.locate_file_id);
-      if (query.preview_kind) params.set("preview_kind", query.preview_kind);
-      if (query.folder_id) params.set("folder_id", query.folder_id);
-      if (query.kind) params.set("kind", query.kind);
-      if (query.search?.trim()) params.set("q", query.search.trim());
-      if (query.sort_field) params.set("sort_field", query.sort_field);
-      if (query.sort_dir) params.set("sort_dir", query.sort_dir);
-      if (typeof query.limit === "number") params.set("limit", String(query.limit));
-      if (query.cursor) params.set("cursor", query.cursor);
-      if (typeof query.include_meta === "boolean") {
-        params.set("include_meta", String(query.include_meta));
-      }
-      const qs = params.toString();
-      raw = await fetchJson<RawPaged>(`/api/list/paged${qs ? `?${qs}` : ""}`);
-    }
+    // Keep names and selected labels out of request URLs and access logs.
+    const params = {
+      ...query,
+      folder_id: query.folder_id ?? null,
+      kind: query.kind ?? null,
+      search: query.search?.trim() || null,
+      sort_field: query.sort_field ?? "updated_at",
+      sort_dir: query.sort_dir ?? "desc",
+      limit: query.limit ?? 200,
+      cursor: query.cursor ?? null,
+      include_meta: query.include_meta ?? null,
+      include_tags: true,
+    };
+    const raw = isTauriDesktop()
+      ? await invoke<RawPaged>("list_contents_paged", { query: params })
+      : await fetchJson<RawPaged>("/api/list/paged", {
+          method: "POST", body: JSON.stringify(params),
+        });
 
     return {
       ...raw,

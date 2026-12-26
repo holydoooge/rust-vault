@@ -58,7 +58,7 @@ export async function checkOrganization(cdp) {
 
   // Reveal an off-screen result in a later page, accounting for the two folder rows.
   await cdp.eval(`(() => {
-    const field = [...document.querySelectorAll('header input[placeholder="搜索文件名..."]')].find(el => el.offsetWidth);
+    const field = [...document.querySelectorAll('header input[data-search-input]')].find(el => el.offsetWidth);
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "proof_095.txt");
     field.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);

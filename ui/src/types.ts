@@ -88,6 +88,7 @@ export interface FolderEntry {
   updated_at: string;
   deleted_at: string | null;
   pinned?: boolean;
+  tags?: string[];
 }
 
 export interface FileEntry {
@@ -133,7 +134,25 @@ export interface FolderSummary {
   preview_files: FolderPreviewItem[];
 }
 
+export type SearchScope = "all" | "current" | "subtree";
+export interface SearchFilters {
+  scope: SearchScope;
+  tags: string[];
+  tag_match: "any" | "all";
+}
+export interface TagCount {
+  name: string;
+  count: number;
+}
+export interface TagUpdate {
+  file_ids: string[];
+  folder_ids: string[];
+  add: string[];
+  remove: string[];
+}
+
 export interface ListingResponse {
+  tag_catalog?: TagCount[];
   folders: FolderEntry[];
   files: FileEntry[];
   all_folders: FolderEntry[];
@@ -160,6 +179,7 @@ export interface ListingFileItem {
 }
 
 export interface PagedListingQuery {
+  filters?: SearchFilters;
   page_start?: number;
   locate_file_id?: string;
   preview_kind?: FileKind;
@@ -174,6 +194,7 @@ export interface PagedListingQuery {
 }
 
 export interface PagedListingResponse {
+  tag_catalog?: TagCount[];
   located_index?: number | null;
   revision: number;
   files: FileEntry[];

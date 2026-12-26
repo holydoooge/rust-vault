@@ -346,6 +346,8 @@ pub struct FolderEntry {
     pub delete_batch_id: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -515,6 +517,8 @@ pub struct ListingResponse {
     pub all_folders: Vec<FolderEntry>,
     #[serde(default)]
     pub folder_summaries: std::collections::HashMap<String, FolderSummary>,
+    #[serde(default)]
+    pub tag_catalog: Vec<TagCount>,
     pub stats: VaultStats,
 }
 
@@ -538,8 +542,7 @@ pub enum ListSortDir {
 }
 
 /// Lightweight active-file projection for large-directory paginated listings (PERF-2).
-/// Omits storage-internal / inactive fields (`blob_id`, `tags`, `deleted_at`, `delete_batch_id`)
-/// that are fetched on demand via preview / file-details endpoints.
+/// Omits storage-internal fields. Only clients displaying labels request tags.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListingFileItem {
     pub id: String,
@@ -553,6 +556,8 @@ pub struct ListingFileItem {
     pub size: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl From<&FileEntry> for ListingFileItem {
@@ -567,12 +572,58 @@ impl From<&FileEntry> for ListingFileItem {
             size: f.size,
             created_at: f.created_at,
             updated_at: f.updated_at,
+            tags: Vec::new(),
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchScope {
+    #[default]
+    All,
+    Current,
+    Subtree,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TagMatch {
+    #[default]
+    Any,
+    All,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchFilters {
+    pub scope: SearchScope,
+    pub tags: Vec<String>,
+    pub tag_match: TagMatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagCount {
+    pub name: String,
+    pub count: usize,
+}
+
+/// A single atomic edit of the specified items. Unmentioned labels are untouched.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TagUpdate {
+    pub file_ids: Vec<String>,
+    pub folder_ids: Vec<String>,
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PagedListingQuery {
+    #[serde(default)]
+    pub filters: SearchFilters,
+    #[serde(default)]
+    pub include_tags: bool,
     /// Zero-based position in the combined folders-first listing for numbered pages.
     /// Omit to keep the existing file-cursor API for continuous scrolling.
     #[serde(default)]
@@ -604,6 +655,8 @@ pub struct PagedListingQuery {
 impl Default for PagedListingQuery {
     fn default() -> Self {
         Self {
+            filters: SearchFilters::default(),
+            include_tags: false,
             page_start: None,
             locate_file_id: None,
             preview_kind: None,
@@ -621,6 +674,8 @@ impl Default for PagedListingQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PagedListingResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_catalog: Option<Vec<TagCount>>,
     /// Zero-based offset including the folders displayed before files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub located_index: Option<usize>,

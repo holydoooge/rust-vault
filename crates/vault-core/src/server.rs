@@ -679,6 +679,8 @@ struct ListQuery {
     folder_id: Option<String>,
     kind: Option<FileKind>,
     q: Option<String>,
+    #[serde(default)]
+    scope: crate::models::SearchScope,
 }
 
 async fn api_list(
@@ -686,7 +688,15 @@ async fn api_list(
     Query(q): Query<ListQuery>,
 ) -> VaultResult<Json<crate::models::ListingResponse>> {
     let fid = q.folder_id.as_deref().filter(|s| !s.is_empty());
-    let res = vault.list_contents(fid, q.kind, q.q.as_deref())?;
+    let res = vault.list_filtered(
+        fid,
+        q.kind,
+        q.q.as_deref(),
+        &crate::models::SearchFilters {
+            scope: q.scope,
+            ..Default::default()
+        },
+    )?;
     Ok(Json(res))
 }
 
@@ -705,6 +715,10 @@ struct PagedListHttpQuery {
     limit: Option<usize>,
     cursor: Option<String>,
     include_meta: Option<bool>,
+    #[serde(default)]
+    include_tags: bool,
+    #[serde(default)]
+    scope: crate::models::SearchScope,
 }
 
 async fn api_list_paged(
@@ -712,6 +726,11 @@ async fn api_list_paged(
     Query(q): Query<PagedListHttpQuery>,
 ) -> VaultResult<Json<crate::models::PagedListingResponse>> {
     let query = crate::models::PagedListingQuery {
+        filters: crate::models::SearchFilters {
+            scope: q.scope,
+            ..Default::default()
+        },
+        include_tags: q.include_tags,
         page_start: q.page_start,
         locate_file_id: q.locate_file_id,
         preview_kind: q.preview_kind,
@@ -726,6 +745,35 @@ async fn api_list_paged(
     };
     let res = vault.list_contents_paged(&query)?;
     Ok(Json(res))
+}
+
+// Keep user-entered search terms, tags and continuation cursors out of URLs.
+// The read-only GET endpoints remain available to older clients.
+async fn api_search_paged(
+    LanAuth { client: vault, .. }: LanAuth,
+    Json(query): Json<crate::models::PagedListingQuery>,
+) -> VaultResult<Json<crate::models::PagedListingResponse>> {
+    Ok(Json(vault.list_contents_paged(&query)?))
+}
+
+async fn api_search(
+    LanAuth { client: vault, .. }: LanAuth,
+    Json(query): Json<crate::models::PagedListingQuery>,
+) -> VaultResult<Json<crate::models::ListingResponse>> {
+    Ok(Json(vault.list_filtered(
+        query.folder_id.as_deref(),
+        query.kind,
+        query.search.as_deref(),
+        &query.filters,
+    )?))
+}
+
+async fn api_update_tags(
+    LanAuth { client: vault, .. }: LanAuth,
+    Json(change): Json<crate::models::TagUpdate>,
+) -> VaultResult<Json<usize>> {
+    require_lan_writable(&vault)?;
+    Ok(Json(vault.update_tags(&change).await?))
 }
 
 #[derive(Deserialize)]
@@ -1431,8 +1479,12 @@ pub fn build_lan_router(vault: Arc<VaultManager>) -> Router {
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/lock", post(api_lock_vault))
-        .route("/api/list", get(api_list))
-        .route("/api/list/paged", get(api_list_paged))
+        .route("/api/list", get(api_list).post(api_search))
+        .route(
+            "/api/list/paged",
+            get(api_list_paged).post(api_search_paged),
+        )
+        .route("/api/batch/tags", post(api_update_tags))
         .route("/api/folders", post(api_create_folder))
         .route(
             "/api/folders/{id}",

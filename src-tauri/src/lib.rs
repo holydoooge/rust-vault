@@ -13,8 +13,8 @@ use vault_core::models::{
     DuplicateReviewRequest, ExportSummary, FileDetailsResponse, FileEntry, FileKind,
     FilesImportSummary, FolderEntry, FolderImportSummary, GeneratedRecoveryKey, LanServerStatus,
     ListingResponse, PagedListingQuery, PagedListingResponse, PathsImportSummary, RenameChange,
-    RenameIssue, SpaceUsage, TextReadResponse, TrashListingResponse, VaultConfig,
-    VaultHealthReport, VaultStatus, VideoQualitiesResponse,
+    RenameIssue, SearchFilters, SpaceUsage, TagUpdate, TextReadResponse, TrashListingResponse,
+    VaultConfig, VaultHealthReport, VaultStatus, VideoQualitiesResponse,
 };
 use vault_core::server::{LanServerController, LocalMediaServer};
 use vault_core::tls::ensure_rustls_provider;
@@ -578,10 +578,16 @@ fn list_contents(
     folder_id: Option<String>,
     kind: Option<FileKind>,
     search: Option<String>,
+    filters: Option<SearchFilters>,
 ) -> Result<ListingResponse, String> {
     state
         .vault
-        .list_contents(folder_id.as_deref(), kind, search.as_deref())
+        .list_filtered(
+            folder_id.as_deref(),
+            kind,
+            search.as_deref(),
+            &filters.unwrap_or_default(),
+        )
         .map_err(err_str)
 }
 
@@ -591,6 +597,11 @@ fn list_contents_paged(
     query: PagedListingQuery,
 ) -> Result<PagedListingResponse, String> {
     state.vault.list_contents_paged(&query).map_err(err_str)
+}
+
+#[tauri::command]
+async fn update_tags(state: State<'_, AppState>, change: TagUpdate) -> Result<usize, String> {
+    state.vault.update_tags(&change).await.map_err(err_str)
 }
 
 #[tauri::command]
@@ -1404,6 +1415,7 @@ pub fn run() {
             update_vault_config,
             list_contents,
             list_contents_paged,
+            update_tags,
             create_folder,
             rename_folder,
             set_folder_pinned,

@@ -1,4 +1,4 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Shield,
   Lock,
@@ -6,7 +6,7 @@ import {
   FolderPlus,
   FilePlus2,
   Upload,
-  Search,
+  Tags,
   LayoutGrid,
   List,
   Folder,
@@ -120,6 +120,10 @@ import { ListingDetails, ListingHeaders, SortSelector } from "./components/Listi
 import { PageBar, thumbnailStyle } from "./components/BrowsingPreferences";
 import { useLibraryPreferences } from "./hooks/useLibraryPreferences";
 import { useSessionPolling } from "./hooks/useSessionPolling";
+import { useLibrarySearch } from "./hooks/useLibrarySearch";
+import { EntryMetadata, SearchBar, SearchBox } from "./components/LibrarySearch";
+import { TagEditor, type TagTargets } from "./components/TagEditor";
+import { useFolderPath } from "./components/organization/panel";
 import { useVaultListing } from "./hooks/useVaultListing";
 import { useVaultSelection } from "./hooks/useVaultSelection";
 
@@ -197,11 +201,10 @@ export default function App() {
   const [toolTab, setToolTab] = useState<FileToolTab>("space");
   const [toolsBusy, setToolsBusy] = useState(false);
   const [trashFolderId, setTrashFolderId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [searchExpanded, setSearchExpanded] = useState(false);
-  const compactSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const deferredValue = useDeferredValue(search);
-  const deferredSearch = search ? deferredValue : "";
+  const inFolder = !!currentFolderId && !kindFilter;
+  const search = useLibrarySearch(inFolder);
+  const { deferredSearch, reset: resetSearch, collapse: collapseSearch } = search;
+  const [tagTargets, setTagTargets] = useState<TagTargets | null>(null);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [normalField, setNormalField] = useState<SortField>("name");
   const [normalDir, setNormalDir] = useState<SortDirection>("asc");
@@ -334,6 +337,9 @@ export default function App() {
     : Boolean(lanAuth?.unlocked && lanAuth?.authenticated);
 
   const readOnly = !isDesktop && Boolean(lanAuth?.read_only);
+  useEffect(() => {
+    if (readOnly) setTagTargets(null);
+  }, [readOnly]);
   const idleRemainingSecs = isDesktop
     ? desktopStatus?.idle_remaining_secs ?? null
     : lanAuth?.idle_remaining_secs ?? null;
@@ -387,6 +393,7 @@ export default function App() {
     setCurrentFolderId,
     kindFilter,
     deferredSearch,
+    searchFilters: search.filters,
     trashMode,
     trashFolderId,
     setTrashFolderId,
@@ -403,6 +410,7 @@ export default function App() {
     showToast,
   });
 
+  const folderPath = useFolderPath(listing?.all_folders ?? []);
   const selectionShortcutsBlocked = Boolean(
     previewFile ||
       detailsFile ||
@@ -411,6 +419,7 @@ export default function App() {
       showImportOptions ||
       destination ||
       batchRename ||
+      tagTargets ||
       !libraryOpen ||
       isDialogOpen ||
       contextMenu
@@ -460,7 +469,7 @@ export default function App() {
     if (libraryOpen) {
       const scroll = libraryScroller(workspaceRef.current);
       libraryOrigin.current = { scope: pageScope, page, top: scroll?.scrollTop ?? 0 };
-      setSearchExpanded(false);
+      collapseSearch();
       clearSelection();
     }
     setWorkspacePage(target);
@@ -530,12 +539,12 @@ export default function App() {
     setToolTab("space");
     setToolsBusy(false);
     setBatchRename(null);
+    setTagTargets(null);
     clearSelection();
     setContextMenu(null);
     setMobileNavOpen(false);
     setMobileCreateOpen(false);
-    setSearch("");
-    setSearchExpanded(false);
+    resetSearch();
     setTrashMode(false);
     setTrashFolderId(null);
     setKindFilter(null);
@@ -578,7 +587,7 @@ export default function App() {
         }
       }
     }
-  }, [clearSelection, dismissDialog, isDesktop, resetListingState]);
+  }, [clearSelection, dismissDialog, isDesktop, resetListingState, resetSearch]);
 
   const closeSession = useCallback(() => {
     // A status request started before a desktop lock must not restore the old view.
@@ -851,8 +860,10 @@ export default function App() {
       if (target.tool) {
         setToolTab(target.tool);
         clearSelection();
-        setSearchExpanded(false);
+        collapseSearch();
       } else {
+        if (target.trashMode !== trashMode || target.kind !== kindFilter ||
+            (!target.kind && target.folderId !== currentFolderId)) resetSearch();
         setTrashMode(target.trashMode);
         setTrashFolderId(target.trashFolderId);
         setKindFilter(target.kind);
@@ -975,7 +986,8 @@ export default function App() {
 
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [isDesktop, isAuthenticated, webRouteHydrated, confirm, clearSelection]);
+  }, [isDesktop, isAuthenticated, webRouteHydrated, confirm, clearSelection,
+    collapseSearch, resetSearch, trashMode, kindFilter, currentFolderId]);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -1483,6 +1495,7 @@ export default function App() {
       showImportOptions ||
       destination ||
       batchRename ||
+      tagTargets ||
       isDialogOpen ||
       mobileNavOpen ||
       mobileCreateOpen
@@ -1492,7 +1505,7 @@ export default function App() {
     isAuthenticated,
     libraryOpen,
     hasOpenModal,
-    current: kindFilter === null && !search.trim()
+    current: kindFilter === null && !search.active
       ? { id: currentFolderId, path: breadcrumbs.length ? "/" + breadcrumbs.map((f) => f.name).join("/") : currentFolderDisplayName }
       : undefined,
     readOnly,
@@ -2004,6 +2017,32 @@ export default function App() {
     });
   };
 
+  const editTags = (item: FileEntry | FolderEntry) => {
+    setMobileNavOpen(false);
+    setTagTargets("folder_id" in item ? { files: [item], folders: [] } : { files: [], folders: [item] });
+  };
+
+  const tagAction = (item: FileEntry | FolderEntry) => (
+    <button type="button" onClick={() => editTags(item)} title={t("tags.edit")}
+      aria-label={t("tags.editItem", { name: item.name })}
+      className="p-1 rounded-md hover:bg-zinc-700 text-zinc-300 hover:text-emerald-300 cursor-pointer">
+      <Tags className="size-3.5" />
+    </button>
+  );
+
+  const handleBatchTagsOpen = () => {
+    if (!listing || !selectedCount || readOnly || trashMode) return;
+    setTagTargets({
+      folders: sortedFolders.filter(item => selectedFolderIds.has(item.id)),
+      files: sortedFiles.filter(item => selectedFileIds.has(item.id)),
+    });
+  };
+
+  const entryMetadata = (item: FolderEntry | FileEntry) => (
+    <EntryMetadata tags={item.tags} search={search} selecting={isSelecting}
+      path={search.active ? folderPath("folder_id" in item ? item.folder_id : item.parent_id) : undefined} />
+  );
+
   const handleBatchRenameOpen = () => {
     if (!listing || !selectedCount || readOnly || trashMode) return;
     const entries = renameSelection(
@@ -2021,7 +2060,13 @@ export default function App() {
     }
   };
 
-  const openLibrary = (kind: FileKind | null, folderId: string | null = null) => {
+  const openLibrary = (kind: FileKind | null, folderId: string | null = null, keepFilters = false) => {
+    if (keepFilters && search.active) {
+      collapseSearch();
+      search.setOptions({ ...search.options, scope: "all" });
+    } else {
+      resetSearch();
+    }
     setWorkspacePage(null);
     setTrashMode(false);
     setTrashFolderId(null);
@@ -2038,8 +2083,7 @@ export default function App() {
     setTrashField("deleted_at");
     setTrashDir("desc");
     setKindFilter(null);
-    setSearch("");
-    setSearchExpanded(false);
+    resetSearch();
     setMobileNavOpen(false);
     setMobileCreateOpen(false);
   };
@@ -2047,8 +2091,6 @@ export default function App() {
   const locateFile = (file: Pick<FileEntry, "id" | "folder_id">) => {
     libraryOrigin.current = null;
     openLibrary(null, file.folder_id);
-    setSearch("");
-    setSearchExpanded(false);
     revealInFolder(file);
   };
 
@@ -2205,6 +2247,11 @@ export default function App() {
         label: t("rename.batch"),
         icon: <Pencil className="w-3.5 h-3.5 text-emerald-400" />,
         onSelect: handleBatchRenameOpen,
+      }, {
+        id: "batch-tags",
+        label: t("tags.edit"),
+        icon: <Tags className="size-3.5 text-emerald-400" />,
+        onSelect: handleBatchTagsOpen,
       });
     }
     if (isDesktop && selectedCount > 0) {
@@ -2291,7 +2338,7 @@ export default function App() {
         onSelect: () => setDetailsFile(file),
       },
     ];
-    if (kindFilter !== null || search.trim().length > 0) {
+    if (kindFilter !== null || search.active) {
       const parentName = file.folder_id
         ? listing?.all_folders.find((f) => f.id === file.folder_id)?.name ??
           t("common.parentFolderFallback")
@@ -2320,6 +2367,12 @@ export default function App() {
           label: t("common.rename"),
           icon: <Pencil className="w-3.5 h-3.5" />,
           onSelect: () => handleRenameFile(file),
+        },
+        {
+          id: "file-tags",
+          label: t("tags.edit"),
+          icon: <Tags className="size-3.5 text-emerald-400" />,
+          onSelect: () => editTags(file),
         },
         {
           id: "move",
@@ -2500,6 +2553,12 @@ export default function App() {
           label: t("menu.renameFolder"),
           icon: <Pencil className="w-3.5 h-3.5" />,
           onSelect: () => handleRenameFolder(folder),
+        },
+        {
+          id: "folder-tags",
+          label: t("tags.edit"),
+          icon: <Tags className="size-3.5 text-emerald-400" />,
+          onSelect: () => editTags(folder),
         }
       );
     }
@@ -2575,7 +2634,7 @@ export default function App() {
         onSelect: () => {
           const parentId =
             breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : null;
-          setCurrentFolderId(parentId);
+          openLibrary(null, parentId);
         },
       });
     }
@@ -2620,12 +2679,7 @@ export default function App() {
           id: "ctx-go-all-files",
           label: t("menu.goAllFilesManage"),
           icon: <HardDrive className="w-3.5 h-3.5 text-emerald-400" />,
-          onSelect: () => {
-            setTrashMode(false);
-            setTrashFolderId(null);
-            setKindFilter(null);
-            setCurrentFolderId(null);
-          },
+          onSelect: () => openLibrary(null),
         }
       );
     }
@@ -2852,7 +2906,7 @@ export default function App() {
               key={item.key}
               type="button"
               aria-current={active ? "page" : undefined}
-              onClick={() => openLibrary(item.kind)}
+              onClick={() => openLibrary(item.kind, null, !!item.kind || !!kindFilter)}
               className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
                 active
                   ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
@@ -3491,7 +3545,7 @@ export default function App() {
                       onClick={() => {
                         const parentId =
                           breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : null;
-                        setCurrentFolderId(parentId);
+                        openLibrary(null, parentId);
                       }}
                       className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-zinc-100 shrink-0 cursor-pointer transition mr-0.5"
                     >
@@ -3500,10 +3554,7 @@ export default function App() {
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setKindFilter(null);
-                      setCurrentFolderId(null);
-                    }}
+                    onClick={() => openLibrary(null)}
                     className={`transition shrink-0 whitespace-nowrap cursor-pointer ${
                       !kindFilter && breadcrumbs.length === 0
                         ? "text-zinc-100 font-medium"
@@ -3522,7 +3573,7 @@ export default function App() {
                           <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" />
                           <button
                             type="button"
-                            onClick={() => setCurrentFolderId(b.id)}
+                            onClick={() => openLibrary(null, b.id)}
                             className={`truncate max-w-[180px] @min-[700px]:max-w-[260px] shrink-0 cursor-pointer transition ${
                               isLast
                                 ? "text-zinc-100 font-medium"
@@ -3747,14 +3798,14 @@ export default function App() {
                             aria-label={importing ? t("toolbar.importing") : t("toolbar.import")}
                             title={importing ? t("toolbar.importing") : t("toolbar.import")}
                             onClick={() => setShowImportOptions(true)}
-                            className="hidden @min-[440px]:inline-flex items-center justify-center px-2.5 @min-[620px]:px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-medium text-white whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
+                            className="hidden @min-[440px]:inline-flex items-center justify-center px-2.5 @min-[960px]:px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-medium text-white whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
                           >
                             {importing ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                             ) : (
                               <Upload className="w-3.5 h-3.5 shrink-0" />
                             )}
-                            <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[620px]:grid-cols-[1fr] @min-[620px]:opacity-100 @min-[620px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
+                            <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[960px]:grid-cols-[1fr] @min-[960px]:opacity-100 @min-[960px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
                               <span className="overflow-hidden whitespace-nowrap">
                                 {importing ? t("toolbar.importing") : t("toolbar.import")}
                               </span>
@@ -3776,10 +3827,10 @@ export default function App() {
                                   : t("toolbar.uploadFile")
                               }
                               onClick={() => webFileInputRef.current?.click()}
-                              className="inline-flex items-center justify-center px-2.5 @min-[620px]:px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-medium text-white whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
+                              className="inline-flex items-center justify-center px-2.5 @min-[960px]:px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-medium text-white whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
                             >
                               <Upload className="w-3.5 h-3.5 shrink-0" />
-                              <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[620px]:grid-cols-[1fr] @min-[620px]:opacity-100 @min-[620px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
+                              <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[960px]:grid-cols-[1fr] @min-[960px]:opacity-100 @min-[960px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
                                 <span className="overflow-hidden whitespace-nowrap">
                                   {uploadProgress !== null
                                     ? t("toolbar.uploading", { pct: uploadProgress })
@@ -3793,10 +3844,10 @@ export default function App() {
                               aria-label={t("toolbar.uploadFolder")}
                               title={t("toolbar.uploadFolder")}
                               onClick={() => webFolderInputRef.current?.click()}
-                              className="inline-flex items-center justify-center px-2 @min-[620px]:px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-50 text-xs text-zinc-200 whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
+                              className="inline-flex items-center justify-center px-2 @min-[960px]:px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-50 text-xs text-zinc-200 whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
                             >
                               <FolderUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                              <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[620px]:grid-cols-[1fr] @min-[620px]:opacity-100 @min-[620px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
+                              <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[960px]:grid-cols-[1fr] @min-[960px]:opacity-100 @min-[960px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
                                 <span className="overflow-hidden whitespace-nowrap">
                                   {t("toolbar.uploadFolder")}
                                 </span>
@@ -3810,10 +3861,10 @@ export default function App() {
                           aria-label={t("toolbar.newFolder")}
                           title={t("toolbar.newFolder")}
                           onClick={() => setShowNewFolder(true)}
-                          className="hidden @min-[440px]:inline-flex items-center justify-center px-2 @min-[620px]:px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
+                          className="hidden @min-[440px]:inline-flex items-center justify-center px-2 @min-[960px]:px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
                         >
                           <FolderPlus className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                          <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[620px]:grid-cols-[1fr] @min-[620px]:opacity-100 @min-[620px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
+                          <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[960px]:grid-cols-[1fr] @min-[960px]:opacity-100 @min-[960px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
                             <span className="overflow-hidden whitespace-nowrap">
                               {t("toolbar.newFolder")}
                             </span>
@@ -3826,10 +3877,10 @@ export default function App() {
                           aria-label={t("toolbar.newText")}
                           title={t("toolbar.newText")}
                           onClick={() => setShowNewText(true)}
-                          className="hidden @min-[440px]:inline-flex items-center justify-center px-2 @min-[620px]:px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
+                          className="hidden @min-[440px]:inline-flex items-center justify-center px-2 @min-[960px]:px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 whitespace-nowrap transition-all duration-200 ease-out cursor-pointer"
                         >
                           <FilePlus2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[620px]:grid-cols-[1fr] @min-[620px]:opacity-100 @min-[620px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
+                          <span className="inline-grid grid-cols-[0fr] opacity-0 ml-0 @min-[960px]:grid-cols-[1fr] @min-[960px]:opacity-100 @min-[960px]:ml-1.5 transition-[grid-template-columns,opacity,margin] duration-200 ease-out">
                             <span className="overflow-hidden whitespace-nowrap">
                               {t("toolbar.newText")}
                             </span>
@@ -3842,58 +3893,7 @@ export default function App() {
 
                 {/* Right: Search, Multi-Select, Sort & View Toggle */}
                 <div className="flex items-center gap-1.5 @min-[700px]:gap-2 shrink-0">
-                  {/* Morphing Search Pill: expands earlier now that toolbar has its own full row */}
-                  <div
-                    className={`relative h-8 w-8 @min-[720px]:w-44 @min-[900px]:w-56 rounded-xl border overflow-hidden transition-[width,background-color,border-color] duration-200 ease-out ${
-                      search.trim()
-                        ? "bg-emerald-500/15 @min-[720px]:bg-zinc-900 border-emerald-500/40 @min-[720px]:border-zinc-800"
-                        : "bg-zinc-900 hover:bg-zinc-800 @min-[720px]:hover:bg-zinc-900 border-zinc-800 focus-within:border-emerald-500/60"
-                    }`}
-                  >
-                    <Search
-                      className={`w-3.5 h-3.5 absolute left-[8px] top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-200 ${
-                        search.trim()
-                          ? "text-emerald-300 @min-[720px]:text-zinc-500"
-                          : "text-zinc-300 @min-[720px]:text-zinc-500"
-                      }`}
-                    />
-                    <input
-                      type="text"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder={t("toolbar.searchPlaceholder")}
-                      className="w-full h-full bg-transparent outline-none pl-7 pr-7 text-xs text-zinc-100 placeholder:text-zinc-600 opacity-0 pointer-events-none @min-[720px]:opacity-100 @min-[720px]:pointer-events-auto transition-opacity duration-200"
-                    />
-                    {search && (
-                      <button
-                        type="button"
-                        aria-label={t("toolbar.clearSearch")}
-                        onClick={() => setSearch("")}
-                        className="hidden @min-[720px]:inline-flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      data-compact-search-btn=""
-                      aria-label={t("toolbar.searchButtonAria")}
-                      title={
-                        search
-                          ? t("toolbar.searchCurrentTitle", { query: search })
-                          : t("toolbar.searchButtonAria")
-                      }
-                      onClick={() => {
-                        setSearchExpanded(true);
-                        window.requestAnimationFrame(() => compactSearchInputRef.current?.focus());
-                      }}
-                      className="absolute inset-0 @min-[720px]:hidden cursor-pointer"
-                    >
-                      {search.trim() && (
-                        <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                      )}
-                    </button>
-                  </div>
+                  <SearchBox search={search} blocked={hasOpenModal} />
 
                   {/* Multi-select quick toggle */}
                   {(!readOnly || isDesktop) && totalSelectableCount > 0 && (
@@ -3995,55 +3995,10 @@ export default function App() {
               </>
             )}
 
-            {/* Expandable Compact Search Bar Overlay (covers ONLY Toolbar Row on narrow windows < 720px) */}
-            {!trashMode && searchExpanded && (
-              <div
-                data-compact-search-overlay=""
-                className="absolute inset-y-0 right-3 z-30 flex items-center @min-[720px]:hidden"
-                onBlur={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    setSearchExpanded(false);
-                  }
-                }}
-              >
-                <div className="animate-search-unfurl relative flex items-center w-[calc(100cqw-24px)] @min-[480px]:w-72 max-w-[calc(100cqw-24px)] rounded-xl bg-zinc-900 border border-emerald-500/60 shadow-2xl">
-                  <Search className="w-3.5 h-3.5 text-emerald-400 absolute left-3 pointer-events-none" />
-                  <input
-                    ref={compactSearchInputRef}
-                    type="text"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape" || e.key === "Enter") {
-                        e.stopPropagation();
-                        setSearchExpanded(false);
-                      }
-                    }}
-                    placeholder={t("toolbar.searchPlaceholder")}
-                    aria-label={t("toolbar.searchInputAria")}
-                    className="w-full bg-transparent outline-none pl-8 pr-8 py-1.5 text-base sm:text-xs text-zinc-100 placeholder:text-zinc-500"
-                  />
-                  <button
-                    type="button"
-                    aria-label={search ? t("toolbar.clearSearch") : t("toolbar.collapseSearch")}
-                    title={search ? t("toolbar.clearSearch") : t("toolbar.collapseSearch")}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      if (search) {
-                        setSearch("");
-                        compactSearchInputRef.current?.focus();
-                      } else {
-                        setSearchExpanded(false);
-                      }
-                    }}
-                    className="absolute right-1.5 p-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer transition"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            )}
           </div>}
+          {libraryOpen && !trashMode && (search.expanded || search.active) && (
+            <SearchBar search={search} catalog={listing?.tag_catalog ?? []} inFolder={inFolder} kind={kindFilter} />
+          )}
         </header>
 
         {/* Keep an in-flight scan mounted across navigation. Locking the vault
@@ -4655,20 +4610,20 @@ export default function App() {
                 <Shield className="w-8 h-8" />
               </div>
               <div className="text-base font-medium text-zinc-200">
-                {search
+                {search.active
                   ? t("list.emptySearch")
                   : kindFilter
                     ? t("list.emptyKind", { kind: kindLabel(kindFilter) })
                     : t("list.emptyDir")}
               </div>
               <p className="text-xs text-zinc-500 mt-1.5 leading-relaxed">
-                {kindFilter
+                {search.active ? t("search.noResultsHint") : kindFilter
                   ? kindFilter === "text"
                     ? t("list.emptyTextHint")
                     : t("list.emptyKindHint")
                   : t("list.emptyDirHint")}
               </p>
-              {!search && (
+              {!search.active && (
                 <div className="flex items-center gap-2 mt-5">
                   {canCreateTextInCurrentView && (
                     <button
@@ -4693,10 +4648,7 @@ export default function App() {
                   {kindFilter !== null && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setKindFilter(null);
-                        setCurrentFolderId(null);
-                      }}
+                      onClick={() => openLibrary(null)}
                       className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer"
                     >
                       {t("list.goAllFiles")}
@@ -4738,8 +4690,7 @@ export default function App() {
                         toggleSelectItem("folder", folder.id, e.shiftKey);
                         return;
                       }
-                      setKindFilter(null);
-                      setCurrentFolderId(folder.id);
+                      openLibrary(null, folder.id);
                     }}
                     className={`group relative rounded-2xl border p-2.5 transition cursor-pointer flex flex-col ${
                       isSelecting ? "select-none" : ""
@@ -4825,6 +4776,7 @@ export default function App() {
                             >
                               <FolderInput className="w-3.5 h-3.5" />
                             </button>
+                            {tagAction(folder)}
                             <button
                               type="button"
                               onClick={() => handleRenameFolder(folder)}
@@ -4862,6 +4814,7 @@ export default function App() {
                       >
                         {folder.name}
                       </div>
+                      {entryMetadata(folder)}
                       <div className="text-[11px] leading-4 text-zinc-500 mt-1.5 flex items-center justify-between gap-2">
                         <span
                           data-folder-meta-pill=""
@@ -4954,6 +4907,7 @@ export default function App() {
                       >
                         {!readOnly && (
                           <>
+                            {tagAction(file)}
                             <button
                               type="button"
                               onClick={() => handleRenameFile(file)}
@@ -5011,6 +4965,7 @@ export default function App() {
                       >
                         {file.name}
                       </div>
+                      {entryMetadata(file)}
                       <div className="text-[11px] leading-4 text-zinc-500 mt-1 flex items-center justify-between gap-2">
                         <span className="truncate">{kindLabel(file.kind)}</span>
                         <span className="font-mono shrink-0">{formatBytes(file.size)}</span>
@@ -5086,8 +5041,7 @@ export default function App() {
                               toggleSelectItem("folder", folder.id, e.shiftKey);
                               return;
                             }
-                            setKindFilter(null);
-                            setCurrentFolderId(folder.id);
+                            openLibrary(null, folder.id);
                           }}
                           className={`cursor-pointer transition ${
                             isSelecting ? "select-none" : ""
@@ -5137,22 +5091,27 @@ export default function App() {
                               ) : (
                                 <Folder className="w-4 h-4 text-zinc-500 shrink-0" />
                               )}
-                              <span className="truncate" title={folder.name}>
-                                {folder.name}
-                              </span>
-                              {folder.pinned && (
-                                <Pin
-                                  className="w-3 h-3 text-emerald-400 shrink-0"
-                                  aria-label={t("nav.pinnedAria")}
-                                />
-                              )}
-                              <span
-                                className={`hidden @min-[480px]:inline text-[11px] font-normal shrink-0 whitespace-nowrap ${
-                                  hasItems ? "text-amber-400/80" : "text-zinc-500"
-                                }`}
-                              >
-                                ({countTag})
-                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="truncate" title={folder.name}>
+                                    {folder.name}
+                                  </span>
+                                  {folder.pinned && (
+                                    <Pin
+                                      className="w-3 h-3 text-emerald-400 shrink-0"
+                                      aria-label={t("nav.pinnedAria")}
+                                    />
+                                  )}
+                                  <span
+                                    className={`hidden @min-[480px]:inline text-[11px] font-normal shrink-0 whitespace-nowrap ${
+                                      hasItems ? "text-amber-400/80" : "text-zinc-500"
+                                    }`}
+                                  >
+                                    ({countTag})
+                                  </span>
+                                </div>
+                                {entryMetadata(folder)}
+                              </div>
                             </div>
                           </td>
                           <ListingDetails
@@ -5201,6 +5160,7 @@ export default function App() {
                                   >
                                     <FolderInput className="w-3.5 h-3.5" />
                                   </button>
+                                  {tagAction(folder)}
                                   <button
                                     type="button"
                                     onClick={() => handleRenameFolder(folder)}
@@ -5290,9 +5250,10 @@ export default function App() {
                           <td className="py-2.5 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
                             <div className="flex items-center gap-1.5 @min-[480px]:gap-3 min-w-0 text-zinc-100">
                               <MediaCover thumbnails={library.fileThumbnails} file={file} readOnly={readOnly} compact />
-                              <span className="truncate" title={file.name}>
-                                {file.name}
-                              </span>
+                              <div className="min-w-0">
+                                <div className="truncate" title={file.name}>{file.name}</div>
+                                {entryMetadata(file)}
+                              </div>
                             </div>
                           </td>
                           <ListingDetails
@@ -5315,6 +5276,7 @@ export default function App() {
                             <div className="hidden @min-[720px]:inline-flex items-center gap-1">
                               {!readOnly && (
                                 <>
+                                  {tagAction(file)}
                                   <button
                                     type="button"
                                     onClick={() => handleRenameFile(file)}
@@ -5450,6 +5412,13 @@ export default function App() {
                             {t("list.moveToFolder")}
                           </button>
                         )}
+                        {!readOnly && selectedCount > 0 && (
+                          <button type="button" disabled={batchBusy} onClick={handleBatchTagsOpen}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700 text-zinc-100 font-medium whitespace-nowrap transition cursor-pointer disabled:opacity-50">
+                            <Tags className="size-3.5 text-emerald-400 shrink-0" />
+                            {t("tags.edit")}
+                          </button>
+                        )}
                         {!readOnly && (
                           <button type="button" disabled={batchBusy} onClick={handleBatchRenameOpen}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700 text-zinc-100 font-medium whitespace-nowrap transition cursor-pointer disabled:opacity-50">
@@ -5517,7 +5486,7 @@ export default function App() {
                   <Upload className="w-7 h-7" />
                 </div>
                 <div className="text-base font-semibold">
-                  {kindFilter || search.trim()
+                  {kindFilter || search.active
                     ? t("drag.pickFolder")
                     : t("drag.dropToImport", { folder: currentFolderDisplayName })}
                 </div>
@@ -5732,6 +5701,17 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {tagTargets && !readOnly && (
+        <TagEditor targets={tagTargets} catalog={listing?.tag_catalog ?? []}
+          onClose={() => setTagTargets(null)} onAccessChange={handleAuthExpired}
+          onChanged={count => {
+            if (sessionEpoch !== sessionEpochRef.current) return;
+            setTagTargets(null);
+            clearSelection();
+            void finishFileChange(t("tags.saved", { count }));
+          }} />
       )}
 
       {batchRename && !readOnly && (

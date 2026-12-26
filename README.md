@@ -52,6 +52,13 @@ These screenshots show the English Windows app with a separate demo vault. The l
 | Edit text | Preview Markdown alongside the source, format JSON, and preserve supported text encodings when saving. |
 | Manage the vault | Set an idle timeout, check file integrity, and generate an offline recovery key. |
 
+### Search and tags (development build)
+
+- Press `Ctrl+F` or tap the magnifying glass to search part of a file name, folder name, or tag. Search covers the entire vault at the root and includes subfolders inside a folder. You can limit it to the current folder or switch to the entire vault. Results show the parent path.
+- Right-click an item or tap `⋮` and choose **Edit tags**. Select multiple files and folders to add or remove tags in one step. A label marked `1/3` applies to one of the three selected items. Untouched labels stay as they are. Tagging a folder leaves its contents unchanged.
+- Click a tag on an item or choose tags in the search bar. **Any tag** finds items tagged Travel, Family, or both. **All tags** requires both. Combine tags with a keyword and a file category to narrow results.
+- Tags live in the encrypted index. Existing vaults open directly. After adding folder tags, avoid writing to that vault with an older build that lacks folder tag support. It may discard the new labels when it saves the index.
+
 ### Organizing a large vault
 
 [RustVault 0.1.4](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.4) keeps desktop and browser sessions independent. File tools opens in the main pane, and nearby photos preload as you browse.
@@ -122,7 +129,7 @@ RustVault uses Argon2id to derive a key from your master password and XChaCha20-
 | Path | Contents |
 | --- | --- |
 | `vault.meta.json` | Vault header needed to unlock the vault |
-| `index.enc` | Encrypted file and folder index, including Recycle Bin entries |
+| `index.enc` | Encrypted file and folder index, including tags and Recycle Bin entries |
 | `blobs/` | Encrypted file contents and thumbnails |
 | `.meta_backups/` | Rolling backups of the vault header and index |
 | `vault.config.json`, `tls/` | Local settings, the HTTPS certificate, and its private key |
@@ -148,7 +155,7 @@ From the repository root, run the following commands with Rust and the platform 
 
 ```powershell
 .\scripts\check-toolchain.cmd --headless
-cargo test --locked -p vault-core --no-default-features --lib --test listing_regressions --test organization
+cargo test --locked -p vault-core --no-default-features --lib --test listing_regressions --test organization --test search_tags
 ```
 
 ### Frontend

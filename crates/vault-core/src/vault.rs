@@ -1,6 +1,8 @@
 mod access;
 mod duplicates;
 use access::ClientSession;
+#[cfg(test)]
+mod search_benchmark;
 mod space;
 use crate::blob::{
     cleanup_staged_blob, decrypt_all_to_vec, decrypt_to_path_atomic,
@@ -27,7 +29,7 @@ use crate::models::{
     VaultConfig, VaultHealthReport, VaultIndex, VaultLockState, VaultMeta, VaultStats, VaultStatus,
     VideoQualitiesResponse,
 };
-use crate::models::{EntryKind, RenameChange, RenameIssue};
+use crate::models::{EntryKind, RenameChange, RenameIssue, SearchFilters, TagUpdate};
 use crate::moves::{self, BatchMovePlan, SingleMovePlan};
 use crate::names::{self, sanitize_name, Names};
 use crate::text_codec::{decode_text_bytes, encode_text_bytes};
@@ -1763,6 +1765,7 @@ impl VaultManager {
                         deleted_at: None,
                         delete_batch_id: None,
                         pinned: false,
+                        tags: Vec::new(),
                     });
                     fid
                 };
@@ -2225,6 +2228,17 @@ impl VaultManager {
         kind_filter: Option<FileKind>,
         search: Option<&str>,
     ) -> VaultResult<ListingResponse> {
+        self.list_filtered(folder_id, kind_filter, search, &SearchFilters::default())
+    }
+
+    pub fn list_filtered(
+        &self,
+        folder_id: Option<&str>,
+        kind_filter: Option<FileKind>,
+        search: Option<&str>,
+        filters: &SearchFilters,
+    ) -> VaultResult<ListingResponse> {
+        crate::tags::validate_filters(filters)?;
         self.touch_activity();
         let st = self.read_state()?;
         let unlocked = match &*st {
@@ -2234,12 +2248,13 @@ impl VaultManager {
         };
 
         let meta = self.get_or_build_listing_meta(&unlocked.index);
-        Ok(listing::query_legacy_listing(
+        Ok(listing::query_filtered_listing(
             &unlocked.index,
             &meta,
             folder_id,
             kind_filter,
             search,
+            filters,
         ))
     }
 
@@ -2247,6 +2262,7 @@ impl VaultManager {
         &self,
         query: &PagedListingQuery,
     ) -> VaultResult<PagedListingResponse> {
+        crate::tags::validate_filters(&query.filters)?;
         self.touch_activity();
         let st = self.read_state()?;
         let unlocked = match &*st {
@@ -2318,6 +2334,7 @@ impl VaultManager {
             deleted_at: None,
             delete_batch_id: None,
             pinned: false,
+            tags: Vec::new(),
         };
         let mut next_index = unlocked.index.clone();
         next_index.folders.push(entry.clone());
@@ -2399,6 +2416,23 @@ impl VaultManager {
         self.commit_index_change(unlocked, next_index)?;
         self.touch_activity();
         Ok(updated)
+    }
+
+    pub async fn update_tags(&self, change: &TagUpdate) -> VaultResult<usize> {
+        let _guard = self.shared.io_mutex.lock().await;
+        let mut st = self.write_state()?;
+        let unlocked = match &mut *st {
+            VaultState::Unlocked { unlocked, .. } => unlocked,
+            VaultState::Locked(_) | VaultState::HeaderMissing => return Err(VaultError::Locked),
+            VaultState::Uninitialized => return Err(VaultError::Uninitialized),
+        };
+        let mut next = unlocked.index.clone();
+        let affected = crate::tags::apply(&mut next, change)?;
+        if affected > 0 {
+            self.commit_index_change(unlocked, next)?;
+        }
+        self.touch_activity();
+        Ok(affected)
     }
 
     pub async fn set_folder_pinned(
@@ -5567,6 +5601,7 @@ fn add_import_directory(
         deleted_at: None,
         delete_batch_id: None,
         pinned: false,
+        tags: Vec::new(),
     });
     Ok(id)
 }

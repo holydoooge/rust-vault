@@ -820,6 +820,7 @@ mod tests {
             deleted_at: None,
             delete_batch_id: None,
             pinned: false,
+            tags: Vec::new(),
         }
     }
 

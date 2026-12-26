@@ -928,7 +928,7 @@ try {
     const tablet760 = await cdp.eval(`(() => {
       const vw = window.innerWidth;
       const mainW = Math.round(document.querySelector('main').getBoundingClientRect().width);
-      const searchInput = document.querySelector('header input[placeholder="搜索文件名..."]');
+      const searchInput = document.querySelector('header input[data-search-input]');
       const sortSelect = document.querySelector('header [role="combobox"][aria-label="排序依据"]');
       const sortDirBtn = document.querySelector('header button[title*="当前："]');
       const gridBtn = document.querySelector('header button[aria-label="网格视图"]');

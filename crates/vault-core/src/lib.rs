@@ -9,6 +9,7 @@ pub mod moves;
 mod names;
 #[cfg(feature = "http-server")]
 pub mod server;
+mod tags;
 pub mod text_codec;
 #[cfg(feature = "http-server")]
 pub mod tls;

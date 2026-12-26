@@ -173,11 +173,11 @@ describe("LAN WebUI In-Memory Bearer & File Ticket Fallback", () => {
     });
   });
 
-  it("listPaged serializes query parameters and normalizes lightweight DTOs omitting blob_id/deleted_at", async () => {
-    const requestedUrls: string[] = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+  it("listPaged keeps filters out of the URL and normalizes lightweight DTOs", async () => {
+    const requests: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
-      requestedUrls.push(url);
+      requests.push([url, init?.method, JSON.parse(String(init?.body))]);
       if (url.startsWith("/api/list/paged")) {
         return new Response(
           JSON.stringify({
@@ -214,17 +214,10 @@ describe("LAN WebUI In-Memory Bearer & File Ticket Fallback", () => {
       include_meta: false,
     });
 
-    expect(requestedUrls).toHaveLength(1);
-    const parsed = new URL(requestedUrls[0], "http://localhost");
-    expect(parsed.pathname).toBe("/api/list/paged");
-    expect(parsed.searchParams.get("folder_id")).toBe("dir-1");
-    expect(parsed.searchParams.get("kind")).toBe("video");
-    expect(parsed.searchParams.get("q")).toBe("clip");
-    expect(parsed.searchParams.get("sort_field")).toBe("name");
-    expect(parsed.searchParams.get("sort_dir")).toBe("asc");
-    expect(parsed.searchParams.get("limit")).toBe("200");
-    expect(parsed.searchParams.get("cursor")).toBe("cur-1");
-    expect(parsed.searchParams.get("include_meta")).toBe("false");
+    expect(requests).toEqual([["/api/list/paged", "POST", {
+      folder_id: "dir-1", kind: "video", search: "clip", sort_field: "name", sort_dir: "asc",
+      limit: 200, cursor: "cur-1", include_meta: false, include_tags: true,
+    }]]);
 
     expect(res.revision).toBe(42);
     expect(res.total_files).toBe(500);

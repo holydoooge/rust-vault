@@ -55,6 +55,7 @@ const mockVaultApi = vi.hoisted(() => ({
   onHealthCheckProgress: vi.fn(async (_cb: (p: any) => void) => () => {}),
   updateConfig: vi.fn(),
   list: vi.fn(),
+  updateTags: vi.fn(),
   createFolder: vi.fn(),
   renameFolder: vi.fn(),
   setFolderPinned: vi.fn(),
@@ -314,6 +315,7 @@ beforeEach(() => {
   mockVaultApi.previewRename.mockResolvedValue([]);
   mockVaultApi.previewNameRepairs.mockResolvedValue([]);
   mockVaultApi.batchRename.mockResolvedValue(1);
+  mockVaultApi.updateTags.mockResolvedValue(1);
   mockVaultApi.duplicateProgress.mockResolvedValue(null);
   mockVaultApi.cancelDuplicateJob.mockResolvedValue(true);
   mockVaultApi.trashDuplicates.mockResolvedValue(1);
@@ -1629,10 +1631,10 @@ describe("10. Responsive Narrow Header & Collapsible Search Magnifying Glass", (
     const overlay = document.querySelector("[data-compact-search-overlay]") as HTMLElement;
     expect(overlay).toBeTruthy();
 
-    const compactInput = within(overlay).getByRole("textbox", { name: "搜索文件名输入框" });
+    const compactInput = within(overlay).getByRole("textbox", { name: "搜索名称或标签输入框" });
     await user.type(compactInput, "notes");
     await waitFor(() =>
-      expect(mockVaultApi.list).toHaveBeenCalledWith(null, null, "notes")
+      expect(mockVaultApi.list).toHaveBeenCalledWith(null, null, "notes", { scope: "all", tags: [], tag_match: "any" })
     );
 
     // Pressing Escape collapses overlay while preserving active search query
@@ -3590,7 +3592,7 @@ describe("19. Codex Audit Regressions (RV-001, RV-003, RV-010, RV-011, RV-012, R
     renderWithDialog(<App />);
     await screen.findByTitle(sampleActiveFile.name);
 
-    const searchInput = screen.getByPlaceholderText("搜索文件名...");
+    const searchInput = screen.getByPlaceholderText("搜索名称或标签");
     fireEvent.change(searchInput, { target: { value: "a" } });
     await waitFor(() => expect(resolveSlow).toBeTypeOf("function"));
 
@@ -5863,7 +5865,7 @@ describe("26. Stage 3: PERF-2 Paged Listing, Sorting Module & Trash Fetch Optimi
     });
 
     // Type search query before page 2 returns
-    const searchInput = screen.getByPlaceholderText("搜索文件名...");
+    const searchInput = screen.getByPlaceholderText("搜索名称或标签");
     await user.type(searchInput, "matched");
     expect(await screen.findByTitle("matched-query.txt")).toBeInTheDocument();
 
@@ -6023,7 +6025,7 @@ describe("Paging across changes to the underlying list", () => {
     });
     renderWithDialog(<App />);
     await screen.findByTitle("one.md");
-    fireEvent.change(screen.getByPlaceholderText("搜索文件名..."), { target: { value: "two" } });
+    fireEvent.change(screen.getByPlaceholderText("搜索名称或标签"), { target: { value: "two" } });
     await waitFor(() => expect(requests.some(q => q.search === "two")).toBe(true));
     expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
     await act(async () => {
@@ -6141,6 +6143,213 @@ describe("Paginated preview navigation", () => {
 describe("Library controls and organization tools", () => {
   afterEach(() => {
     delete (mockVaultApi as Record<string, unknown>).listPaged;
+  });
+
+  it("scopes folder searches, displays parents, and clears the search when entering a result", async () => {
+    const user = userEvent.setup();
+    const child = { ...sampleFolder, parent_id: sampleFolder.id, name: "Notes folder", id: "child" };
+    const note = { ...sampleActiveFile, folder_id: child.id };
+    const pages = vi.fn(async (q: PagedListingQuery) => ({
+      revision: 1, stats: makeUnlockedStatus().stats!, has_more: false,
+      files: q.search && q.filters?.scope !== "current" ? [note] : [],
+      total_files: q.search && q.filters?.scope !== "current" ? 1 : 0,
+      folders: q.search || q.folder_id === sampleFolder.id ? [child] : q.folder_id ? [] : [sampleFolder],
+      all_folders: [sampleFolder, child],
+    }));
+    (mockVaultApi as Record<string, unknown>).listPaged = pages;
+    renderWithDialog(<App />);
+    await user.click(await screen.findByTitle(sampleFolder.name));
+    await screen.findByTitle(child.name);
+    const field = screen.getByPlaceholderText("搜索名称或标签");
+    await user.type(field, "notes");
+    await screen.findByTitle("notes.md");
+    expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({
+      search: "notes", folder_id: sampleFolder.id, filters: { scope: "subtree", tags: [], tag_match: "any" },
+    }));
+    expect(screen.getByText("/WorkDocs/Notes folder")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "仅当前目录" }));
+    await waitFor(() => expect(screen.queryByTitle("notes.md")).toBeNull());
+    expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({
+      folder_id: sampleFolder.id, filters: expect.objectContaining({ scope: "current" }),
+    }));
+    await user.click(screen.getByRole("button", { name: "全库" }));
+    await screen.findByTitle("notes.md");
+    expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({
+      folder_id: null, filters: expect.objectContaining({ scope: "all" }),
+    }));
+    await user.click(screen.getByTitle(child.name));
+    await waitFor(() => expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({
+      folder_id: child.id, search: null,
+    })));
+    expect(field).toHaveValue("");
+    expect(document.querySelector("[data-search-filters]")).toBeNull();
+  });
+
+  it("defaults to any selected tag, switches to all, keeps the filters on page 2 and resets the page", async () => {
+    const user = userEvent.setup();
+    const pages = vi.fn(async (q: PagedListingQuery) => ({
+      ...makeListing(), files: [{ ...sampleActiveFile, tags: ["旅行"] }],
+      tag_catalog: [{ name: "旅行", count: 12 }, { name: "家人", count: 7 }],
+      revision: 2, has_more: !q.page_start, total_files: 150,
+    }));
+    (mockVaultApi as Record<string, unknown>).listPaged = pages;
+    renderWithDialog(<App />);
+    await user.click(await screen.findByRole("button", { name: "筛选标签「旅行」" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "按标签筛选" }));
+    await user.click(screen.getByRole("button", { name: "家人" }));
+    const any = { scope: "all", tags: ["旅行", "家人"], tag_match: "any" };
+    await waitFor(() => expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({
+      filters: any, search: null, page_start: 0,
+    })));
+    expect(screen.getByRole("button", { name: "包含任一" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({
+      filters: any, page_start: 100,
+    })));
+    await user.click(screen.getByRole("button", { name: "同时包含" }));
+    await waitFor(() => expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({
+      filters: { ...any, tag_match: "all" }, page_start: 0,
+    })));
+    await user.click(screen.getByRole("button", { name: "清空搜索和筛选" }));
+    await waitFor(() => expect(pages.mock.calls.at(-1)?.[0].filters).toBeUndefined());
+    expect(screen.queryByRole("button", { name: "取消筛选「旅行」" })).toBeNull();
+  });
+
+  it("keeps selected tags across categories and shows additional labels without opening the file", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.list.mockResolvedValue({
+      ...makeListing(), files: [{ ...sampleActiveFile, tags: ["日记", "工作", "山海"] }],
+    });
+    renderWithDialog(<App />);
+    await user.click(await screen.findByRole("button", { name: "展开或收起此项的标签" }));
+    await user.click(screen.getByRole("button", { name: "筛选标签「山海」" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const filters = { scope: "all", tag_match: "any", tags: ["山海"] };
+    const sidebar = within(document.querySelector("aside")!);
+    await user.click(sidebar.getByRole("button", { name: /^文本与笔记/ }));
+    await waitFor(() => expect(mockVaultApi.list).toHaveBeenLastCalledWith(null, "text", "", filters));
+    await user.click(sidebar.getByRole("button", { name: /^全部文件/ }));
+    await waitFor(() => expect(mockVaultApi.list).toHaveBeenLastCalledWith(null, null, "", filters));
+    await user.click(screen.getByRole("button", { name: "编辑「notes.md」的标签" }));
+    expect(await screen.findByRole("dialog", { name: "编辑标签" })).toBeInTheDocument();
+  });
+
+  it("keeps a compact keyword visible and reopens it from the filter row", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle(sampleActiveFile.name);
+    await user.click(document.querySelector("[data-compact-search-btn]")!);
+    await user.type(screen.getByRole("textbox", { name: "搜索名称或标签输入框" }), "会议{Enter}");
+    expect(document.querySelector("[data-compact-search-overlay]")).toBeNull();
+    await user.click(within(document.querySelector("[data-search-filters]")!).getByText("会议"));
+    expect(screen.getByRole("textbox", { name: "搜索名称或标签输入框" })).toHaveValue("会议");
+  });
+
+  it("updates file and folder tags in one edit while leaving mixed tags untouched", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.list.mockResolvedValue({
+      ...makeListing(), files: [{ ...sampleActiveFile, tags: ["旅行", "旧标签"] }],
+      folders: [{ ...sampleFolder, tags: ["旧标签"] }],
+    });
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await enterSelection(user);
+    await user.click(screen.getByTitle(sampleFolder.name));
+    await user.click(screen.getByTitle("notes.md"));
+    const bar = within(await screen.findByRole("toolbar", { name: "批量操作栏" }));
+    await user.click(bar.getByRole("button", { name: "编辑标签" }));
+    const editor = within(await screen.findByRole("dialog", { name: "编辑标签" }));
+    const mixed = editor.getByRole("checkbox", { name: "旅行" });
+    expect(mixed).toHaveAttribute("aria-checked", "mixed");
+    await user.click(editor.getByRole("button", { name: "全部移除" }));
+    expect(mixed).toHaveAttribute("aria-checked", "false");
+    await user.click(editor.getByRole("button", { name: "撤销「旅行」的修改" }));
+    expect(mixed).toHaveAttribute("aria-checked", "mixed");
+    await user.click(editor.getByRole("checkbox", { name: "旧标签" }));
+    await user.type(editor.getByRole("textbox"), " 家人 {Enter}旅行照");
+    await user.click(editor.getByRole("button", { name: "保存标签" }));
+    await waitFor(() => expect(mockVaultApi.updateTags).toHaveBeenCalledWith({
+      file_ids: [sampleActiveFile.id], folder_ids: [sampleFolder.id], add: ["家人", "旅行照"], remove: ["旧标签"],
+    }));
+    expect(mockVaultApi.updateTags).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens the tag editor for single entries and retains edits after a save error", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.updateTags.mockRejectedValueOnce(new Error("save failed"));
+    renderWithDialog(<App />);
+    fireEvent.contextMenu(await screen.findByTitle("notes.md"));
+    await user.click(screen.getByRole("button", { name: "编辑标签" }));
+    const editor = within(await screen.findByRole("dialog", { name: "编辑标签" }));
+    await user.type(editor.getByRole("textbox"), "个人");
+    await user.click(editor.getByRole("button", { name: "保存标签" }));
+    expect(await editor.findByRole("alert")).toHaveTextContent("save failed");
+    expect(editor.getByRole("textbox")).toHaveValue("个人");
+    await user.click(editor.getByRole("button", { name: "保存标签" }));
+    expect(mockVaultApi.updateTags).toHaveBeenLastCalledWith({
+      file_ids: [sampleActiveFile.id], folder_ids: [], add: ["个人"], remove: [],
+    });
+    await user.click(screen.getByRole("button", { name: "更多操作 WorkDocs" }));
+    await user.click(screen.getByRole("button", { name: "编辑标签" }));
+    const folder = within(await screen.findByRole("dialog", { name: "编辑标签" }));
+    await user.type(folder.getByRole("textbox"), "工作");
+    await user.click(folder.getByRole("button", { name: "保存标签" }));
+    expect(mockVaultApi.updateTags).toHaveBeenLastCalledWith({
+      file_ids: [], folder_ids: [sampleFolder.id], add: ["工作"], remove: [],
+    });
+  });
+
+  it("discards search controls, tag drafts and late save results on lock", async () => {
+    const user = userEvent.setup();
+    let finish!: (count: number) => void;
+    mockVaultApi.updateTags.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    mockVaultApi.lockVault.mockImplementationOnce(async () => {
+      mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus({ state: "locked", stats: null }));
+    });
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    await user.type(screen.getByPlaceholderText("搜索名称或标签"), "secret-query");
+    await user.click(screen.getByRole("button", { name: "编辑「notes.md」的标签" }));
+    const dialog = within(screen.getByRole("dialog", { name: "编辑标签" }));
+    await user.type(dialog.getByRole("textbox"), "private-draft");
+    await user.click(dialog.getByRole("button", { name: "保存标签" }));
+    expect(mockVaultApi.updateTags).toHaveBeenCalledOnce();
+    // An external lock may occur while saving, even if the dialog has trapped focus.
+    fireEvent.click(screen.getByRole("button", { name: "立即锁定" }));
+    const password = await screen.findByPlaceholderText("输入保险箱主密码...");
+    mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus());
+    await user.type(password, "test-only{Enter}");
+    await screen.findByTitle("notes.md");
+    expect(screen.getByPlaceholderText("搜索名称或标签")).toHaveValue("");
+    expect(screen.queryByRole("dialog", { name: "编辑标签" })).toBeNull();
+    expect(document.querySelector("[data-search-filters]")).toBeNull();
+    const requests = mockVaultApi.list.mock.calls.length;
+    await act(async () => finish(1));
+    expect(mockVaultApi.list.mock.calls).toHaveLength(requests);
+    expect(screen.queryByText("已更新 1 项的标签")).toBeNull();
+  });
+
+  it("allows read-only WebUI tag search without offering editing or exposing labels in routes", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.isDesktop.mockReturnValue(false);
+    mockVaultApi.getLanAuthStatus.mockResolvedValue({
+      unlocked: true, authenticated: true, allow_lan_unlock: false, read_only: true,
+      idle_remaining_secs: 900, state: "unlocked",
+    });
+    mockVaultApi.list.mockResolvedValue({
+      ...makeListing(), files: [{ ...sampleActiveFile, tags: ["private-tag"] }],
+    });
+    renderWithDialog(<App />);
+    await user.click(await screen.findByRole("button", { name: "筛选标签「private-tag」" }));
+    await waitFor(() => expect(mockVaultApi.list).toHaveBeenCalledWith(null, null, "", {
+      scope: "all", tags: ["private-tag"], tag_match: "any",
+    }));
+    expect(window.location.href).not.toContain("private-tag");
+    fireEvent.contextMenu(screen.getByTitle("notes.md"));
+    expect(screen.queryByRole("button", { name: "编辑标签" })).toBeNull();
+    expect(mockVaultApi.updateTags).not.toHaveBeenCalled();
   });
 
   it("switches the main workspace to File tools and leaves only the current sidebar item selected", async () => {

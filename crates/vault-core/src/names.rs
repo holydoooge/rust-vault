@@ -337,6 +337,7 @@ mod tests {
             deleted_at: None,
             delete_batch_id: None,
             pinned: false,
+            tags: Vec::new(),
         };
         let mut index = VaultIndex {
             folders: (1..=12_000).rev().map(|id| entry(id, "相册")).collect(),

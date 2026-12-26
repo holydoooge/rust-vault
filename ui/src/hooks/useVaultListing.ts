@@ -7,6 +7,7 @@ import type {
   ListingResponse,
   ListSortField,
   PagedListingQuery,
+  SearchFilters,
   TrashListingResponse,
   VaultStats,
 } from "../types";
@@ -72,6 +73,7 @@ export interface UseVaultListingParams {
   setCurrentFolderId: (id: string | null) => void;
   kindFilter: FileKind | null;
   deferredSearch: string;
+  searchFilters?: SearchFilters;
   trashMode: boolean;
   trashFolderId: string | null;
   setTrashFolderId: (id: string | null) => void;
@@ -99,6 +101,7 @@ export function useVaultListing({
   setCurrentFolderId,
   kindFilter,
   deferredSearch,
+  searchFilters,
   trashMode,
   trashFolderId,
   setTrashFolderId,
@@ -144,10 +147,18 @@ export function useVaultListing({
   const hasPagedApi = typeof vaultApi.listPaged === "function";
   const serverSortKey = hasPagedApi && !trashMode ? `${apiSortField}:${sortDir}` : "";
 
+  // The first page, infinite scroll, and media navigation must share one query.
+  const criteria = useMemo(() => ({
+    folder_id: kindFilter || searchFilters?.scope === "all" ? null : currentFolderId,
+    kind: kindFilter,
+    search: deferredSearch.trim() || null,
+    ...(searchFilters && { filters: searchFilters }),
+  }), [currentFolderId, kindFilter, deferredSearch, searchFilters]);
+  const searching = !!criteria.search || !!criteria.filters?.tags.length;
   const scopeFor = (folder: string | null, kind: FileKind | null, search: string,
-    trash: boolean, trashId: string | null, sort: SortField) =>
-    JSON.stringify([folder, kind, search, trash, trashId, sort, sortDir, continuous, pageSize, isAuthenticated]);
-  const pageScope = scopeFor(currentFolderId, kindFilter, deferredSearch, trashMode, trashFolderId, effectiveSortField);
+    trash: boolean, trashId: string | null, sort: SortField, filters?: SearchFilters) =>
+    JSON.stringify([folder, kind, search, filters, trash, trashId, sort, sortDir, continuous, pageSize, isAuthenticated]);
+  const pageScope = scopeFor(currentFolderId, kindFilter, deferredSearch, trashMode, trashFolderId, effectiveSortField, searchFilters);
   // Each Locate click is a fresh request, even when it targets the same file.
   // Keep its identity stable when the resolved page number is applied.
   type Position = { scope: string; number: number; locate?: { id: string }; found?: boolean };
@@ -186,7 +197,9 @@ export function useVaultListing({
     pendingTrashMetaRefreshRef.current = false;
     setListLoading(false);
     setListing(null);
-    setPosition({ scope: "", number: 1 });
+    // The rollback position also contains the search text and selected labels.
+    lastSuccess.current = { scope: "", number: 1 };
+    setPosition(lastSuccess.current);
     setPagedMeta(INITIAL_PAGED_META);
     setTrashListing(null);
   }, []);
@@ -280,6 +293,7 @@ export function useVaultListing({
               folders: metaRes.folders ?? prev?.folders ?? [],
               files: prev?.files ?? [],
               all_folders: metaRes.all_folders ?? prev?.all_folders ?? [],
+              tag_catalog: metaRes.tag_catalog,
               folder_summaries: metaRes.folder_summaries ?? prev?.folder_summaries,
               stats: metaRes.stats ?? prev?.stats ?? EMPTY_VAULT_STATS,
             }));
@@ -295,12 +309,10 @@ export function useVaultListing({
           const [reqSortField, reqSortDir] = (
             serverSortKey ? serverSortKey.split(":") : ["updated_at", "desc"]
           ) as [ListSortField, SortDirection];
-          const trimmedSearch = deferredSearch.trim();
           const fetchPage = (folderIdArg: string | null) =>
             vaultApi.listPaged({
+              ...criteria,
               folder_id: folderIdArg,
-              kind: kindFilter,
-              search: trimmedSearch || null,
               sort_field: reqSortField,
               sort_dir: reqSortDir,
               limit: remoteLimit,
@@ -309,15 +321,13 @@ export function useVaultListing({
               cursor: null,
               include_meta: true,
             });
-          const pageRes = await fetchPage(
-            kindFilter || trimmedSearch ? null : currentFolderId
-          ).catch(async (err) => {
+          const pageRes = await fetchPage(criteria.folder_id).catch(async (err) => {
             if (reqSeq !== listingReqSeqRef.current) throw err;
             const status = (err as Error & { status?: number })?.status;
             if (
               !isDesktop &&
               !kindFilter &&
-              !trimmedSearch &&
+              !searching &&
               currentFolderId &&
               status !== 401 &&
               status !== 423
@@ -334,6 +344,7 @@ export function useVaultListing({
             folders: pageRes.folders ?? prevListing?.folders ?? [],
             files: pageRes.files,
             all_folders: pageRes.all_folders ?? prevListing?.all_folders ?? [],
+            tag_catalog: pageRes.tag_catalog,
             folder_summaries: pageRes.folder_summaries ?? prevListing?.folder_summaries,
             stats: pageRes.stats ?? prevListing?.stats ?? EMPTY_VAULT_STATS,
           };
@@ -358,7 +369,7 @@ export function useVaultListing({
           if (
             !isDesktop &&
             !kindFilter &&
-            !trimmedSearch &&
+            !searching &&
             currentFolderId &&
             Array.isArray(nextListing.all_folders) &&
             !nextListing.all_folders.some((f) => f.id === currentFolderId) &&
@@ -374,19 +385,16 @@ export function useVaultListing({
         }
 
         const [data, trash] = await Promise.all([
-          vaultApi
-            .list(
-              kindFilter || deferredSearch.trim() ? null : currentFolderId,
-              kindFilter,
-              deferredSearch
-            )
+          (criteria.filters
+            ? vaultApi.list(criteria.folder_id, kindFilter, deferredSearch, criteria.filters)
+            : vaultApi.list(criteria.folder_id, kindFilter, deferredSearch))
             .catch(async (err) => {
               if (reqSeq !== listingReqSeqRef.current) throw err;
               const status = (err as Error & { status?: number })?.status;
               if (
                 !isDesktop &&
                 !kindFilter &&
-                !deferredSearch.trim() &&
+                !searching &&
                 currentFolderId &&
                 status !== 401 &&
                 status !== 423
@@ -423,7 +431,7 @@ export function useVaultListing({
           !isDesktop &&
           !trashMode &&
           !kindFilter &&
-          !deferredSearch.trim() &&
+          !searching &&
           currentFolderId &&
           Array.isArray(data.all_folders) &&
           !data.all_folders.some((f) => f.id === currentFolderId) &&
@@ -461,6 +469,8 @@ export function useVaultListing({
       setCurrentFolderId,
       kindFilter,
       deferredSearch,
+      criteria,
+      searching,
       trashMode,
       trashFolderId,
       setTrashFolderId,
@@ -509,11 +519,8 @@ export function useVaultListing({
       const [reqSortField, reqSortDir] = (
         serverSortKey ? serverSortKey.split(":") : ["updated_at", "desc"]
       ) as [ListSortField, SortDirection];
-      const trimmedSearch = deferredSearch.trim();
       const res = await vaultApi.listPaged({
-        folder_id: kindFilter || trimmedSearch ? null : currentFolderId,
-        kind: kindFilter,
-        search: trimmedSearch || null,
+        ...criteria,
         sort_field: reqSortField,
         sort_dir: reqSortDir,
         limit: PAGE_SIZE,
@@ -535,6 +542,7 @@ export function useVaultListing({
           folders: res.folders ?? prevListing?.folders ?? [],
           files: res.files,
           all_folders: res.all_folders ?? prevListing?.all_folders ?? [],
+          tag_catalog: res.tag_catalog,
           folder_summaries: res.folder_summaries ?? prevListing?.folder_summaries,
           stats: res.stats ?? prevListing?.stats ?? EMPTY_VAULT_STATS,
         };
@@ -558,6 +566,7 @@ export function useVaultListing({
             folders: res.folders ?? [],
             files: res.files,
             all_folders: res.all_folders ?? [],
+            tag_catalog: res.tag_catalog,
             folder_summaries: res.folder_summaries,
             stats: res.stats ?? EMPTY_VAULT_STATS,
           };
@@ -604,9 +613,7 @@ export function useVaultListing({
     trashMode,
     serverSortKey,
     refreshListing,
-    kindFilter,
-    deferredSearch,
-    currentFolderId,
+    criteria,
     onAuthExpired,
     showToast,
   ]);
@@ -694,20 +701,16 @@ export function useVaultListing({
   const previewKind = previewFile?.kind;
   const previewQuery = useMemo<PagedListingQuery | null>(() => {
     if (!previewKind || (!previousCursor && !hasMoreRemoteFiles)) return null;
-    const search = deferredSearch.trim();
     return {
-      folder_id: kindFilter || search ? null : currentFolderId,
-      kind: kindFilter,
+      ...criteria,
       preview_kind: previewKind,
-      search: search || null,
       sort_field: apiSortField,
       sort_dir: sortDir,
       cursor: pagedMeta.nextCursor,
       limit: PAGE_SIZE,
       include_meta: false,
     };
-  }, [previewKind, previousCursor, hasMoreRemoteFiles, pagedMeta.nextCursor, deferredSearch, kindFilter,
-      currentFolderId, apiSortField, sortDir]);
+  }, [previewKind, previousCursor, hasMoreRemoteFiles, pagedMeta.nextCursor, criteria, apiSortField, sortDir]);
   const { siblings: previewSiblings, nextPagePending } = usePreviewSiblings(
     previewFile, trashMode ? sortedTrashFiles : sortedFiles, previewQuery, previousCursor, refreshListing, showToast
   );

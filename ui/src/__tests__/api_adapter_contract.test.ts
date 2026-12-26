@@ -196,6 +196,7 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
         folder_id: null,
         kind: "text",
         search: "alpha",
+        include_tags: true,
         sort_field: "name",
         sort_dir: "asc",
         limit: 200,
@@ -238,15 +239,48 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
       query: expect.objectContaining(q),
     });
     setDesktopMode(false);
-    const fetchPage = vi.fn(async (_url: string) =>
+    const fetchPage = vi.fn(async (_url: string, _init?: RequestInit) =>
       new Response(JSON.stringify(page), { headers: { "Content-Type": "application/json" } })
     );
     globalThis.fetch = fetchPage as unknown as typeof fetch;
     await vaultApi.listPaged(q);
-    const params = new URL(fetchPage.mock.calls[0][0], "http://localhost").searchParams;
-    expect(params.get("folder_id")).toBe("sub");
-    expect(params.get("preview_kind")).toBe("audio");
-    expect(params.get("cursor")).toBe("next");
+    const [url, init] = fetchPage.mock.calls[0];
+    expect(url).toBe("/api/list/paged");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toMatchObject(q);
+  });
+
+  it("keeps search scope and atomic label edits consistent across adapters", async () => {
+    const filters = { scope: "subtree", tags: ["Travel", "Family"], tag_match: "any" } as const;
+    const change = { file_ids: ["photo"], folder_ids: ["album"], add: ["Family"], remove: ["Draft"] };
+    const params = { ...filters, tags: [...filters.tags] };
+    const call = async () => {
+      await vaultApi.list("album", null, " image ", params);
+      await vaultApi.listPaged({ folder_id: "album", filters: params });
+      await vaultApi.updateTags(change);
+    };
+    setDesktopMode(true);
+    invokeMock.mockResolvedValueOnce({}).mockResolvedValueOnce({ files: [] }).mockResolvedValueOnce(2);
+    await call();
+    expect(invokeMock).toHaveBeenCalledWith("list_contents", {
+      folderId: "album", kind: null, search: "image", filters,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("list_contents_paged", {
+      query: expect.objectContaining({ filters, include_tags: true }),
+    });
+    expect(invokeMock).toHaveBeenCalledWith("update_tags", { change });
+    setDesktopMode(false);
+    const calls: unknown[] = [];
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push([url, init?.method, JSON.parse(String(init?.body))]);
+      return new Response("{}", { headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    await call();
+    expect(calls).toEqual([
+      ["/api/list", "POST", { folder_id: "album", kind: null, search: "image", filters }],
+      ["/api/list/paged", "POST", expect.objectContaining({ folder_id: "album", filters, include_tags: true })],
+      ["/api/batch/tags", "POST", change],
+    ]);
   });
 
   it("sends mixed moves, rename plans, duplicate jobs and page offsets with the correct transport names", async () => {
@@ -309,7 +343,7 @@ describe("Desktop Tauri IPC vs WebUI HTTP Adapter Contract Parity (Stage 4)", ()
       ["POST", "/api/duplicates/review/state", { revision: 9, file_ids: ["copy"] }],
       ["DELETE", "/api/files/copy?revision=9", null],
       ["DELETE", "/api/files/normal", null],
-      ["GET", expect.stringContaining("/api/list/paged?page_start=150"), null],
+      ["POST", "/api/list/paged", expect.objectContaining(query)],
     ]);
   });
 

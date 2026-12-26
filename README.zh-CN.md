@@ -52,6 +52,13 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 | 编辑文本 | 预览 Markdown、分屏编辑、格式化 JSON，保存时保留受支持的原始编码。 |
 | 管理保险箱 | 设置空闲自动锁定，检查文件完整性，生成离线恢复密钥。 |
 
+### 搜索与标签（开发版）
+
+- 按 `Ctrl+F` 或点放大镜，输入文件名、文件夹名或标签的一部分。根目录默认搜全库，也可以只搜根目录。进入文件夹后默认包含子目录，需要时切换到「仅当前目录」或「全库」。结果会显示所在路径。
+- 右键点击文件或文件夹，或轻点 `⋮`，选择「编辑标签」。多选时可以批量添加或移除标签。标有 `1/3` 的标签只属于三个选中项中的一个，未操作的标签保持原样。文件夹标签只标记文件夹本身。
+- 点击项目上的标签或在搜索框旁选择标签。默认「包含任一」，例如选「旅行」和「家人」会找到带其中任意标签的项目。切换到「同时包含」可只看两者都有的项目。关键词、标签和文件类型可以组合使用。
+- 标签保存在加密索引里。旧保险箱可以直接打开。使用文件夹标签后，请避免再用不支持此功能的旧版写入同一个保险箱，以免旧版重写索引时丢失文件夹标签。
+
 ### 整理大量文件
 
 [RustVault 0.1.4](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.4) 让桌面端和浏览器分别解锁、独立计时。文件工具改在主界面打开，浏览图片时会提前加载相邻照片。
@@ -122,7 +129,7 @@ RustVault 使用 Argon2id 从主密码派生密钥，使用 XChaCha20-Poly1305 �
 | 路径 | 用途 |
 | --- | --- |
 | `vault.meta.json` | 保险箱头信息，解锁时需要 |
-| `index.enc` | 加密的文件和目录索引，包含回收站记录 |
+| `index.enc` | 加密的文件和目录索引，包含标签和回收站记录 |
 | `blobs/` | 加密的文件内容和缩略图 |
 | `.meta_backups/` | 保险箱头和索引的滚动备份 |
 | `vault.config.json`、`tls/` | 本地设置及局域网 HTTPS 证书和私钥 |
@@ -148,7 +155,7 @@ RustVault 使用 Argon2id 从主密码派生密钥，使用 XChaCha20-Poly1305 �
 
 ```powershell
 .\scripts\check-toolchain.cmd --headless
-cargo test --locked -p vault-core --no-default-features --lib --test listing_regressions --test organization
+cargo test --locked -p vault-core --no-default-features --lib --test listing_regressions --test organization --test search_tags
 ```
 
 ### 前端

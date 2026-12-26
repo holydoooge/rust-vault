@@ -3,8 +3,8 @@
 
 use crate::models::{
     FileEntry, FileKind, FolderEntry, FolderPreviewItem, FolderSummary, ListSortDir, ListSortField,
-    ListingFileItem, ListingResponse, PagedListingQuery, PagedListingResponse, VaultIndex,
-    VaultStats,
+    ListingFileItem, ListingResponse, PagedListingQuery, PagedListingResponse, SearchFilters,
+    SearchScope, TagCount, TagMatch, VaultIndex, VaultStats,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -28,6 +28,7 @@ pub struct RevisionMetaSnapshot {
     pub folders_len: usize,
     pub stats: VaultStats,
     pub all_folders: Vec<FolderEntry>,
+    pub tag_catalog: Vec<TagCount>,
     pub children_by_parent: HashMap<Option<String>, Vec<FolderEntry>>,
     pub folder_summaries: HashMap<String, FolderSummary>,
 }
@@ -160,26 +161,34 @@ impl RevisionMetaSnapshot {
             folders_len: index.folders.len(),
             stats,
             all_folders,
+            tag_catalog: crate::tags::catalog(index),
             children_by_parent,
             folder_summaries,
         })
     }
 
-    pub fn visible_folders_and_summaries(
+    fn visible_folders_and_summaries(
         &self,
         folder_id: Option<&str>,
-        kind_filter: Option<FileKind>,
-        has_search: bool,
+        filter: &ListingFilter<'_>,
     ) -> (Vec<FolderEntry>, HashMap<String, FolderSummary>) {
-        if has_search || kind_filter.is_some() {
+        if filter.kind.is_some() {
             return (Vec::new(), HashMap::new());
         }
-        let key = folder_id.map(ToString::to_string);
-        let folders = self
-            .children_by_parent
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
+        let folders = if filter.active() {
+            self.all_folders
+                .iter()
+                .filter(|folder| {
+                    filter.matches(folder.parent_id.as_deref(), &folder.name, &folder.tags)
+                })
+                .cloned()
+                .collect()
+        } else {
+            self.children_by_parent
+                .get(&folder_id.map(str::to_owned))
+                .cloned()
+                .unwrap_or_default()
+        };
         let mut summaries = HashMap::with_capacity(folders.len());
         for f in &folders {
             if let Some(sum) = self.folder_summaries.get(&f.id) {
@@ -463,34 +472,109 @@ fn compare_file_vs_cursor(entry: &FileEntry, cursor: &CursorPayload) -> Ordering
     directed.then_with(|| entry.id.cmp(&cursor.id))
 }
 
-#[inline]
-fn file_matches_filter(
-    f: &FileEntry,
-    folder_id: Option<&str>,
-    kind_filter: Option<FileKind>,
-    query_lower: Option<&str>,
-) -> bool {
-    if f.deleted_at.is_some() {
-        return false;
-    }
-    if let Some(query) = query_lower {
-        let name_hit = f.name.to_lowercase().contains(query);
-        let tag_hit = !name_hit && f.tags.iter().any(|t| t.to_lowercase().contains(query));
-        if !name_hit && !tag_hit {
-            return false;
-        }
-    } else if kind_filter.is_none() && f.folder_id.as_deref() != folder_id {
-        return false;
-    }
-    if let Some(k) = kind_filter {
-        if f.kind != k {
-            return false;
-        }
-    }
-    true
+enum Location<'a> {
+    All,
+    Direct(Option<&'a str>),
+    Descendants(HashSet<&'a str>),
 }
 
-/// Legacy full-list query kept 100% backward compatible, now accelerated by `RevisionMetaSnapshot`.
+/// Construct the allowed parent set once per query, including a cycle guard for
+/// older indexes. All listing paths use this same predicate before pagination.
+struct ListingFilter<'a> {
+    location: Location<'a>,
+    kind: Option<FileKind>,
+    text: String,
+    labels: Vec<String>,
+    mode: TagMatch,
+}
+
+impl<'a> ListingFilter<'a> {
+    fn new(
+        meta: &'a RevisionMetaSnapshot,
+        folder: Option<&'a str>,
+        kind: Option<FileKind>,
+        search: Option<&str>,
+        options: &SearchFilters,
+    ) -> Self {
+        let text = search.unwrap_or_default().trim().to_lowercase();
+        let mut labels: Vec<_> = options.tags.iter().map(|t| crate::tags::key(t)).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        let scope = if text.is_empty() && labels.is_empty() {
+            if kind.is_some() {
+                SearchScope::All
+            } else {
+                SearchScope::Current
+            }
+        } else {
+            options.scope
+        };
+        let location = match (scope, folder) {
+            (SearchScope::Current, _) => Location::Direct(folder),
+            (SearchScope::Subtree, Some(root)) => {
+                let mut parents = HashSet::new();
+                let mut pending = vec![root];
+                while let Some(id) = pending.pop() {
+                    if parents.insert(id) {
+                        if let Some(children) = meta.children_by_parent.get(&Some(id.to_owned())) {
+                            pending.extend(children.iter().map(|f| f.id.as_str()));
+                        }
+                    }
+                }
+                Location::Descendants(parents)
+            }
+            _ => Location::All,
+        };
+        Self {
+            location,
+            kind,
+            text,
+            labels,
+            mode: options.tag_match,
+        }
+    }
+
+    fn active(&self) -> bool {
+        !self.text.is_empty() || !self.labels.is_empty()
+    }
+
+    fn matches(&self, parent: Option<&str>, name: &str, tags: &[String]) -> bool {
+        match &self.location {
+            Location::Direct(folder) if *folder != parent => return false,
+            Location::Descendants(ids) if !parent.is_some_and(|id| ids.contains(id)) => {
+                return false
+            }
+            _ => {}
+        }
+        if !self.labels.is_empty() {
+            if tags.is_empty() {
+                return false;
+            }
+            let contains = |tag: &String| tags.iter().any(|t| crate::tags::key(t) == *tag);
+            let ok = match self.mode {
+                TagMatch::Any => tags
+                    .iter()
+                    .any(|t| self.labels.binary_search(&crate::tags::key(t)).is_ok()),
+                TagMatch::All => {
+                    tags.len() >= self.labels.len() && self.labels.iter().all(contains)
+                }
+            };
+            if !ok {
+                return false;
+            }
+        }
+        self.text.is_empty()
+            || name.to_lowercase().contains(&self.text)
+            || tags.iter().any(|t| t.to_lowercase().contains(&self.text))
+    }
+
+    fn file(&self, f: &FileEntry) -> bool {
+        f.deleted_at.is_none()
+            && self.kind.is_none_or(|kind| kind == f.kind)
+            && self.matches(f.folder_id.as_deref(), &f.name, &f.tags)
+    }
+}
+
 pub fn query_legacy_listing(
     index: &VaultIndex,
     meta: &RevisionMetaSnapshot,
@@ -498,17 +582,31 @@ pub fn query_legacy_listing(
     kind_filter: Option<FileKind>,
     search: Option<&str>,
 ) -> ListingResponse {
-    let q = search
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
+    query_filtered_listing(
+        index,
+        meta,
+        folder_id,
+        kind_filter,
+        search,
+        &SearchFilters::default(),
+    )
+}
 
-    let (folders, folder_summaries) =
-        meta.visible_folders_and_summaries(folder_id, kind_filter, q.is_some());
+pub(crate) fn query_filtered_listing(
+    index: &VaultIndex,
+    meta: &RevisionMetaSnapshot,
+    folder_id: Option<&str>,
+    kind_filter: Option<FileKind>,
+    search: Option<&str>,
+    filters: &SearchFilters,
+) -> ListingResponse {
+    let filter = ListingFilter::new(meta, folder_id, kind_filter, search, filters);
+    let (folders, folder_summaries) = meta.visible_folders_and_summaries(folder_id, &filter);
 
     let mut files: Vec<FileEntry> = index
         .files
         .iter()
-        .filter(|f| file_matches_filter(f, folder_id, kind_filter, q.as_deref()))
+        .filter(|f| filter.file(f))
         .cloned()
         .collect();
 
@@ -518,6 +616,7 @@ pub fn query_legacy_listing(
         folders,
         files,
         all_folders: meta.all_folders.clone(),
+        tag_catalog: meta.tag_catalog.clone(),
         folder_summaries,
         stats: meta.stats.clone(),
     }
@@ -541,11 +640,13 @@ pub(crate) fn query_paged_listing_since(
     query: &PagedListingQuery,
     min_cursor_revision: u64,
 ) -> PagedListingResponse {
-    let q = query
-        .search
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
+    let filter = ListingFilter::new(
+        meta,
+        query.folder_id.as_deref(),
+        query.kind,
+        query.search.as_deref(),
+        &query.filters,
+    );
 
     let limit = query
         .limit
@@ -553,8 +654,15 @@ pub(crate) fn query_paged_listing_since(
         .min(MAX_PAGE_LIMIT);
 
     // Bind a cursor to its normalized filters without copying the whole search into the URL.
-    let filters = serde_json::to_vec(&(&query.folder_id, query.kind, &q))
-        .expect("string and enum filters serialize to JSON");
+    let filters = serde_json::to_vec(&(
+        &query.folder_id,
+        query.kind,
+        &filter.text,
+        query.filters.scope,
+        &filter.labels,
+        filter.mode,
+    ))
+    .expect("string and enum filters serialize to JSON");
     let scope = URL_SAFE_NO_PAD.encode(Sha256::digest(filters));
     let active_cursor = query.cursor.as_deref().and_then(decode_cursor).filter(|c| {
         (min_cursor_revision..=index.revision).contains(&c.rev)
@@ -574,9 +682,10 @@ pub(crate) fn query_paged_listing_since(
         || revision_changed
         || query.include_meta.unwrap_or(active_cursor.is_none());
 
+    let tag_catalog = (include_meta && query.include_tags).then(|| meta.tag_catalog.clone());
     let (folders, folder_summaries, all_folders, stats) = if include_meta {
         let (vis_folders, vis_summaries) =
-            meta.visible_folders_and_summaries(query.folder_id.as_deref(), query.kind, q.is_some());
+            meta.visible_folders_and_summaries(query.folder_id.as_deref(), &filter);
         (
             Some(vis_folders),
             Some(vis_summaries),
@@ -587,10 +696,8 @@ pub(crate) fn query_paged_listing_since(
         (None, None, None, None)
     };
 
-    let matches = |file: &FileEntry| {
-        query.preview_kind.is_none_or(|k| file.kind == k)
-            && file_matches_filter(file, query.folder_id.as_deref(), query.kind, q.as_deref())
-    };
+    let matches =
+        |file: &FileEntry| query.preview_kind.is_none_or(|k| file.kind == k) && filter.file(file);
 
     // The client already sorts the folder metadata. Count its occupied rows here
     // so a mixed page never fetches a whole prefix of files to skip over them.
@@ -627,6 +734,7 @@ pub(crate) fn query_paged_listing_since(
     if limit == 0 {
         let total_files = index.files.iter().filter(|f| matches(f)).count();
         return PagedListingResponse {
+            tag_catalog,
             located_index,
             revision: index.revision,
             files: Vec::new(),
@@ -729,10 +837,17 @@ pub(crate) fn query_paged_listing_since(
 
     let files: Vec<ListingFileItem> = page_slice
         .iter()
-        .map(|&f| ListingFileItem::from(f))
+        .map(|&f| {
+            let mut item = ListingFileItem::from(f);
+            if query.include_tags {
+                item.tags.clone_from(&f.tags);
+            }
+            item
+        })
         .collect();
 
     PagedListingResponse {
+        tag_catalog,
         located_index,
         revision: index.revision,
         files,
@@ -844,6 +959,7 @@ mod tests {
                             limit: Some(12),
                             cursor: cursor.clone(),
                             include_meta: None,
+                            ..Default::default()
                         },
                     );
                     assert_eq!(page.total_files, 55);

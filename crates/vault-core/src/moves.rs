@@ -196,6 +196,7 @@ mod tests {
             deleted_at: if deleted { Some(now) } else { None },
             delete_batch_id: None,
             pinned: false,
+            tags: Vec::new(),
         }
     }
 

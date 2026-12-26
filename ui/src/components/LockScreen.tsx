@@ -187,9 +187,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       </div>
 
       <div className="w-full max-w-md relative z-10">
-        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/80 backdrop-blur-xl shadow-2xl p-5 sm:p-8">
-          <div className="flex flex-col items-center text-center mb-6">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-4 shadow-lg shadow-emerald-950/50">
+        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/80 backdrop-blur-xl shadow-2xl p-5 sm:p-8 [@media(max-height:480px)]:py-4">
+          <div className="flex flex-col items-center text-center mb-6 [@media(max-height:480px)]:mb-3">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-4 shadow-lg shadow-emerald-950/50 [@media(max-height:480px)]:hidden">
               {showRecoveryForm ? (
                 <LifeBuoy className="w-7 h-7" />
               ) : (

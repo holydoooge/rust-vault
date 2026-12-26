@@ -240,7 +240,7 @@ export function LanguageSelector({
 
   const triggerClasses =
     variant === "compact"
-      ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-zinc-900/85 hover:bg-zinc-800/90 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-200 shadow-lg backdrop-blur-md transition cursor-pointer"
+      ? "inline-flex h-10 max-w-full items-center gap-1.5 px-3 rounded-full bg-zinc-900/85 hover:bg-zinc-800/90 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-200 shadow-lg backdrop-blur-md transition cursor-pointer"
       : variant === "sidebar"
         ? "w-full inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-zinc-900/80 hover:bg-zinc-800/80 border border-zinc-800/90 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition cursor-pointer"
         : "w-full sm:w-auto sm:min-w-[210px] inline-flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-900/90 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-100 transition cursor-pointer";

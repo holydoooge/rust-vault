@@ -38,6 +38,7 @@ export function useAppTheme(isDesktop: boolean) {
     return "system";
   });
 
+  const hasChosenTheme = useRef(false);
   const themeModeRef = useRef<ThemeMode>(themeMode);
   themeModeRef.current = themeMode;
 
@@ -49,6 +50,8 @@ export function useAppTheme(isDesktop: boolean) {
     vaultApi
       .getAppTheme()
       .then((saved) => {
+        // A choice made on the login screen takes precedence over a late read.
+        if (hasChosenTheme.current) return;
         if (saved === "light" || saved === "dark" || saved === "system") {
           setThemeModeState(saved);
         }
@@ -102,7 +105,9 @@ export function useAppTheme(isDesktop: boolean) {
 
   const setThemeMode = useCallback(
     async (next: ThemeMode) => {
+      hasChosenTheme.current = true;
       themeModeRef.current = next;
+      if (next === "system" && !isDesktop) setSystemTheme(getSystemTheme());
       setThemeModeState(next);
       if (isDesktop) {
         try {

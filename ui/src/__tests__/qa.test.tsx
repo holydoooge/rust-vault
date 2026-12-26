@@ -1686,16 +1686,66 @@ describe("10. Responsive Narrow Header & Collapsible Search Magnifying Glass", (
 });
 
 // =========================================================================
-// 11. LOCKSCREEN PURITY & STARTUP / LAN AUTO-START / TRAY CLOSE BEHAVIOR
+// 11. LOCKSCREEN APPEARANCE & STARTUP / LAN AUTO-START / TRAY CLOSE BEHAVIOR
 // =========================================================================
-describe("11. LockScreen Purity & Startup / LAN Auto-Start / Tray Close Settings", () => {
-  it("does NOT show any theme switcher on the unauthenticated LockScreen", async () => {
-    mockVaultApi.getDesktopStatus.mockResolvedValue(
-      makeUnlockedStatus({ state: "locked" })
-    );
+describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Settings", () => {
+  it("switches the desktop theme before unlock and keeps the selection and password across a late preference read", async () => {
+    const user = userEvent.setup();
+    let loadSaved!: (mode: string) => void;
+    mockVaultApi.getAppTheme.mockImplementationOnce(() => new Promise<string>(resolve => { loadSaved = resolve; }));
+    mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus({ state: "locked" }));
     renderWithDialog(<App />);
-    await screen.findByPlaceholderText("输入保险箱主密码...");
-    expect(screen.queryByRole("radiogroup", { name: "外观主题" })).not.toBeInTheDocument();
+    const input = await screen.findByPlaceholderText("输入保险箱主密码...");
+    await user.type(input, "test password");
+    const capsule = screen.getByRole("radiogroup", { name: "外观主题" });
+    const light = within(capsule).getByRole("radio", { name: "浅色模式" });
+    const dark = within(capsule).getByRole("radio", { name: "深色模式" });
+    await user.click(light);
+    await act(async () => loadSaved("dark"));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(light).toHaveAttribute("aria-checked", "true");
+    expect(mockVaultApi.setAppTheme).toHaveBeenCalledWith("light");
+    await user.keyboard("{ArrowLeft}");
+    expect(dark).toHaveFocus();
+    expect(dark).toHaveAttribute("aria-checked", "true");
+    expect(mockVaultApi.setAppTheme).toHaveBeenLastCalledWith("dark");
+    expect(input).toHaveValue("test password");
+    expect(mockVaultApi.unlockDesktop).not.toHaveBeenCalled();
+
+    mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus());
+    await user.click(screen.getByRole("button", { name: "解锁保险箱" }));
+    await screen.findByTitle("notes.md");
+    const sidebar = within(document.querySelector("aside")!);
+    expect(sidebar.getByRole("radio", { name: "深色模式" })).toHaveAttribute("aria-checked", "true");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("keeps the WebUI login theme in this browser and restores it before authentication", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.isDesktop.mockReturnValue(false);
+    mockVaultApi.getLanAuthStatus.mockResolvedValue({
+      unlocked: false, authenticated: false, can_login: true,
+      allow_lan_unlock: true, read_only: true, idle_remaining_secs: null, state: "locked",
+    });
+    const saved = localStorage.getItem("rv_theme_mode");
+    try {
+      localStorage.setItem("rv_theme_mode", "dark");
+      const first = renderWithDialog(<App />);
+      expect(await screen.findByRole("radio", { name: "深色模式" })).toHaveAttribute("aria-checked", "true");
+      await user.click(screen.getByRole("radio", { name: "浅色模式" }));
+      expect(localStorage.getItem("rv_theme_mode")).toBe("light");
+      first.unmount();
+
+      renderWithDialog(<App />);
+      expect(await screen.findByRole("radio", { name: "浅色模式" })).toHaveAttribute("aria-checked", "true");
+      await user.click(screen.getByRole("radio", { name: "跟随系统" }));
+      expect(localStorage.getItem("rv_theme_mode")).toBe("system");
+      expect(mockVaultApi.setAppTheme).not.toHaveBeenCalled();
+      expect(mockVaultApi.loginLan).not.toHaveBeenCalled();
+    } finally {
+      if (saved === null) localStorage.removeItem("rv_theme_mode");
+      else localStorage.setItem("rv_theme_mode", saved);
+    }
   });
 
   it("keeps auto_start_lan exclusively in LAN WebUI tab while persisting auto_start, close_to_tray, and auto_start_lan", async () => {
@@ -2156,7 +2206,8 @@ describe("12. Mobile WebUI Optimization (Drawer, Quick Sheet, Touch Menu & Swipe
     await user.type(pwdInput, "TestPass123!");
     await user.click(screen.getByRole("button", { name: "登录内网预览" }));
 
-    expect(await screen.findByText(/密码验证已通过，但未能保持内网登录会话/)).toBeInTheDocument();
+    expect(await screen.findByText(DICTIONARIES["zh-CN"]["lock.errVerifyWeb"])).toBeInTheDocument();
+    expect(mockVaultApi.loginLan).toHaveBeenCalledTimes(1);
   });
 
   it("waits for display dimensions even when the quality probe reports landscape storage first", async () => {
@@ -5103,6 +5154,8 @@ describe("23. Internationalization (zh-CN / en / ja) & Desktop Window Fullscreen
             isDesktop={true}
             desktopStatus={lockedStatus}
             lanStatus={null}
+            themeMode="system"
+            onThemeChange={vi.fn()}
             onUnlocked={vi.fn(async () => {})}
             onStatusRefresh={vi.fn(async () => {})}
           />
@@ -5121,11 +5174,13 @@ describe("23. Internationalization (zh-CN / en / ja) & Desktop Window Fullscreen
     expect(await screen.findByRole("button", { name: "Unlock Vault" })).toBeInTheDocument();
     expect(screen.getByPlaceholderText("Enter vault master password...")).toBeInTheDocument();
     expect(screen.getByTestId("lock-language-selector")).toHaveTextContent("English");
+    expect(screen.getByRole("radio", { name: "Follow System" })).toHaveAttribute("aria-checked", "true");
 
     await user.click(screen.getByTestId("lock-language-selector"));
     await user.click(await screen.findByTestId("lang-opt-ja"));
     expect(await screen.findByRole("button", { name: "ロック解除" })).toBeInTheDocument();
     expect(screen.getByTestId("lock-language-selector")).toHaveTextContent("日本語");
+    expect(screen.getByRole("radio", { name: "システムに従う" })).toHaveAttribute("aria-checked", "true");
 
     const locales: AppLocale[] = ["zh-CN", "en", "ja"];
     expect(locales).toHaveLength(3);

@@ -16,12 +16,16 @@ import {
 import type { LanAuthStatus, VaultStatus } from "../types";
 import { vaultApi } from "../api";
 import { useI18n } from "../i18n";
+import type { ThemeMode } from "../theme";
 import { LanguageSelector } from "./LanguageSelector";
+import { ThemeCapsule } from "./ThemeCapsule";
 
 interface LockScreenProps {
   isDesktop: boolean;
   desktopStatus: VaultStatus | null;
   lanStatus: LanAuthStatus | null;
+  themeMode: ThemeMode;
+  onThemeChange: (mode: ThemeMode) => void;
   onUnlocked: () => Promise<boolean | void>;
   onStatusRefresh: () => Promise<boolean | void>;
 }
@@ -30,6 +34,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   isDesktop,
   desktopStatus,
   lanStatus,
+  themeMode,
+  onThemeChange,
   onUnlocked,
   onStatusRefresh,
 }) => {
@@ -159,14 +165,20 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] flex items-center justify-center bg-zinc-950 px-4 py-6 relative overflow-hidden">
+    <div className="relative grid h-dvh grid-cols-1 grid-rows-[1fr_auto_minmax(1.5rem,1fr)] justify-items-center overflow-y-auto bg-zinc-950 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
       {/* Subtle radial glow */}
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_55%)]" />
 
-      {/* Compact top-right language dropdown */}
-      <div className="absolute top-4 right-4 z-20">
+      {/* Reserve space above the form on short screens without shifting it on taller ones. */}
+      <div className="@container relative z-20 flex w-full self-start items-center justify-end gap-2 pt-[max(1rem,env(safe-area-inset-top))] pb-4">
+        <ThemeCapsule
+          value={themeMode}
+          onChange={onThemeChange}
+          className="h-10 w-[8.125rem] shrink-0 @min-[340px]:w-52"
+        />
         <LanguageSelector
           variant="compact"
+          className="min-w-0"
           includeSystem
           preferredPlacement="down"
           align="right"

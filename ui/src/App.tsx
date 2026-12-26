@@ -2800,6 +2800,8 @@ export default function App() {
           isDesktop={isDesktop}
           desktopStatus={desktopStatus}
           lanStatus={lanAuth}
+          themeMode={themeMode}
+          onThemeChange={setThemeMode}
           onUnlocked={refreshStatus}
           onStatusRefresh={refreshStatus}
         />

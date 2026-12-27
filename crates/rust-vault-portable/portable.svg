@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <rect width="128" height="128" rx="36" fill="#dbf5ec"/>
   <rect x="2" y="2" width="124" height="124" rx="34" fill="none" stroke="#9be4cb" stroke-width="4"/>
-  <g transform="translate(22 22) scale(3)">
+  <g transform="translate(28 28) scale(3)">
     <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" fill="none" stroke="#059669" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <!-- The P is outlined to keep the badge readable without a system font. -->
-  <circle cx="99" cy="99" r="27" fill="#4338ca" stroke="#fff" stroke-width="4"/>
+  <!-- Leave the original shield and the mint border clear of the badge. -->
+  <circle cx="99" cy="99" r="15" fill="#4338ca"/>
   <path fill="#fff" fill-rule="evenodd"
-        d="M89 115V83h12c8 0 13 4 13 11s-5 11-13 11h-4v10zm8-17h4c3.4 0 5-1.4 5-4s-1.6-4-5-4h-4z"/>
+        d="M91 110V89h9c5 0 8 3 8 7.5s-3 7.5-8 7.5h-4v6zM96 93v7h4a3.5 3.5 0 0 0 0-7z"/>
 </svg>

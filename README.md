@@ -27,18 +27,24 @@ The Windows app uses Rust and Tauri 2. The desktop and web interfaces share a Re
 
 **Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). The installer uses your Windows profile. For the [portable edition](#portable-edition), extract the portable ZIP to a writable folder and run `RustVault-Portable.exe`, identified by the wing inside its shield. Both editions require Microsoft Edge WebView2. Releases include checksums, source code and third-party notices.
 
+[RustVault 0.1.7](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.7) introduces a standalone portable edition. Choose Light, Dark, or Auto beside the language menu before unlocking. Each edition can start at sign-in using its own shortcut in the Windows Startup folder.
+
 ## Screenshots
 
-[![RustVault file library with pinned folders and a grid of landscape photos, videos, and a TypeScript file](docs/screenshots/library.jpg)](docs/screenshots/library.jpg?raw=1)
+[![RustVault Portable library with pinned folders, tags and file thumbnails](docs/screenshots/library.jpg)](docs/screenshots/library.jpg?raw=1)
 
-| Video player | Photo viewer | Code preview |
-| :---: | :---: | :---: |
-| [![Playing a video of the southern lights with speed, timeline, and fullscreen controls](docs/screenshots/video.jpg)](docs/screenshots/video.jpg?raw=1) | [![An alpine lake in the photo viewer with zoom, rotation, and navigation controls](docs/screenshots/photo.jpg)](docs/screenshots/photo.jpg?raw=1) | [![A TypeScript file in dark mode with syntax highlighting, line numbers, and a Copy Code button](docs/screenshots/code.jpg)](docs/screenshots/code.jpg?raw=1) |
+| Video player | Photo viewer |
+| :---: | :---: |
+| [![Grand Prismatic Spring time-lapse with a timeline, speed controls and video navigation](docs/screenshots/video.jpg)](docs/screenshots/video.jpg?raw=1) | [![Lakeside cabin in the photo viewer with keyboard shortcuts below the image](docs/screenshots/photo.jpg)](docs/screenshots/photo.jpg?raw=1) |
+
+| Music player | Code preview |
+| :---: | :---: |
+| [![Music player in cover view showing the song title, artist, audio format and timeline](docs/screenshots/music.jpg)](docs/screenshots/music.jpg?raw=1) | [![TypeScript preview in dark mode with line numbers, syntax highlighting and a Copy Code button](docs/screenshots/code.jpg)](docs/screenshots/code.jpg?raw=1) |
 
 <details>
 <summary>About the sample files</summary>
 
-These screenshots show the English Windows app with a separate demo vault. The landscape photos are from [Unsplash](https://unsplash.com/license). The videos feature [the southern lights](https://svs.gsfc.nasa.gov/31281/) from NASA’s Scientific Visualization Studio and [Earth Illuminated](https://commons.wikimedia.org/wiki/File:Earth_Illuminated-_ISS_Time-lapse_Photography.webm) from NASA Johnson Space Center.
+These screenshots use a separate demo vault and the English interface. The landscape photos and sample cover art come from [Unsplash](https://unsplash.com/license). The video player shows [Grand Prismatic Spring Overlook](https://commons.wikimedia.org/wiki/File:Grand_Prismatic_Spring_Overlook_timelapse_%2836254802534%29.webm), filmed by Jacob W. Frank for the National Park Service. The library also shows a thumbnail of [Earth Illuminated](https://commons.wikimedia.org/wiki/File:Earth_Illuminated-_ISS_Time-lapse_Photography.webm) from NASA Johnson Space Center. The demo tracks and videos are not distributed with RustVault.
 
 </details>
 
@@ -68,8 +74,6 @@ These screenshots show the English Windows app with a separate demo vault. The l
 - Tags live in the encrypted index. Existing vaults open directly. After adding folder tags, avoid writing to that vault with an older build that lacks folder tag support. It may discard the new labels when it saves the index.
 
 ### Organizing a large vault
-
-[RustVault 0.1.6](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.6) adds shared import filters for desktop and WebUI, plus a searchable report of skipped items. Before shredding an original, RustVault reads back the vault copy and checks that both still match.
 
 - **Browse** by name in ascending order. The footer shows the total and page number. Enter a page number to jump, choose 50, 100 (default), or 200 items per page, or switch to continuous scrolling. On narrow screens, use the arrow beside the second column to change its field.
 - **Import and move** using the folder tree. In **All Files**, choose the current folder or pick another destination from the tree after dropping files. From a category or search result, choose the destination first. Dropping keeps the source files on disk.

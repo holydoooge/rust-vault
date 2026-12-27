@@ -27,18 +27,24 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 
 **Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)下载。安装版沿用当前 Windows 用户的设置。使用[独立便携版](#独立便携版)时，请完整解压到可写目录，运行 `RustVault-Portable.exe`，其图标的盾牌内有一枚羽翼。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码和第三方许可说明。
 
+[RustVault 0.1.7](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.7) 新增独立便携版。登录前即可在右上角切换浅色、深色或跟随系统。安装版和便携版可分别通过 Windows 启动文件夹设置登录时自动运行。
+
 ## 界面截图
 
-[![RustVault 文件库首页，展示固定文件夹、风景照片、视频和 TypeScript 文件](docs/screenshots/library.jpg)](docs/screenshots/library.jpg?raw=1)
+[![RustVault 便携版的文件库，含固定文件夹、标签和文件缩略图](docs/screenshots/library.jpg)](docs/screenshots/library.jpg?raw=1)
 
-| 视频播放 | 图片浏览 | 代码预览 |
-| :---: | :---: | :---: |
-| [![播放器中的南极光延时摄影，可见倍速、时间轴和全屏按钮](docs/screenshots/video.jpg)](docs/screenshots/video.jpg?raw=1) | [![图片浏览器中的高山湖泊，顶部提供缩放、旋转和翻页工具](docs/screenshots/photo.jpg)](docs/screenshots/photo.jpg?raw=1) | [![深色模式下的 TypeScript 预览，带语法高亮、行号和复制代码按钮](docs/screenshots/code.jpg)](docs/screenshots/code.jpg?raw=1) |
+| 视频播放 | 图片浏览 |
+| :---: | :---: |
+| [![黄石公园大棱镜温泉的延时摄影，播放器显示时间轴、倍速和切集按钮](docs/screenshots/video.jpg)](docs/screenshots/video.jpg?raw=1) | [![湖畔木屋与远山，图片下方显示快捷键提示栏](docs/screenshots/photo.jpg)](docs/screenshots/photo.jpg?raw=1) |
+
+| 音乐播放器 | 代码预览 |
+| :---: | :---: |
+| [![音乐播放器的封面视图，显示歌名、歌手、音质和播放进度](docs/screenshots/music.jpg)](docs/screenshots/music.jpg?raw=1) | [![深色模式下的 TypeScript 预览，带行号、语法高亮和复制按钮](docs/screenshots/code.jpg)](docs/screenshots/code.jpg?raw=1) |
 
 <details>
 <summary>演示素材来源</summary>
 
-截图来自 Windows 桌面端的英文界面，使用独立演示保险箱。风景照片来自 [Unsplash](https://unsplash.com/license)，视频分别为 NASA 科学可视化工作室的[南极光延时摄影](https://svs.gsfc.nasa.gov/31281/)和 NASA 约翰逊航天中心的 [Earth Illuminated](https://commons.wikimedia.org/wiki/File:Earth_Illuminated-_ISS_Time-lapse_Photography.webm)。
+截图使用独立演示保险箱，界面语言为英语。风景照片和演示用的星空封面来自 [Unsplash](https://unsplash.com/license)。[大棱镜温泉延时摄影](https://commons.wikimedia.org/wiki/File:Grand_Prismatic_Spring_Overlook_timelapse_%2836254802534%29.webm)由美国国家公园管理局的 Jacob W. Frank 拍摄。文件库还展示了 NASA 约翰逊航天中心的 [Earth Illuminated](https://commons.wikimedia.org/wiki/File:Earth_Illuminated-_ISS_Time-lapse_Photography.webm) 缩略图。演示音视频均未随程序分发。
 
 </details>
 
@@ -68,8 +74,6 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 - 标签保存在加密索引里。旧保险箱可以直接打开。使用文件夹标签后，请避免再用不支持此功能的旧版写入同一个保险箱，以免旧版重写索引时丢失文件夹标签。
 
 ### 整理大量文件
-
-[RustVault 0.1.6](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.6) 新增桌面端和 WebUI 共用的导入过滤规则，可在导入明细中搜索跳过的项目并查看原因。粉碎原件前会回读保险箱副本并核对内容，跳过的文件和非空目录会保留。
 
 - **分页与排序**　默认按名称升序排列，每页 100 项。底栏显示总数和页码，可以输入页码跳转、切换成每页 50 或 200 项，也可以改用连续滚动。窄屏下点第二列表头旁的箭头，可切换显示和排序字段。
 - **导入与移动**　在「全部文件」中拖入文件后，可以直接导入当前目录，也可以从目录树另选位置。在分类或搜索结果页拖入时，先从目录树选择目标位置。拖入导入保留磁盘上的原件。移动文件和文件夹也使用这棵目录树。

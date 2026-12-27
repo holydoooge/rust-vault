@@ -3,6 +3,11 @@ import type { TranslationKey } from "./zh-CN";
 export const ja: Record<TranslationKey, string> = {
   // === App / Brand / Common ===
   "app.initializing": "RustVault を初期化中...",
+  "window.minimize": "ウィンドウを最小化",
+  "window.maximize": "ウィンドウを最大化",
+  "window.restore": "ウィンドウを元のサイズに戻す",
+  "window.close": "ウィンドウを閉じる",
+  "window.unsaved": "保存していない変更があります。アプリを終了すると変更が失われます。ウィンドウを閉じますか？",
   "app.taglineWebReadOnly": "HTTPS LAN 閲覧専用",
   "app.taglineWeb": "HTTPS LAN モード",
   "common.cancel": "キャンセル",

@@ -81,6 +81,7 @@ import {
   kindLabel,
 } from "./utils";
 import { LockScreen } from "./components/LockScreen";
+import { WindowTitleBar } from "./components/WindowTitleBar";
 import portableIcon from "../../crates/rust-vault-portable/portable.svg";
 import { LazyBoundary } from "./components/LazyBoundary";
 import {
@@ -187,8 +188,23 @@ function libraryScroller(workspace: HTMLDivElement | null) {
 }
 
 export default function App() {
-  const { t } = useI18n();
   const isDesktop = vaultApi.isDesktop();
+  const captionHeight = isDesktop ? window.__RV_CAPTION_HEIGHT__ : undefined;
+  const previewDirtyRef = useRef(false);
+
+  return (
+    <>
+      {captionHeight && <WindowTitleBar height={captionHeight} hasUnsavedText={() => previewDirtyRef.current} />}
+      <VaultContent isDesktop={isDesktop} previewDirtyRef={previewDirtyRef} />
+    </>
+  );
+}
+
+function VaultContent({ isDesktop, previewDirtyRef }: {
+  isDesktop: boolean;
+  previewDirtyRef: React.MutableRefObject<boolean>;
+}) {
+  const { t } = useI18n();
   const { themeMode, setThemeMode } = useAppTheme(isDesktop);
   const { confirm, prompt, dismissDialog, isDialogOpen } = useAppDialog();
 
@@ -232,10 +248,9 @@ export default function App() {
   const [previewInfoOpen, setPreviewInfoOpen] = useState(false);
   const [previewWebFs, setPreviewWebFs] = useState(false);
   const [exitWebFsSignal, setExitWebFsSignal] = useState(0);
-  const previewDirtyRef = useRef(false);
   const handlePreviewDirtyChange = useCallback((dirty: boolean) => {
     previewDirtyRef.current = dirty;
-  }, []);
+  }, [previewDirtyRef]);
   const [videoPlayMode, setVideoPlayMode] = useState<VideoPlayMode>("stop");
   const [audioPlayMode, setAudioPlayMode] = useState<AudioPlayMode>("list-loop");
   const [audioDesktopView, setAudioDesktopView] = useState<AudioDesktopView>("split");
@@ -2796,7 +2811,7 @@ export default function App() {
 
   if (bootLoading) {
     return (
-      <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-zinc-400 gap-3">
+      <div className="rv-viewport bg-zinc-950 flex items-center justify-center text-zinc-400 gap-3">
         <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
         <span className="text-sm">{t("app.initializing")}</span>
       </div>
@@ -3424,7 +3439,8 @@ export default function App() {
   );
 
   return (
-    <div className="h-[100dvh] flex bg-zinc-950 text-zinc-100 overflow-hidden"
+    <div className="rv-viewport flex bg-zinc-950 text-zinc-100 overflow-hidden"
+      data-window-fullscreen={previewWebFs || undefined}
       style={library.blurThumbnails ? thumbnailStyle(library) : undefined}
       data-blur-thumbnails={!libraryReady || library.blurThumbnails || undefined}>
       {/* Hidden web file & folder inputs for LAN upload */}

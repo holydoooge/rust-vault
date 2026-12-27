@@ -103,7 +103,7 @@
 
 /* Keep controls in sync with each palette frame, including an instant change
    when motion is reduced. Leave non-color interactions alone. */
-:root[data-theme-motion] :is(.transition, .transition-colors, .rv-lock-action) {
+:root[data-theme-motion] :is(.transition, .transition-colors, .rv-lock-action, .rv-titlebar button) {
   transition-property: opacity, transform, translate, scale, rotate, filter;
 }
 
@@ -177,6 +177,57 @@
 
 :root[data-theme="light"] .shadow-2xl {
   --tw-shadow-color: rgba(15, 23, 42, 0.14);
+}
+
+/* Windows reserves a caption above the existing client area. Browsers and
+   decorated hosts keep their entire viewport. */
+:root {
+  --rv-caption-height: 0px;
+  --rv-content-height: calc(100dvh - var(--rv-caption-height));
+}
+
+.rv-viewport {
+  height: var(--rv-content-height);
+}
+
+/* Fixed previews, drawers and dialog backdrops all start at the client edge. */
+.fixed.inset-0 {
+  top: var(--rv-caption-height);
+}
+
+.rv-titlebar {
+  @apply relative z-[150] flex shrink-0 select-none items-center justify-end bg-zinc-950 text-zinc-400;
+  height: var(--rv-caption-height);
+}
+
+.rv-titlebar button {
+  @apply inline-flex h-full w-[46px] cursor-pointer items-center justify-center hover:bg-zinc-800/80 hover:text-zinc-100;
+  @apply focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-500 motion-safe:transition-colors;
+}
+
+.rv-titlebar .rv-close-window:hover {
+  @apply bg-red-600 text-white;
+}
+
+/* The windowed player has a black stage even in the light theme. */
+.rv-titlebar:has(+ [data-window-fullscreen]) {
+  --color-zinc-950: #000;
+  --color-zinc-800: #27272a;
+  --color-zinc-400: #a1a1aa;
+  --color-zinc-100: #f4f4f5;
+}
+
+/* Keep a single continuous glow behind both rows when the form scrolls. */
+.rv-titlebar:has(+ .rv-login) {
+  background: transparent;
+}
+
+.rv-titlebar + .rv-login > .rv-login-glow {
+  position: fixed;
+}
+
+.rv-titlebar + .rv-viewport > aside {
+  background-image: linear-gradient(var(--color-zinc-950), transparent 3.5rem);
 }
 
 /* Keep the two floating login controls aligned in every language. */
@@ -690,6 +741,13 @@
   height: 100dvh;
   z-index: 80 !important;
   border-radius: 0 !important;
+}
+
+/* Artplayer sets height: 100% inline. Limit it only on the framed desktop,
+   leaving native fullscreen and mobile rotation in charge of their own size. */
+.rv-titlebar + .rv-viewport .art-video-player.art-fullscreen-web {
+  top: var(--rv-caption-height) !important;
+  height: var(--rv-content-height) !important;
 }
 
 .rv-art-player .art-video-player.art-fullscreen-web.art-auto-orientation {

@@ -174,9 +174,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   };
 
   return (
-    <div className="relative grid h-dvh grid-cols-1 grid-rows-[1fr_auto_minmax(1.5rem,1fr)] justify-items-center overflow-y-auto bg-zinc-950 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
+    <div className="rv-viewport rv-login relative grid grid-cols-1 grid-rows-[1fr_auto_minmax(1.5rem,1fr)] justify-items-center overflow-y-auto bg-zinc-950 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
       {/* Subtle radial glow */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_55%)]" />
+      <div className="rv-login-glow pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_55%)]" />
 
       {/* Reserve space above the form on short screens without shifting it on taller ones. */}
       <div className="relative z-20 flex w-full self-start items-center justify-end gap-2.5 pt-[max(1rem,env(safe-area-inset-top))] pb-4">

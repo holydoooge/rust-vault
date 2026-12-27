@@ -2,8 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, renderHook, screen, within, fireEvent, waitFor, act } from "@testing-library/react";
+import { cleanup, render, renderHook, screen, within, fireEvent, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
 import portableIcon from "../../../crates/rust-vault-portable/portable.svg";
 import type {
@@ -1022,6 +1023,96 @@ describe("4. TextRichViewer: All 8 Structured Text Format Renderers", () => {
     const plainFmt = detectTextFormat(makeEntry("readme.txt"));
     rerender(<TextRichViewer format={plainFmt} content={"Plain readable paragraph"} />);
     expect(screen.getByText("Plain readable paragraph")).toBeInTheDocument();
+  });
+});
+
+describe("Windows title bar", () => {
+  const commands: string[] = [];
+  let maximized = false;
+  beforeEach(() => {
+    commands.length = 0;
+    maximized = false;
+    vi.stubGlobal("__RV_CAPTION_HEIGHT__", 32);
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", {});
+    mockWindows("main");
+    mockIPC(cmd => {
+      commands.push(cmd);
+      if (cmd === "plugin:window|is_maximized") return maximized;
+      if (cmd === "plugin:window|toggle_maximize") {
+        maximized = !maximized;
+        window.dispatchEvent(new Event("resize"));
+      }
+    }, { shouldMockEvents: true });
+  });
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps a separate draggable caption on login and delegates controls to the native window", async () => {
+    mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus({ state: "locked", stats: null }));
+    const { container, unmount } = renderWithDialog(<App />);
+    const caption = container.querySelector<HTMLElement>('[data-tauri-drag-region="deep"]')!;
+    const height = () => document.documentElement.style.getPropertyValue("--rv-caption-height");
+    expect(height()).toBe("32px");
+    const theme = await screen.findByTestId("lock-theme-selector");
+    expect(caption).toBe(container.firstElementChild);
+    expect(caption).not.toContainElement(theme);
+    expect(caption.nextElementSibling).toContainElement(theme);
+    expect(within(caption).getAllByRole("button")).toHaveLength(3);
+    fireEvent.click(screen.getByLabelText("最小化窗口"));
+    fireEvent.click(screen.getByLabelText("最大化窗口"));
+    await screen.findByLabelText("还原窗口");
+    // OS shortcuts and a title-bar double-click also resize the window.
+    maximized = false;
+    fireEvent.resize(window);
+    await screen.findByLabelText("最大化窗口");
+    fireEvent.click(screen.getByLabelText("关闭窗口"));
+    expect(commands.filter(cmd => cmd.startsWith("plugin:window|") && !cmd.endsWith("is_maximized")))
+      .toEqual(["plugin:window|minimize", "plugin:window|toggle_maximize", "plugin:window|close"]);
+    unmount();
+    expect(height()).toBe("");
+  });
+
+  it("keeps existing controls on decorated hosts and the LAN WebUI", async () => {
+    window.__RV_CAPTION_HEIGHT__ = undefined;
+    const decorated = renderWithDialog(<App />);
+    await screen.findByText("notes.md");
+    expect(screen.queryByLabelText("关闭窗口")).toBeNull();
+    decorated.unmount();
+    window.__RV_CAPTION_HEIGHT__ = 32;
+    mockVaultApi.isDesktop.mockReturnValue(false);
+    mockVaultApi.getLanAuthStatus.mockResolvedValueOnce({ authenticated: false, unlocked: false });
+    renderWithDialog(<App />);
+    await screen.findByTestId("lock-theme-selector");
+    expect(screen.queryByLabelText("关闭窗口")).toBeNull();
+  });
+
+  it("protects unsaved text on exit while allowing close-to-tray without discarding edits", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.readTextFileWithMeta.mockResolvedValueOnce({ content: "Draft", editable: true });
+    renderWithDialog(<App />);
+    await user.click(await screen.findByTitle("notes.md"));
+    await user.click(await screen.findByRole("button", { name: "编辑" }));
+    const editor = await screen.findByDisplayValue("Draft");
+    fireEvent.change(editor, { target: { value: "Draft 2" } });
+    const close = screen.getByLabelText("关闭窗口");
+    expect(screen.getByLabelText("关闭预览")).not.toBe(close);
+    await user.click(close);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/退出程序会丢失/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(commands).not.toContain("plugin:window|close");
+    expect(editor).toHaveValue("Draft 2");
+    mockVaultApi.getAppBehaviorSettings.mockResolvedValueOnce({ close_to_tray: true });
+    await user.click(close);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(commands.filter(cmd => cmd === "plugin:window|close")).toHaveLength(1);
+    await user.click(close);
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "关闭窗口" }));
+    expect(commands.filter(cmd => cmd === "plugin:window|close")).toHaveLength(2);
   });
 });
 
@@ -3078,6 +3169,28 @@ describe("15. Auto-Pause Video on Window Minimize / Close (Desktop & WebUI)", ()
         delete (document as unknown as Record<string, unknown>).hidden;
       }
     }
+  });
+
+  it("leaves desktop window fullscreen on the first Escape without closing the focused preview", async () => {
+    const file: FileEntry = { ...sampleActiveFile, name: "clip.mp4", kind: "video", mime_type: "video/mp4" };
+    const onClose = vi.fn();
+    mockVaultApi.getStreamUrl.mockResolvedValueOnce("blob:demo");
+    renderWithDialog(
+      <PreviewModal file={file} siblings={[file]} isDesktop readOnly={false}
+        onClose={onClose} onSelectFile={vi.fn()} onFileUpdated={vi.fn()} />
+    );
+    const toggle = await waitFor(() => {
+      const control = document.querySelector(".art-control-fullscreenWeb");
+      expect(control).toBeTruthy();
+      return control!;
+    });
+    fireEvent.click(toggle);
+    expect(screen.queryByLabelText("关闭预览")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    expect(screen.getByLabelText("关闭预览")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("pauses playing video immediately on Desktop Tauri minimize and close-to-tray events", async () => {

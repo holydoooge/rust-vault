@@ -1354,15 +1354,29 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
             let launched_by_autostart = std::env::args_os().any(|a| a == "--autostart");
             let start_visible = !(launched_by_autostart && prefs.close_to_tray);
 
+            // The custom caption replaces the native non-client area on Windows.
+            // Reserve its logical height in addition to the original content size.
+            const CAPTION_HEIGHT: f64 = if cfg!(windows) { 32.0 } else { 0.0 };
             // Keep InPrivate enabled. WebView2 still needs a user data directory.
             let mut window_builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title(APP_TITLE)
-                    .inner_size(1260.0, 820.0)
-                    .min_inner_size(760.0, 560.0)
+                    .inner_size(1260.0, 820.0 + CAPTION_HEIGHT)
+                    .min_inner_size(760.0, 560.0 + CAPTION_HEIGHT)
                     .theme(theme_str_to_tauri(&prefs.theme))
                     .visible(start_visible)
                     .incognito(true);
+            #[cfg(windows)]
+            {
+                // Supply the same value before React's first paint to avoid a layout jump.
+                let caption_script = format!(
+                    "if (window === window.top) window.__RV_CAPTION_HEIGHT__ = {CAPTION_HEIGHT};"
+                );
+                window_builder = window_builder
+                    .decorations(false)
+                    .shadow(true)
+                    .initialization_script(caption_script);
+            }
             if let Some(path) = webview_dir {
                 window_builder = window_builder.data_directory(path);
             }

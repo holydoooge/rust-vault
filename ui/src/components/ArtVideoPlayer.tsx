@@ -551,6 +551,14 @@ export const ArtVideoPlayer = React.forwardRef<ArtVideoPlayerHandle, ArtVideoPla
         ],
       });
 
+      // PreviewModal owns Escape on desktop. If Artplayer exits window fullscreen
+      // first, the same key reaches the preview and closes it as well.
+      if (isDesktop) {
+        for (const handler of [...(art.hotkey.keys.Escape ?? [])]) {
+          art.hotkey.remove("Escape", handler);
+        }
+      }
+
       // Ensure native <video>.loop mirrors the initial repeat mode right away
       pausedByWindowRef.current = typeof document !== "undefined" && document.hidden;
       art.option.loop = loopEnabled;

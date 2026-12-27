@@ -3,6 +3,11 @@ import type { TranslationKey } from "./zh-CN";
 export const en: Record<TranslationKey, string> = {
   // === App / Brand / Common ===
   "app.initializing": "Initializing RustVault...",
+  "window.minimize": "Minimize window",
+  "window.maximize": "Maximize window",
+  "window.restore": "Restore window",
+  "window.close": "Close window",
+  "window.unsaved": "This document has unsaved changes. Quitting RustVault will discard them. Close the window?",
   "app.taglineWebReadOnly": "HTTPS LAN Read-Only",
   "app.taglineWeb": "HTTPS LAN Mode",
   "common.cancel": "Cancel",

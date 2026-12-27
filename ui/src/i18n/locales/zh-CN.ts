@@ -1,6 +1,11 @@
 export const zhCN = {
   // === App / Brand / Common ===
   "app.initializing": "正在初始化 RustVault...",
+  "window.minimize": "最小化窗口",
+  "window.maximize": "最大化窗口",
+  "window.restore": "还原窗口",
+  "window.close": "关闭窗口",
+  "window.unsaved": "当前文本尚未保存。退出程序会丢失这些修改，确定关闭窗口吗？",
   "app.taglineWebReadOnly": "HTTPS 内网只读",
   "app.taglineWeb": "HTTPS 内网模式",
   "common.cancel": "取消",

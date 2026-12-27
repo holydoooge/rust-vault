@@ -25,7 +25,7 @@ RustVault stores your files in a local folder you choose. Open photos, play musi
 
 The Windows app uses Rust and Tauri 2. The desktop and web interfaces share a React and TypeScript codebase and support English, Simplified Chinese, and Japanese.
 
-**Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). Choose the setup EXE to install RustVault, or extract the Windows ZIP and run `rust-vault-app.exe`. Both require Microsoft Edge WebView2. The release also includes checksums, source code, and notices for the linked FFmpeg and x264 libraries.
+**Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). The installer uses your Windows profile. For the [portable edition](#portable-edition), extract the portable ZIP to a writable folder and run `RustVault-Portable.exe`, marked with a purple **P**. Both editions require Microsoft Edge WebView2. Releases include checksums, source code and third-party notices.
 
 ## Screenshots
 
@@ -85,6 +85,14 @@ These screenshots show the English Windows app with a separate demo vault. The l
 - **File tools → Browsing preferences** controls file and folder thumbnails separately. Turn on **Blur thumbnails** to adjust blur strength and transparency using a sample image. Higher transparency makes thumbnails fainter. These settings apply to lists, grids, folder covers and scan results. Previews and side-by-side comparisons stay clear. The desktop app and each browser save their own preferences.
 - **Photo preloading** starts as soon as the current photo is decoded. RustVault prepares up to 12 nearby photos, favouring the direction you’re browsing, and reuses recently viewed photos when space permits. It estimates the extra memory needed from pixel dimensions and file sizes, with a budget of up to 512 MiB on desktop and smaller budgets on touch or low-memory devices. It drops preloads when the preview closes or the page is hidden, and pauses them when the browser reports Data Saver or a 2G connection.
 
+## Portable edition
+
+The portable app keeps its preferences in `Data/prefs.json`, its default vault in `Data/Vault` and its WebView2 profile in `Data/WebView` next to the executable. Separate folders have independent settings. The portable app leaves Windows startup settings alone. Windows and the browser runtime may still keep system records.
+
+- **Existing vault** · ZIPs published through v0.1.6 shared the installed app’s settings. On the portable login screen, choose **Switch** to open your existing vault in place. RustVault leaves the original files where they are.
+- **Moving** · Fully exit RustVault from the tray and copy the entire portable folder. Vaults inside it use relative paths. External vaults keep their original locations and need a separate backup.
+- **Updating** · Back up your vault, quit the app, then replace the executable. Keep `Data` and any custom vault folders. Deleting the portable folder also deletes the default vault.
+
 ## Build from source
 
 Run these commands in **PowerShell on 64-bit Windows**. The desktop app embeds the web interface, so build `ui/dist` before compiling the app. To run only the core library tests, skip to [Development and testing](#development-and-testing).
@@ -115,9 +123,11 @@ if (-not (Test-Path .cargo/config.toml)) {
 npm.cmd --prefix ui ci
 npm.cmd --prefix ui run build
 .\scripts\check-toolchain.cmd
-cargo build --locked --release -p rust-vault-app
+cargo build --locked --release -p rust-vault-app -p rust-vault-portable --bins
 .\target\release\rust-vault-app.exe
 ```
+
+For portable use, copy `target/release/rust-vault-portable.exe` out of the build directory before running it. This protects your vault when you clear build artifacts. Both launchers share the same Rust library. The portable launcher compiles its [SVG source](crates/rust-vault-portable/portable.svg) into Windows icons.
 
 If the toolchain check reports missing FFmpeg headers, verify the vcpkg installation path and the `x64-windows-static-md` triplet. If it cannot find `libclang.dll`, point `LIBCLANG_PATH` to the directory containing that file.
 
@@ -179,6 +189,7 @@ npm.cmd --prefix ui test
 
 | Directory | Contents |
 | --- | --- |
+| [crates/rust-vault-portable](crates/rust-vault-portable) | Portable Windows launcher and SVG icon resources |
 | [crates/vault-core](crates/vault-core) | Encrypted storage, file indexing, media processing, the LAN server, and integration tests |
 | [src-tauri](src-tauri) | Desktop windows, system tray, OS integration, and Tauri commands |
 | [ui/src](ui/src) | Shared desktop and web interface, media players, and API adapters |

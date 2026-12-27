@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/vault-core",
+    "crates/rust-vault-portable",
     "src-tauri",
 ]
 

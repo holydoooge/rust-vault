@@ -26,6 +26,8 @@ export interface VaultStats {
 export interface VaultStatus {
   state: VaultLockState;
   vault_dir: string;
+  portable?: boolean;
+  external_vault?: boolean;
   config: VaultConfig;
   idle_remaining_secs: number | null;
   stats: VaultStats | null;

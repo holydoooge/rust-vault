@@ -852,29 +852,39 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   {t("settings.startupSection")}
                 </div>
 
-                <label className="flex items-start justify-between gap-4 rounded-xl bg-zinc-950/60 border border-zinc-800 p-3.5 cursor-pointer">
-                  <div>
-                    <div className="text-xs text-zinc-200 font-medium">
-                      {t("settings.autoStartTitle")}
-                    </div>
-                    <div className="text-[11px] text-zinc-500 mt-0.5 leading-relaxed">
-                      {t("settings.autoStartDesc")}
+                {status.portable ? (
+                  <div className="flex items-start gap-3 rounded-xl bg-zinc-950/60 border border-zinc-800 p-3.5">
+                    <b aria-hidden="true" className="grid place-items-center size-5 shrink-0 rounded-full bg-indigo-700 text-white text-xs">P</b>
+                    <div>
+                      <div className="text-xs text-zinc-200 font-medium">{t("app.portable")}</div>
+                      <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">{t("settings.portableDesc")}</p>
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
-                    disabled={behaviorBusy}
-                    aria-label={t("settings.autoStartTitle")}
-                    checked={behavior.auto_start}
-                    onChange={(e) =>
-                      handleUpdateBehavior(
-                        { auto_start: e.target.checked },
-                        e.target.checked ? t("settings.autoStartOn") : t("settings.autoStartOff")
-                      )
-                    }
-                    className="mt-1 w-4 h-4 accent-emerald-500 shrink-0 cursor-pointer"
-                  />
-                </label>
+                ) : (
+                  <label className="flex items-start justify-between gap-4 rounded-xl bg-zinc-950/60 border border-zinc-800 p-3.5 cursor-pointer">
+                    <div>
+                      <div className="text-xs text-zinc-200 font-medium">
+                        {t("settings.autoStartTitle")}
+                      </div>
+                      <div className="text-[11px] text-zinc-500 mt-0.5 leading-relaxed">
+                        {t("settings.autoStartDesc")}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      disabled={behaviorBusy}
+                      aria-label={t("settings.autoStartTitle")}
+                      checked={behavior.auto_start}
+                      onChange={(e) =>
+                        handleUpdateBehavior(
+                          { auto_start: e.target.checked },
+                          e.target.checked ? t("settings.autoStartOn") : t("settings.autoStartOff")
+                        )
+                      }
+                      className="mt-1 w-4 h-4 accent-emerald-500 shrink-0 cursor-pointer"
+                    />
+                  </label>
+                )}
 
                 <div className="space-y-2">
                   <div className="text-xs text-zinc-400">{t("settings.closeBehaviorLabel")}</div>
@@ -1007,7 +1017,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   {t("settings.vaultDirSection")}
                 </div>
                 <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5">
-                  <code className="text-xs text-zinc-400 font-mono truncate">{status.vault_dir}</code>
+                  <code className="text-xs text-zinc-400 font-mono truncate" title={status.vault_dir}>{status.vault_dir}</code>
                   <button
                     type="button"
                     disabled={importing || healthRunning || busy}
@@ -1024,6 +1034,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     {t("settings.switchDirBtn")}
                   </button>
                 </div>
+                {status.portable && status.external_vault && (
+                  <p className="text-xs leading-relaxed text-zinc-400">{t("app.portableExternal")}</p>
+                )}
                 {(importing || healthRunning) && (
                   <p className="text-[11px] text-amber-300/90 flex items-center gap-1.5">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />

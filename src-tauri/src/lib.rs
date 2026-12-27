@@ -1,6 +1,8 @@
 mod clipboard;
+mod preferences;
 
 use clipboard::ClipboardGuard;
+use preferences::Preferences;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +24,7 @@ use vault_core::tls::ensure_rustls_provider;
 use vault_core::vault::VaultManager;
 
 struct AppState {
+    prefs: Preferences,
     vault: Arc<VaultManager>,
     lan: Arc<LanServerController>,
     clipboard: Arc<ClipboardGuard>,
@@ -32,7 +35,23 @@ struct AppState {
     _watchdog: tokio::task::JoinHandle<()>,
 }
 
+#[derive(Serialize)]
+struct DesktopStatus {
+    #[serde(flatten)]
+    vault: VaultStatus,
+    portable: bool,
+    external_vault: bool,
+}
+
 impl AppState {
+    fn desktop_status(&self, vault: VaultStatus) -> DesktopStatus {
+        DesktopStatus {
+            portable: self.prefs.portable_mode(),
+            external_vault: self.prefs.is_external(Path::new(&vault.vault_dir)),
+            vault,
+        }
+    }
+
     fn require_desktop(&self) -> Result<(), String> {
         self.vault
             .is_unlocked()
@@ -126,119 +145,22 @@ impl Default for LibraryPreferences {
 }
 
 #[tauri::command]
-fn get_library_preferences() -> LibraryPreferences {
-    load_app_prefs().library
+fn get_library_preferences(state: State<'_, AppState>) -> LibraryPreferences {
+    state.prefs.read().library
 }
 
 #[tauri::command]
-fn set_library_preferences(library: LibraryPreferences) -> Result<(), String> {
+fn set_library_preferences(
+    state: State<'_, AppState>,
+    library: LibraryPreferences,
+) -> Result<(), String> {
     if !matches!(library.page_size, 50 | 100 | 200) {
         return Err("每页条目数无效".into());
     }
     if library.thumbnail_blur > 100 || library.thumbnail_transparency > 100 {
         return Err("缩略图模糊度和透明度应在 0% 至 100% 之间".into());
     }
-    let mut prefs = load_app_prefs();
-    prefs.library = library;
-    save_app_prefs(&prefs)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AppPrefs {
-    #[serde(default)]
-    library: LibraryPreferences,
-    vault_dir: String,
-    #[serde(default = "default_pref_theme")]
-    theme: String,
-    #[serde(default = "default_pref_language")]
-    language: String,
-    #[serde(default)]
-    auto_start: bool,
-    #[serde(default)]
-    auto_start_lan: bool,
-    #[serde(default)]
-    close_to_tray: bool,
-}
-
-fn prefs_file_path() -> PathBuf {
-    let base = dirs::config_dir()
-        .or_else(dirs::data_local_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("RustVault").join("prefs.json")
-}
-
-fn default_vault_dir() -> PathBuf {
-    let base = dirs::data_local_dir()
-        .or_else(dirs::document_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("RustVault").join("DefaultVault")
-}
-
-fn load_app_prefs() -> AppPrefs {
-    let p = prefs_file_path();
-    if let Ok(raw) = std::fs::read_to_string(&p) {
-        if let Ok(mut prefs) = serde_json::from_str::<AppPrefs>(&raw) {
-            if prefs.vault_dir.trim().is_empty() {
-                prefs.vault_dir = default_vault_dir().to_string_lossy().to_string();
-            }
-            if !matches!(prefs.theme.as_str(), "system" | "light" | "dark") {
-                prefs.theme = "system".to_string();
-            }
-            if !matches!(prefs.language.as_str(), "system" | "zh-CN" | "en" | "ja") {
-                prefs.language = "zh-CN".to_string();
-            }
-            return prefs;
-        }
-    }
-    AppPrefs {
-        library: LibraryPreferences::default(),
-        vault_dir: default_vault_dir().to_string_lossy().to_string(),
-        theme: "system".to_string(),
-        language: "zh-CN".to_string(),
-        auto_start: false,
-        auto_start_lan: false,
-        close_to_tray: false,
-    }
-}
-
-fn save_app_prefs_to_path(p: &Path, prefs: &AppPrefs) -> Result<(), String> {
-    use std::io::Write;
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("无法创建偏好设置目录 {}: {e}", parent.display()))?;
-    }
-    let json =
-        serde_json::to_string_pretty(prefs).map_err(|e| format!("序列化偏好设置失败: {e}"))?;
-    let mut tmp_os = p.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&tmp)
-            .map_err(|e| format!("无法写入临时偏好文件: {e}"))?;
-        f.write_all(json.as_bytes())
-            .map_err(|e| format!("写入偏好数据失败: {e}"))?;
-        f.sync_all()
-            .map_err(|e| format!("同步偏好文件到磁盘失败: {e}"))?;
-    }
-    if let Err(e) = std::fs::rename(&tmp, p) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("保存偏好文件失败（重启后可能无法保留设置）: {e}"));
-    }
-    Ok(())
-}
-
-fn save_app_prefs(prefs: &AppPrefs) -> Result<(), String> {
-    save_app_prefs_to_path(&prefs_file_path(), prefs)
-}
-
-fn save_vault_dir(dir: &Path) -> Result<(), String> {
-    let mut prefs = load_app_prefs();
-    prefs.vault_dir = dir.to_string_lossy().to_string();
-    save_app_prefs(&prefs)
+    state.prefs.update(|prefs| prefs.library = library)
 }
 
 fn theme_str_to_tauri(theme: &str) -> Option<Theme> {
@@ -320,20 +242,24 @@ fn show_and_focus_main_window(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn get_app_theme() -> String {
-    load_app_prefs().theme
+fn get_app_theme(state: State<'_, AppState>) -> String {
+    state.prefs.read().theme
 }
 
 #[tauri::command]
-fn set_app_theme(app: tauri::AppHandle, theme: String) -> Result<String, String> {
+fn set_app_theme(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    theme: String,
+) -> Result<String, String> {
     let normalized = match theme.trim() {
         "light" => "light",
         "dark" => "dark",
         _ => "system",
     };
-    let mut prefs = load_app_prefs();
-    prefs.theme = normalized.to_string();
-    save_app_prefs(&prefs)?;
+    state
+        .prefs
+        .update(|prefs| prefs.theme = normalized.to_string())?;
 
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_theme(theme_str_to_tauri(normalized));
@@ -342,12 +268,13 @@ fn set_app_theme(app: tauri::AppHandle, theme: String) -> Result<String, String>
 }
 
 #[tauri::command]
-fn get_app_language() -> String {
-    load_app_prefs().language
+fn get_app_language(state: State<'_, AppState>) -> String {
+    state.prefs.read().language
 }
 
 #[tauri::command]
 fn set_app_language(
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
     language: String,
     resolved_locale: Option<String>,
@@ -358,9 +285,9 @@ fn set_app_language(
         "ja" => "ja",
         _ => "zh-CN",
     };
-    let mut prefs = load_app_prefs();
-    prefs.language = normalized.to_string();
-    save_app_prefs(&prefs)?;
+    state
+        .prefs
+        .update(|prefs| prefs.language = normalized.to_string())?;
 
     let effective = resolved_locale
         .as_deref()
@@ -378,19 +305,44 @@ fn set_app_language(
     Ok(normalized.to_string())
 }
 
-#[tauri::command]
-fn get_app_behavior_settings(state: State<'_, AppState>) -> AppBehaviorSettings {
-    let prefs = load_app_prefs();
-    let live_autostart = if cfg!(windows) {
+fn current_autostart(prefs: &Preferences) -> bool {
+    if prefs.portable_mode() {
+        false
+    } else if cfg!(windows) {
         get_windows_autostart_enabled()
     } else {
-        prefs.auto_start
-    };
+        prefs.read().auto_start
+    }
+}
+
+#[tauri::command]
+fn get_app_behavior_settings(state: State<'_, AppState>) -> AppBehaviorSettings {
     AppBehaviorSettings {
-        auto_start: live_autostart,
-        auto_start_lan: prefs.auto_start_lan,
+        auto_start: current_autostart(&state.prefs),
+        auto_start_lan: state.prefs.read().auto_start_lan,
         close_to_tray: state.close_to_tray.load(Ordering::Relaxed),
     }
+}
+
+fn save_behavior(store: &Preferences, settings: &AppBehaviorSettings) -> Result<(), String> {
+    if store.portable_mode() && settings.auto_start {
+        return Err("便携版不支持 Windows 开机自启动。".into());
+    }
+    // The registry entry belongs only to the installed application.
+    let previous = current_autostart(store);
+    let change_registry = !store.portable_mode() && previous != settings.auto_start;
+    if change_registry {
+        set_windows_autostart(settings.auto_start)?;
+    }
+    let result = store.update(|prefs| {
+        prefs.auto_start = settings.auto_start;
+        prefs.auto_start_lan = settings.auto_start_lan;
+        prefs.close_to_tray = settings.close_to_tray;
+    });
+    if result.is_err() && change_registry {
+        let _ = set_windows_autostart(previous);
+    }
+    result
 }
 
 #[tauri::command]
@@ -399,23 +351,7 @@ fn update_app_behavior_settings(
     settings: AppBehaviorSettings,
 ) -> Result<AppBehaviorSettings, String> {
     state.require_desktop()?;
-    let prev_autostart = if cfg!(windows) {
-        get_windows_autostart_enabled()
-    } else {
-        load_app_prefs().auto_start
-    };
-    set_windows_autostart(settings.auto_start)?;
-    let mut prefs = load_app_prefs();
-    prefs.auto_start = settings.auto_start;
-    prefs.auto_start_lan = settings.auto_start_lan;
-    prefs.close_to_tray = settings.close_to_tray;
-    if let Err(e) = save_app_prefs(&prefs) {
-        // Roll back registry autostart if persisting prefs.json failed so OS & prefs stay consistent
-        if prev_autostart != settings.auto_start {
-            let _ = set_windows_autostart(prev_autostart);
-        }
-        return Err(e);
-    }
+    save_behavior(&state.prefs, &settings)?;
 
     state
         .close_to_tray
@@ -433,26 +369,31 @@ fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn get_vault_status(state: State<'_, AppState>, activity: Option<bool>) -> VaultStatus {
+fn get_vault_status(state: State<'_, AppState>, activity: Option<bool>) -> DesktopStatus {
     if activity == Some(true) {
         state.vault.touch_activity();
     }
-    state.vault.status()
+    state.desktop_status(state.vault.status())
 }
 
 #[tauri::command]
-fn switch_vault_dir(state: State<'_, AppState>, dir: String) -> Result<VaultStatus, String> {
+fn switch_vault_dir(state: State<'_, AppState>, dir: String) -> Result<DesktopStatus, String> {
     let path = PathBuf::from(dir.trim());
     if path.as_os_str().is_empty() {
         return Err("目录路径不能为空".to_string());
     }
+    let path = state.prefs.selected_directory(&path)?;
+    let previous = state.vault.vault_dir();
     state.lan.stop();
     state
         .vault
         .reload_directory(path.clone())
         .map_err(err_str)?;
-    save_vault_dir(&path)?;
-    Ok(state.vault.status())
+    if let Err(error) = state.prefs.remember_directory(&path) {
+        state.vault.reload_directory(previous).map_err(err_str)?;
+        return Err(error);
+    }
+    Ok(state.desktop_status(state.vault.status()))
 }
 
 #[tauri::command]
@@ -460,23 +401,32 @@ async fn init_vault(
     state: State<'_, AppState>,
     password: String,
     password_hint: Option<String>,
-) -> Result<VaultStatus, String> {
+) -> Result<DesktopStatus, String> {
     state
         .vault
         .init_vault_with_hint(&password, password_hint)
         .await
+        .map(|vault| state.desktop_status(vault))
         .map_err(err_str)
 }
 
 #[tauri::command]
-async fn unlock_vault(state: State<'_, AppState>, password: String) -> Result<VaultStatus, String> {
-    state.vault.unlock(&password).await.map_err(err_str)
+async fn unlock_vault(
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<DesktopStatus, String> {
+    state
+        .vault
+        .unlock(&password)
+        .await
+        .map(|vault| state.desktop_status(vault))
+        .map_err(err_str)
 }
 
 #[tauri::command]
-fn lock_vault(state: State<'_, AppState>) -> VaultStatus {
+fn lock_vault(state: State<'_, AppState>) -> DesktopStatus {
     state.vault.lock_desktop();
-    state.vault.status()
+    state.desktop_status(state.vault.status())
 }
 
 #[tauri::command]
@@ -496,8 +446,13 @@ async fn change_password(
 async fn set_password_hint(
     state: State<'_, AppState>,
     hint: Option<String>,
-) -> Result<VaultStatus, String> {
-    state.vault.set_password_hint(hint).await.map_err(err_str)
+) -> Result<DesktopStatus, String> {
+    state
+        .vault
+        .set_password_hint(hint)
+        .await
+        .map(|vault| state.desktop_status(vault))
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -506,8 +461,13 @@ async fn generate_recovery_key(state: State<'_, AppState>) -> Result<GeneratedRe
 }
 
 #[tauri::command]
-async fn revoke_recovery_key(state: State<'_, AppState>) -> Result<VaultStatus, String> {
-    state.vault.revoke_recovery_key().await.map_err(err_str)
+async fn revoke_recovery_key(state: State<'_, AppState>) -> Result<DesktopStatus, String> {
+    state
+        .vault
+        .revoke_recovery_key()
+        .await
+        .map(|vault| state.desktop_status(vault))
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -530,11 +490,12 @@ async fn reset_password_with_recovery(
     recovery_input: String,
     new_password: String,
     new_hint: Option<String>,
-) -> Result<VaultStatus, String> {
+) -> Result<DesktopStatus, String> {
     state
         .vault
         .reset_password_with_recovery(&recovery_input, &new_password, new_hint)
         .await
+        .map(|vault| state.desktop_status(vault))
         .map_err(err_str)
 }
 
@@ -1243,8 +1204,83 @@ fn revoke_lan_session(
     Ok(state.lan.status())
 }
 
+#[cfg(windows)]
+fn choose_missing_vault(dir: &Path, language: &str) -> Option<PathBuf> {
+    let message = match language {
+        "en" => "The last vault folder is unavailable. Reconnect the drive and restart, or select a folder. Cancel to exit without changing your preferences.",
+        "ja" => "前回の保管庫が見つかりません。ドライブを接続して再起動するか、フォルダーを選択してください。キャンセルすると設定を変更せずに終了します。",
+        _ => "上次的保险箱目录不可用。请连接原来的磁盘后重启，或点击确定重新选择目录。取消会保留原设置并退出。",
+    };
+    let answer = rfd::MessageDialog::new()
+        .set_title("RustVault Portable")
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .set_description(format!("{message}\n\n{}", dir.display()))
+        .show();
+    if answer == rfd::MessageDialogResult::Ok {
+        rfd::FileDialog::new()
+            .set_title("RustVault Portable")
+            .pick_folder()
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn choose_missing_vault(dir: &Path, _: &str) -> Option<PathBuf> {
+    eprintln!("Vault directory unavailable: {}", dir.display());
+    None
+}
+
+fn startup_error(message: &str) {
+    #[cfg(windows)]
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(APP_TITLE)
+        .set_description(message)
+        .show();
+    #[cfg(not(windows))]
+    eprintln!("{message}");
+}
+
+fn open_selected_vault(
+    store: Preferences,
+    select: impl FnOnce(&Path, &str) -> Option<PathBuf>,
+) -> Result<Option<(Preferences, Arc<VaultManager>)>, String> {
+    let mut dir = store.vault_dir()?;
+    // VaultManager creates missing directories. Never silently recreate an
+    // unavailable portable vault in the location of a disconnected drive.
+    let reselect = store.portable_mode() && !dir.is_dir();
+    if reselect {
+        let Some(selected) = select(&dir, &store.read().language) else {
+            return Ok(None);
+        };
+        dir = store.selected_directory(&selected)?;
+    }
+    let vault = VaultManager::new(dir.clone()).map_err(err_str)?;
+    if reselect {
+        store.remember_directory(&dir)?;
+    }
+    Ok(Some((store, vault)))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    run_desktop(Preferences::installed(), None);
+}
+
+/// The separate launcher selects portable storage even when the EXE is renamed.
+pub fn run_portable(icon: &'static [u8; 128 * 128 * 4]) {
+    match std::env::current_exe()
+        .map_err(err_str)
+        .and_then(|exe| Preferences::portable(&exe))
+    {
+        Ok(store) => run_desktop(store, Some(tauri::image::Image::new(icon, 128, 128))),
+        Err(message) => startup_error(&message),
+    }
+}
+
+fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -1254,13 +1290,28 @@ pub fn run() {
 
     ensure_rustls_provider();
 
+    let portable = store.portable_mode();
+    let (store, vault) = match open_selected_vault(store, choose_missing_vault) {
+        Ok(Some(session)) => session,
+        Ok(None) => return,
+        Err(message) => {
+            startup_error(&message);
+            return;
+        }
+    };
+    let mut context = tauri::generate_context!();
+    if portable {
+        context.config_mut().identifier = "com.local.rustvault.portable".into();
+    }
+    if let Some(icon) = icon {
+        context.set_default_window_icon(Some(icon));
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let prefs = load_app_prefs();
-            let vault_dir = PathBuf::from(&prefs.vault_dir);
-            let vault = VaultManager::new(vault_dir)
-                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+        .setup(move |app| {
+            let prefs = store.read();
+            let webview_dir = store.webview_dir();
             let clipboard = Arc::new(ClipboardGuard::new());
             let clip_on_lock = Arc::clone(&clipboard);
             let on_lock_app = app.handle().clone();
@@ -1289,6 +1340,7 @@ pub fn run() {
             let force_exit = Arc::new(AtomicBool::new(false));
 
             app.manage(AppState {
+                prefs: store,
                 vault: Arc::clone(&vault),
                 lan: Arc::clone(&lan),
                 clipboard: Arc::clone(&clipboard),
@@ -1348,10 +1400,11 @@ pub fn run() {
             }
             let _tray = tray_builder.build(app)?;
 
-            let launched_by_autostart = std::env::args().any(|a| a == "--autostart");
+            let launched_by_autostart =
+                !portable && std::env::args_os().any(|a| a == "--autostart");
             let start_visible = !(launched_by_autostart && prefs.close_to_tray);
 
-            // Build main window in Incognito (InPrivate) mode so WebView2 does not leave disk cache/history!
+            // Keep InPrivate enabled. WebView2 still needs a user data directory.
             let mut window_builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title(APP_TITLE)
@@ -1360,6 +1413,9 @@ pub fn run() {
                     .theme(theme_str_to_tauri(&prefs.theme))
                     .visible(start_visible)
                     .incognito(true);
+            if let Some(path) = webview_dir {
+                window_builder = window_builder.data_directory(path);
+            }
             if let Some(icon) = app.default_window_icon().cloned() {
                 window_builder = window_builder.icon(icon)?;
             }
@@ -1492,28 +1548,13 @@ pub fn run() {
             revoke_lan_sessions,
             revoke_lan_session,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running RustVault Tauri application");
+        .run(context)
+        .unwrap_or_else(|err| startup_error(&err.to_string()));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_legacy_prefs_defaults_new_behavior_fields() {
-        let legacy_json = r#"{"vault_dir":"C:\\Vault","theme":"dark"}"#;
-        let prefs: AppPrefs = serde_json::from_str(legacy_json).unwrap();
-        assert_eq!(prefs.theme, "dark");
-        assert_eq!(prefs.language, "zh-CN");
-        assert!(!prefs.auto_start);
-        assert!(!prefs.auto_start_lan);
-        assert!(!prefs.close_to_tray);
-        assert!(prefs.library.file_thumbnails);
-        assert!(prefs.library.folder_thumbnails);
-        assert!(!prefs.library.continuous);
-        assert_eq!(prefs.library.page_size, 100);
-    }
 
     #[test]
     fn test_format_autostart_command_quotes_and_strips_verbatim_prefix() {
@@ -1527,70 +1568,5 @@ mod tests {
             format_autostart_command(p2),
             r#""C:\Users\测试\rust-vault-app.exe" --autostart"#
         );
-    }
-
-    #[test]
-    fn library_preferences_preserve_fields_and_frontend_json_names() {
-        let mut prefs: AppPrefs = serde_json::from_str(
-            r#"{"vault_dir":"vault","theme":"dark","language":"ja","library":{"continuous":true,"pageSize":50}}"#,
-        ).unwrap();
-        assert!(prefs.library.file_thumbnails && prefs.library.folder_thumbnails);
-        assert!(!prefs.library.blur_thumbnails);
-        assert_eq!(prefs.library.thumbnail_blur, 50);
-        assert_eq!(prefs.library.thumbnail_transparency, 0);
-        prefs.library.file_thumbnails = false;
-        prefs.library.blur_thumbnails = true;
-        prefs.library.thumbnail_blur = 85;
-        prefs.library.thumbnail_transparency = 40;
-        let value = serde_json::to_value(prefs).unwrap();
-        assert_eq!(
-            value["library"],
-            serde_json::json!({
-                "fileThumbnails": false, "folderThumbnails": true, "blurThumbnails": true,
-                "thumbnailBlur": 85, "thumbnailTransparency": 40,
-                "continuous": true, "pageSize": 50
-            })
-        );
-        assert_eq!(value["theme"], "dark");
-        assert_eq!(value["language"], "ja");
-        assert_eq!(value["vault_dir"], "vault");
-    }
-
-    #[test]
-    fn test_save_app_prefs_propagates_io_errors_and_persists_atomically() {
-        let base = std::env::temp_dir().join(format!(
-            "rv_prefs_test_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&base).unwrap();
-        let prefs = AppPrefs {
-            library: LibraryPreferences::default(),
-            vault_dir: "C:\\VaultTest".to_string(),
-            theme: "dark".to_string(),
-            language: "ja".to_string(),
-            auto_start: true,
-            auto_start_lan: true,
-            close_to_tray: true,
-        };
-
-        // 1. Writing to a directory path fails explicitly instead of silently succeeding
-        let dir_target = base.join("unwritable_dir");
-        std::fs::create_dir_all(&dir_target).unwrap();
-        assert!(save_app_prefs_to_path(&dir_target, &prefs).is_err());
-
-        // 2. Writing to a valid file path succeeds atomically and round-trips cleanly
-        let file_target = base.join("prefs.json");
-        save_app_prefs_to_path(&file_target, &prefs).unwrap();
-        let loaded: AppPrefs =
-            serde_json::from_str(&std::fs::read_to_string(&file_target).unwrap()).unwrap();
-        assert_eq!(loaded.vault_dir, "C:\\VaultTest");
-        assert_eq!(loaded.theme, "dark");
-        assert_eq!(loaded.language, "ja");
-        assert!(loaded.close_to_tray);
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

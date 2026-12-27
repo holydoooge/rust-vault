@@ -1,0 +1,15 @@
+[package]
+name = "rust-vault-portable"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RustVault Portable"
+publish = false
+
+[dependencies]
+rust-vault-app = { path = "../../src-tauri" }
+
+[build-dependencies]
+ico = "0.6"
+resvg = { version = "0.46", default-features = false }
+tauri-winres = "0.3"

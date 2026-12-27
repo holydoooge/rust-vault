@@ -34,6 +34,10 @@ coverage/
 # RustVault preferences, encrypted data and recovery material
 prefs.json
 DefaultVault/
+/Data/
+/RustVault-Portable/
+**/Data/WebView/
+/RustVault-*-windows-x64-portable.zip
 vault.config.json
 vault.meta*.json
 index.enc

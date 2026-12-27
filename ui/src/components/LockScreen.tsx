@@ -223,6 +223,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800 text-zinc-300 border border-zinc-700/70">
                   Argon2id
                 </span>
+                {isDesktop && desktopStatus?.portable && (
+                  <span className="inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800 text-zinc-200 border border-zinc-700/70">
+                    <b aria-hidden="true" className="grid place-items-center size-4 rounded-full bg-indigo-700 text-white text-[10px]">P</b>
+                    {t("app.portable")}
+                  </span>
+                )}
                 {!isDesktop && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/10 text-sky-300 border border-sky-500/20">
                     <Wifi className="w-3 h-3" />
@@ -253,6 +259,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 {t("lock.switchDir")}
               </button>
             </div>
+          )}
+
+          {isDesktop && desktopStatus?.portable && !showRecoveryForm && (desktopStatus.external_vault || isInitMode) && (
+            <p className="-mt-3 mb-4 text-xs leading-relaxed text-zinc-400">
+              {desktopStatus.external_vault ? t("app.portableExternal") : t("lock.portableOpen")}
+            </p>
           )}
 
           {isDesktop && desktopStatus?.recovery_notice && !isHeaderMissing && (

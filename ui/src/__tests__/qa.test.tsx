@@ -1748,6 +1748,48 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     }
   });
 
+  it("identifies portable storage at first run and offers opening an existing vault", async () => {
+    const user = userEvent.setup();
+    const fresh = makeUnlockedStatus({ state: "uninitialized", portable: true });
+    mockVaultApi.getDesktopStatus.mockResolvedValue(fresh);
+    renderWithDialog(<App />);
+    expect(await screen.findByText("便携版")).toBeInTheDocument();
+    expect(screen.getByText(/已有保险箱？/)).toBeInTheDocument();
+
+    mockVaultApi.pickVaultDirectory.mockResolvedValueOnce("D:/Archive");
+    const external = makeUnlockedStatus({
+      state: "locked", portable: true, external_vault: true, vault_dir: "D:/Archive",
+    });
+    mockVaultApi.switchVaultDir.mockResolvedValueOnce(external);
+    mockVaultApi.getDesktopStatus.mockResolvedValue(external);
+    await user.click(screen.getByRole("button", { name: "切换" }));
+    expect(await screen.findByText(/此保险箱在便携目录之外/)).toBeInTheDocument();
+    expect(screen.queryByText(/已有保险箱？/)).not.toBeInTheDocument();
+    expect(mockVaultApi.switchVaultDir).toHaveBeenCalledWith("D:/Archive");
+    expect(mockVaultApi.initVault).not.toHaveBeenCalled();
+  });
+
+  it("preserves portable tray settings without offering Windows startup", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(
+      <TestSettings
+        status={makeUnlockedStatus({ portable: true, external_vault: true })}
+        themeMode="system"
+        onThemeChange={vi.fn()}
+        onStatusUpdated={vi.fn()}
+        onConfigUpdated={vi.fn()}
+        onLanStatusChanged={vi.fn()}
+      />
+    );
+    expect(await screen.findByText("便携版")).toBeInTheDocument();
+    expect(screen.getByText(/此保险箱在便携目录之外/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "开机自动启动 RustVault" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: /最小化到系统托盘/ }));
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenCalledWith({
+      auto_start: false, auto_start_lan: false, close_to_tray: true,
+    });
+  });
+
   it("keeps auto_start_lan exclusively in LAN WebUI tab while persisting auto_start, close_to_tray, and auto_start_lan", async () => {
     const user = userEvent.setup();
     renderWithDialog(

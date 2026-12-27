@@ -25,7 +25,7 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 
 界面支持简体中文、英语和日语。桌面端使用 Rust 和 Tauri 2，浏览器端与桌面端共用 React 和 TypeScript 界面。
 
-**Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)，选择安装程序，或将 Windows ZIP 完整解压后运行 `rust-vault-app.exe`。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码及 FFmpeg 和 x264 等依赖的许可说明。
+**Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)下载。安装版沿用当前 Windows 用户的设置。使用[独立便携版](#独立便携版)时，请完整解压到可写目录，运行带紫色 **P** 角标的 `RustVault-Portable.exe`。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码和第三方许可说明。
 
 ## 界面截图
 
@@ -85,6 +85,14 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 - **文件工具 → 浏览设置**　文件和文件夹的缩略图可以分别开关。开启「模糊缩略图」后，可对照示例图分别调整模糊度和透明度。透明度越高，缩略图越淡。设置适用于列表、网格、文件夹封面和查重结果，打开预览或并排对比时仍显示清晰内容。桌面端和各浏览器独立保存偏好。
 - **照片预加载**　当前照片解码完成后，RustVault 会立即开始准备附近最多 12 张照片，优先照顾翻页方向。空间充足时，也会保留最近看过的照片，方便回翻。预加载按像素尺寸和文件大小估算额外内存，电脑上最多使用 512 MiB 的预算，触屏或低内存设备会自动调低。关闭预览或页面转入后台时会释放预加载的图片。浏览器报告已开启省流量模式或当前为 2G 网络时暂停预加载。
 
+## 独立便携版
+
+便携版把偏好、默认保险箱和 WebView2 数据分别放在程序旁的 `Data/prefs.json`、`Data/Vault` 和 `Data/WebView`。不同目录里的便携版配置互相独立。便携版不修改 Windows 开机启动项。操作系统和浏览器运行时仍可能保留系统记录。
+
+- **打开已有保险箱** · v0.1.6 及更早的公开免安装包与安装版共用偏好。在新版便携程序登录页点击「切换」，选择原保险箱目录即可打开，原文件保留在原处。
+- **移动** · 从托盘完全退出程序后，复制整个便携文件夹。文件夹内的保险箱按相对路径保存。外部保险箱仍在原位置，需另行备份或搬移。
+- **升级** · 备份保险箱，退出程序，再替换可执行文件。请保留 `Data` 和自选保险箱目录。删除便携文件夹也会删除默认保险箱。
+
 ## 从源码构建
 
 以下命令在 **Windows x64 的 PowerShell** 中运行。完整构建会把前端资源嵌入程序，因此需要先生成 `ui/dist`。只想运行核心库测试，可以直接跳到[开发与测试](#开发与测试)。
@@ -115,9 +123,11 @@ if (-not (Test-Path .cargo/config.toml)) {
 npm.cmd --prefix ui ci
 npm.cmd --prefix ui run build
 .\scripts\check-toolchain.cmd
-cargo build --locked --release -p rust-vault-app
+cargo build --locked --release -p rust-vault-app -p rust-vault-portable --bins
 .\target\release\rust-vault-app.exe
 ```
+
+使用便携版时，请将 `target/release/rust-vault-portable.exe` 复制到构建目录之外再运行，以免清理构建产物时误删保险箱。两个启动程序共用同一个 Rust 库，编译便携版时会把 [SVG 源码](crates/rust-vault-portable/portable.svg) 转换为 Windows 图标资源。
 
 如果预检提示缺少 FFmpeg 头文件，请核对 vcpkg 安装目录和 `x64-windows-static-md` 目标。如果提示找不到 `libclang.dll`，请将 `LIBCLANG_PATH` 指向包含该文件的目录。
 
@@ -179,6 +189,7 @@ npm.cmd --prefix ui test
 
 | 目录 | 职责 |
 | --- | --- |
+| [crates/rust-vault-portable](crates/rust-vault-portable) | 独立便携版启动程序和 SVG 图标资源 |
 | [crates/vault-core](crates/vault-core) | 加密存储、文件索引、媒体处理、局域网服务和集成测试 |
 | [src-tauri](src-tauri) | 桌面窗口、托盘、系统集成和 Tauri 命令 |
 | [ui/src](ui/src) | 桌面端与 WebUI 共用的界面、播放器和 API 适配层 |

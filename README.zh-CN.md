@@ -27,7 +27,7 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 
 **Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)下载。安装版沿用当前 Windows 用户的设置。使用[独立便携版](#独立便携版)时，请完整解压到可写目录，运行 `RustVault-Portable.exe`，其图标的盾牌内有一枚羽翼。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码和第三方许可说明。
 
-[RustVault 0.1.7](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.7) 新增独立便携版。登录前即可在右上角切换浅色、深色或跟随系统。安装版和便携版可分别通过 Windows 启动文件夹设置登录时自动运行。
+[RustVault 0.1.8](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.8) 的标题栏会随主题变色。在 Windows 11 上，将鼠标悬停在最大化按钮上即可打开贴靠布局。新版还精简了登录页控件和侧栏布局，统一了下拉菜单的展开与收起动画，切换主题时按钮与窗口同步变色。
 
 ## 界面截图
 

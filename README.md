@@ -27,7 +27,7 @@ The Windows app uses Rust and Tauri 2. The desktop and web interfaces share a Re
 
 **Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). The installer uses your Windows profile. For the [portable edition](#portable-edition), extract the portable ZIP to a writable folder and run `RustVault-Portable.exe`, identified by the wing inside its shield. Both editions require Microsoft Edge WebView2. Releases include checksums, source code and third-party notices.
 
-[RustVault 0.1.7](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.7) introduces a standalone portable edition. Choose Light, Dark, or Auto beside the language menu before unlocking. Each edition can start at sign-in using its own shortcut in the Windows Startup folder.
+[RustVault 0.1.8](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.8) adds a title bar that follows your theme. On Windows 11, hover over Maximize to open Snap Layouts. The login controls and sidebar are more compact, menus open and close smoothly, and buttons change color in sync with the rest of the window.
 
 ## Screenshots
 

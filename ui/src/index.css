@@ -41,6 +41,72 @@
 /* ============================================================================
    Light Theme Semantic Palette (applied via data-theme="light" or pre-paint OS fallback)
    ============================================================================ */
+/* Animate the inherited palette once at the root. File rows and controls keep
+   their own hover, focus and layout transitions. Tailwind supplies the dark values. */
+@property --color-zinc-950 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-900 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-800 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-700 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-600 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-500 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-400 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-300 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-200 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-zinc-100 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-emerald-100 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-emerald-200 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-emerald-300 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-emerald-400 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-emerald-950 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-amber-100 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-amber-200 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-amber-300 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-amber-400 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-rose-200 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-rose-300 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-rose-400 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-rose-950 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-sky-300 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-sky-400 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-violet-300 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --color-violet-400 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-motion] {
+    --rv-theme-duration: 440ms;
+    --rv-theme-easing: cubic-bezier(0.33, 0, 0.5, 1);
+    transition-property:
+      --color-zinc-950, --color-zinc-900, --color-zinc-800, --color-zinc-700, --color-zinc-600, --color-zinc-500, --color-zinc-400, --color-zinc-300, --color-zinc-200, --color-zinc-100,
+      --color-emerald-100, --color-emerald-200, --color-emerald-300, --color-emerald-400, --color-emerald-950,
+      --color-amber-100, --color-amber-200, --color-amber-300, --color-amber-400,
+      --color-rose-200, --color-rose-300, --color-rose-400, --color-rose-950,
+      --color-sky-300, --color-sky-400,
+      --color-violet-300, --color-violet-400;
+    transition-duration: var(--rv-theme-duration);
+    transition-timing-function: var(--rv-theme-easing);
+  }
+
+  /* Give the eyes a little more time when brightening the whole window. */
+  :root[data-theme-motion][data-theme="light"] {
+    --rv-theme-duration: 520ms;
+  }
+
+  /* The sidebar switch uses explicit colors and has its own sliding thumb. */
+  :root[data-theme-motion] :is(.theme-capsule-track, .theme-capsule-thumb) {
+    transition:
+      transform 200ms ease-out,
+      background-color var(--rv-theme-duration) var(--rv-theme-easing),
+      border-color var(--rv-theme-duration) var(--rv-theme-easing),
+      box-shadow var(--rv-theme-duration) var(--rv-theme-easing);
+  }
+}
+
+/* Keep controls in sync with each palette frame, including an instant change
+   when motion is reduced. Leave non-color interactions alone. */
+:root[data-theme-motion] :is(.transition, .transition-colors, .rv-lock-action) {
+  transition-property: opacity, transform, translate, scale, rotate, filter;
+}
+
 :root[data-theme="light"] {
   --color-zinc-950: #f4f5f7;
   --color-zinc-900: #ffffff;
@@ -122,6 +188,31 @@
 
 .rv-lock-action[aria-expanded="true"] {
   @apply border-emerald-500/50 ring-2 ring-emerald-500/15;
+}
+
+.rv-lock-menu[aria-hidden="true"] {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-7px);
+}
+
+.rv-lock-menu[data-placement="up"][aria-hidden="true"] {
+  transform: translateY(7px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rv-lock-menu {
+    transition:
+      opacity 210ms ease-out,
+      transform 240ms cubic-bezier(0.2, 0.75, 0.3, 1);
+  }
+
+  .rv-lock-menu[aria-hidden="true"] {
+    transition:
+      opacity 220ms cubic-bezier(0.3, 0.05, 0.5, 1),
+      transform 220ms ease-in-out,
+      visibility 0s linear 220ms;
+  }
 }
 
 /* 3-stop sliding theme capsule (Dark default + Light override) */

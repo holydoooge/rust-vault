@@ -89,7 +89,9 @@ export function LanguageSelector({
   const computeCoords = useCallback(() => {
     const btn = triggerRef.current;
     if (!btn) return;
-    const rect = btn.getBoundingClientRect();
+    // The icon scales on press. Measure its stationary wrapper instead.
+    const anchor = iconOnly ? btn.parentElement ?? btn : btn;
+    const rect = anchor.getBoundingClientRect();
     const vw = window.innerWidth || 1024;
     const vh = window.innerHeight || 768;
     const margin = 8;
@@ -138,38 +140,6 @@ export function LanguageSelector({
     if (!open) return;
     computeCoords();
   }, [open, computeCoords]);
-
-  // Keep the portal through the exit. Reverse the same animation on quick toggles.
-  const motion = useRef<Animation | null>(null);
-  const placement = coords?.placement;
-  useLayoutEffect(() => {
-    const menu = menuRef.current;
-    if (!iconOnly || !menu) {
-      motion.current = null;
-      return;
-    }
-    if (!menu.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
-        (!open && !motion.current?.currentTime)) {
-      motion.current?.cancel();
-      motion.current = null;
-      if (!open) setCoords(null);
-      return;
-    }
-
-    const animation = motion.current ??= menu.animate(
-      [
-        { opacity: 0, transform: `translateY(${placement === "up" ? 5 : -5}px) scale(0.96)` },
-        { opacity: 1, transform: "none" },
-      ],
-      { duration: 180, easing: "cubic-bezier(0.2, 0.65, 0.35, 1)", fill: "both" }
-    );
-    if (open !== (animation.playbackRate > 0)) {
-      animation.playbackRate = open ? 1 : -1.35;
-      animation.play();
-    }
-    if (!open) animation.onfinish = () => setCoords(null);
-    return () => { animation.onfinish = null; };
-  }, [iconOnly, open, placement]);
 
   useEffect(() => {
     if (!open) return;
@@ -275,28 +245,33 @@ export function LanguageSelector({
         ? "w-full inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-zinc-900/80 hover:bg-zinc-800/80 border border-zinc-800/90 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition cursor-pointer"
         : "w-full sm:w-auto sm:min-w-[210px] inline-flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-900/90 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-100 transition cursor-pointer";
 
+  // Keep the login options mounted so CSS can interrupt either transition
+  // at the current opacity. The closing menu immediately stops accepting input.
+  const visible = open && !!coords;
   const dropdownMenu =
-    coords && (open || iconOnly)
+    iconOnly || visible
       ? createPortal(
           <div
             ref={menuRef}
             id={menuId}
             role="listbox"
-            aria-hidden={!open}
+            aria-hidden={!visible}
             aria-label={t("lang.switcherAria")}
             data-testid={testId ? `${testId}-menu` : "language-selector-menu"}
             style={{
               position: "fixed",
-              top: coords.top,
-              bottom: coords.bottom,
-              left: coords.left,
-              minWidth: coords.minWidth,
-              width: iconOnly ? coords.minWidth : undefined,
-              maxHeight: coords.maxHeight,
-              transformOrigin: coords.placement === "down" ? "top right" : "bottom right",
-              pointerEvents: open ? undefined : "none",
+              top: coords?.top,
+              bottom: coords?.bottom,
+              left: coords?.left,
+              minWidth: coords?.minWidth,
+              width: iconOnly ? coords?.minWidth : undefined,
+              maxHeight: coords?.maxHeight,
+              pointerEvents: visible ? undefined : "none",
             }}
-            className="z-[120] rounded-xl bg-zinc-900/95 backdrop-blur-xl border border-zinc-700/80 shadow-2xl p-1 overflow-y-auto overscroll-contain"
+            data-placement={coords?.placement}
+            className={`z-[120] rounded-xl border border-zinc-700/80 shadow-2xl p-1 overflow-y-auto overscroll-contain ${
+              iconOnly ? "rv-lock-menu bg-zinc-900" : "bg-zinc-900/95 backdrop-blur-xl"
+            }`}
           >
             {options.map((opt, idx) => {
               const isSelected = selectedValue === opt.value;
@@ -309,7 +284,7 @@ export function LanguageSelector({
                   <button
                     type="button"
                     role="option"
-                    disabled={!open}
+                    disabled={!visible}
                     tabIndex={iconOnly ? -1 : undefined}
                     aria-selected={isSelected}
                     data-testid={`lang-opt-${opt.value}`}

@@ -1723,6 +1723,28 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
+  it("keeps the current palette while Windows resolves system mode and ignores a superseded change", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus({ state: "locked" }));
+    mockVaultApi.getAppTheme.mockResolvedValueOnce("dark");
+    let finish!: () => void;
+    mockVaultApi.setAppTheme.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    renderWithDialog(<App />);
+    const theme = await screen.findByRole("button", { name: "当前为深色模式，切换到跟随系统" });
+    const root = document.documentElement;
+    expect(root).not.toHaveAttribute("data-theme-motion");
+    await user.click(theme);
+    expect(theme).toHaveAccessibleName("当前为跟随系统，切换到浅色模式");
+    expect(root.dataset.theme).toBe("dark");
+    await user.click(theme);
+    // Without a CSS animation (jsdom or reduced motion), clear the temporary style immediately.
+    expect(root).not.toHaveAttribute("data-theme-motion");
+    expect(root.dataset.theme).toBe("light");
+    await act(async () => finish());
+    expect(root.dataset.theme).toBe("light");
+    expect(mockVaultApi.setAppTheme).toHaveBeenLastCalledWith("light");
+  });
+
   it("keeps the WebUI login theme in this browser and restores it before authentication", async () => {
     const user = userEvent.setup();
     mockVaultApi.isDesktop.mockReturnValue(false);
@@ -5265,17 +5287,26 @@ describe("23. Internationalization (zh-CN / en / ja) & Desktop Window Fullscreen
     await user.type(password, "example");
 
     await user.click(trigger);
-    expect(trigger).toHaveAttribute("aria-controls", screen.getByRole("listbox").id);
+    const menu = screen.getByRole("listbox");
+    const english = within(menu).getByRole("option", { name: "English" });
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
     await user.keyboard("{Escape}");
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
+    // Retain the exiting surface for the fade, without leaving a live click target.
+    expect(menu).toHaveAttribute("aria-hidden", "true");
+    expect(menu).toHaveStyle({ pointerEvents: "none" });
+    expect(english).toBeDisabled();
     await user.click(trigger);
+    expect(screen.getByRole("listbox")).toBe(menu);
+    expect(english).toBeEnabled();
     await user.tab();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "切换" })).toHaveFocus();
 
     await user.click(trigger);
-    await user.click(await screen.findByTestId("lang-opt-en"));
+    await user.click(english);
+    expect(menu).toHaveAttribute("aria-hidden", "true");
     expect(await screen.findByRole("button", { name: "Unlock Vault" })).toBeInTheDocument();
     expect(screen.getByPlaceholderText("Enter vault master password...")).toBeInTheDocument();
     expect(trigger).toHaveAccessibleName(/Switch display language.*English/);

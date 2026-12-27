@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { vaultApi } from "./api";
 import { tGlobal } from "./i18n/core";
@@ -15,12 +15,34 @@ function getSystemTheme(): ResolvedTheme {
   return "dark";
 }
 
-function applyResolvedTheme(resolved: ResolvedTheme) {
+function applyResolvedTheme(resolved: ResolvedTheme, animate: boolean) {
   const root = document.documentElement;
+  const changing = animate && !!root.dataset.theme && root.dataset.theme !== resolved;
+  root.toggleAttribute("data-theme-motion", changing);
   root.dataset.theme = resolved;
   root.style.colorScheme = resolved;
   root.classList.toggle("dark", resolved === "dark");
   root.classList.toggle("light", resolved === "light");
+
+  if (!changing) return;
+  // Use the actual palette transition as the clock. Reversing it can shorten
+  // the duration, and reduced motion produces no transition at all.
+  const background = root.getAnimations?.().find(
+    animation => "transitionProperty" in animation && animation.transitionProperty === "--color-zinc-950"
+  );
+  if (!background) {
+    root.removeAttribute("data-theme-motion");
+    return;
+  }
+  let superseded = false;
+  const finish = () => {
+    if (!superseded) root.removeAttribute("data-theme-motion");
+  };
+  void background.finished.then(finish, finish);
+  return () => {
+    superseded = true;
+    root.removeAttribute("data-theme-motion");
+  };
 }
 
 export function useAppTheme(isDesktop: boolean) {
@@ -38,7 +60,7 @@ export function useAppTheme(isDesktop: boolean) {
     return "system";
   });
 
-  const hasChosenTheme = useRef(false);
+  const choiceVersion = useRef(0);
   const themeModeRef = useRef<ThemeMode>(themeMode);
   themeModeRef.current = themeMode;
 
@@ -51,7 +73,7 @@ export function useAppTheme(isDesktop: boolean) {
       .getAppTheme()
       .then((saved) => {
         // A choice made on the login screen takes precedence over a late read.
-        if (hasChosenTheme.current) return;
+        if (choiceVersion.current !== 0) return;
         if (saved === "light" || saved === "dark" || saved === "system") {
           setThemeModeState(saved);
         }
@@ -99,30 +121,35 @@ export function useAppTheme(isDesktop: boolean) {
 
   const resolvedTheme: ResolvedTheme = themeMode === "system" ? systemTheme : themeMode;
 
-  useEffect(() => {
-    applyResolvedTheme(resolvedTheme);
+  useLayoutEffect(() => {
+    // The initial system palette already matches CSS. Restore saved preferences
+    // before paint, then ease manual switches and subsequent OS changes.
+    return applyResolvedTheme(resolvedTheme, choiceVersion.current !== 0 || themeModeRef.current === "system");
   }, [resolvedTheme]);
 
   const setThemeMode = useCallback(
     async (next: ThemeMode) => {
-      hasChosenTheme.current = true;
+      const version = ++choiceVersion.current;
+      if (next === "system") {
+        // Windows can change while the app is pinned to a specific mode.
+        // Keep that palette until the window reports its actual system theme.
+        const previous = themeModeRef.current;
+        if (!isDesktop) setSystemTheme(getSystemTheme());
+        else if (previous !== "system") setSystemTheme(previous);
+      }
       themeModeRef.current = next;
-      if (next === "system" && !isDesktop) setSystemTheme(getSystemTheme());
       setThemeModeState(next);
       if (isDesktop) {
         try {
           await vaultApi.setAppTheme(next);
-          if (next === "system") {
-            const win = getCurrentWindow();
-            const currentWinTheme = await win.theme().catch(() => null);
-            if (currentWinTheme === "dark" || currentWinTheme === "light") {
-              setSystemTheme(currentWinTheme);
-            } else {
-              setSystemTheme(getSystemTheme());
+          if (next === "system" && version === choiceVersion.current) {
+            const current = await getCurrentWindow().theme();
+            if (version === choiceVersion.current) {
+              setSystemTheme(current === "dark" || current === "light" ? current : getSystemTheme());
             }
           }
         } catch {
-          // ignore
+          if (next === "system" && version === choiceVersion.current) setSystemTheme(getSystemTheme());
         }
       } else {
         try {

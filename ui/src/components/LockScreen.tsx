@@ -19,6 +19,7 @@ import { useI18n } from "../i18n";
 import type { ThemeMode } from "../theme";
 import { LanguageSelector } from "./LanguageSelector";
 import { ThemeCapsule } from "./ThemeCapsule";
+import portableIcon from "../../../crates/rust-vault-portable/portable.svg";
 
 interface LockScreenProps {
   isDesktop: boolean;
@@ -189,13 +190,13 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       <div className="w-full max-w-md relative z-10">
         <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/80 backdrop-blur-xl shadow-2xl p-5 sm:p-8 [@media(max-height:480px)]:py-4">
           <div className="flex flex-col items-center text-center mb-6 [@media(max-height:480px)]:mb-3">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-4 shadow-lg shadow-emerald-950/50 [@media(max-height:480px)]:hidden">
-              {showRecoveryForm ? (
-                <LifeBuoy className="w-7 h-7" />
-              ) : (
-                <Shield className="w-7 h-7" />
-              )}
-            </div>
+            {isDesktop && desktopStatus?.portable && !showRecoveryForm ? (
+              <img src={portableIcon} alt="" className="size-14 mb-4 [@media(max-height:480px)]:hidden" />
+            ) : (
+              <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-4 shadow-lg shadow-emerald-950/50 [@media(max-height:480px)]:hidden">
+                {showRecoveryForm ? <LifeBuoy className="w-7 h-7" /> : <Shield className="w-7 h-7" />}
+              </div>
+            )}
             <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
               {isHeaderMissing
                 ? t("lock.titleSalvage")
@@ -224,8 +225,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   Argon2id
                 </span>
                 {isDesktop && desktopStatus?.portable && (
-                  <span className="inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800 text-zinc-200 border border-zinc-700/70">
-                    <b aria-hidden="true" className="grid place-items-center size-4 rounded-full bg-indigo-700 text-white text-[10px]">P</b>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
                     {t("app.portable")}
                   </span>
                 )}

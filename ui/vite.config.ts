@@ -11,6 +11,7 @@ export default defineConfig({
   },
   clearScreen: false,
   server: {
+    fs: { allow: [".", "../crates/rust-vault-portable/portable.svg"] },
     port: 5173,
     strictPort: true,
     host: "127.0.0.1",

@@ -81,6 +81,7 @@ import {
   kindLabel,
 } from "./utils";
 import { LockScreen } from "./components/LockScreen";
+import portableIcon from "../../crates/rust-vault-portable/portable.svg";
 import { LazyBoundary } from "./components/LazyBoundary";
 import {
   SettingsPage,
@@ -193,6 +194,15 @@ export default function App() {
 
   const [bootLoading, setBootLoading] = useState(true);
   const [desktopStatus, setDesktopStatus] = useState<VaultStatus | null>(null);
+  const isPortable = isDesktop && desktopStatus?.portable === true;
+  useEffect(() => {
+    if (!isPortable) return;
+    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (!link) return;
+    const previous = link.href;
+    link.href = portableIcon;
+    return () => { link.href = previous; };
+  }, [isPortable]);
   const [lanAuth, setLanAuth] = useState<LanAuthStatus | null>(null);
   const [lanServer, setLanServer] = useState<LanServerStatus | null>(null);
 
@@ -2853,9 +2863,13 @@ export default function App() {
       {/* Brand */}
       <div className="h-14 px-4 border-b border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-            <Shield className="w-4 h-4" />
-          </div>
+          {isPortable ? (
+            <img src={portableIcon} alt="" className="size-8" />
+          ) : (
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <Shield className="w-4 h-4" />
+            </div>
+          )}
           <div>
             <div className="text-sm font-semibold tracking-tight leading-none">RustVault</div>
             {!isDesktop && (

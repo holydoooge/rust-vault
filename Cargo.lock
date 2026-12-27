@@ -3339,6 +3339,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vault-core",
+ "windows",
  "winreg",
 ]
 

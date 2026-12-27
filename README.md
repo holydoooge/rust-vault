@@ -87,11 +87,19 @@ These screenshots show the English Windows app with a separate demo vault. The l
 
 ## Portable edition
 
-The portable app keeps its preferences in `Data/prefs.json`, its default vault in `Data/Vault` and its WebView2 profile in `Data/WebView` next to the executable. Separate folders have independent settings. The portable app leaves Windows startup settings alone. Windows and the browser runtime may still keep system records.
+The portable app keeps its preferences in `Data/prefs.json`, its default vault in `Data/Vault` and its WebView2 profile in `Data/WebView` next to the executable. Separate folders have independent settings. Windows and the browser runtime may still keep system records.
 
 - **Existing vault** · ZIPs published through v0.1.6 shared the installed app’s settings. On the portable login screen, choose **Switch** to open your existing vault in place. RustVault leaves the original files where they are.
 - **Moving** · Fully exit RustVault from the tray and copy the entire portable folder. Vaults inside it use relative paths. External vaults keep their original locations and need a separate backup.
 - **Updating** · Back up your vault, quit the app, then replace the executable. Keep `Data` and any custom vault folders. Deleting the portable folder also deletes the default vault.
+
+## Start at Windows sign-in
+
+In **Settings → General**, each edition can start when the current Windows user signs in. Enabling this option creates a shortcut in `shell:startup` named `RustVault.lnk` or `RustVault Portable.lnk`. Disabling it removes that edition’s shortcut. Choose **Minimize to System Tray** to start in the tray. RustVault still requires you to unlock the vault.
+
+This setting stays on the computer. Turn it off before moving or removing the app. If you move a portable copy first, enable startup from its new location and confirm the change. The drive must be available at sign-in.
+
+RustVault does not write to the registry for startup. If an older installation already has a registry startup entry, turn off startup in that version first to avoid launching twice.
 
 ## Build from source
 

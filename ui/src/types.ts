@@ -441,9 +441,15 @@ export interface FileDetailsResponse {
 
 export interface AppBehaviorSettings {
   auto_start: boolean;
+  startup_issue?: "legacy" | "other_copy" | "conflict" | "unavailable";
   auto_start_lan: boolean;
   close_to_tray: boolean;
 }
+
+export type AppBehaviorChange =
+  | { auto_start: "enable" | "disable" | "replace" }
+  | { auto_start_lan: boolean }
+  | { close_to_tray: boolean };
 
 export interface VideoQualityOption {
   id: string;

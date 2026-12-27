@@ -495,19 +495,18 @@ mod tests {
     }
 
     #[test]
-    fn portable_behavior_never_enables_windows_autostart() {
+    fn portable_preferences_cannot_request_startup_on_a_new_computer() {
         let (_tmp, root) = isolated_root();
         let store = portable(&root);
-        let mut settings = crate::AppBehaviorSettings {
-            auto_start: true,
-            auto_start_lan: false,
-            close_to_tray: true,
-        };
-        assert!(crate::save_behavior(&store, &settings).is_err());
-        assert!(!crate::current_autostart(&store));
-        assert!(!store.read().close_to_tray);
-        settings.auto_start = false;
-        crate::save_behavior(&store, &settings).unwrap();
-        assert!(portable(&root).read().close_to_tray);
+        let mut old = store.read();
+        old.auto_start = true;
+        old.close_to_tray = true;
+        save_app_prefs_to_path(&store.file, &old).unwrap();
+
+        let reopened = portable(&root);
+        assert!(!reopened.read().auto_start);
+        assert!(reopened.read().close_to_tray);
+        reopened.update(|p| p.auto_start_lan = true).unwrap();
+        assert!(!reopened.read().auto_start);
     }
 }

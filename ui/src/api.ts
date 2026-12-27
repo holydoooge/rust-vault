@@ -5,6 +5,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { tGlobal } from "./i18n/core";
 import { prepareWebImport, type UploadFiles, type UploadPlan } from "./webImport";
 import type {
+  AppBehaviorChange,
   AppBehaviorSettings,
   LibraryPreferences,
   RenameChange,
@@ -1034,7 +1035,7 @@ export const vaultApi = {
   },
 
   async updateAppBehaviorSettings(
-    settings: AppBehaviorSettings
+    settings: AppBehaviorChange
   ): Promise<AppBehaviorSettings> {
     return invoke<AppBehaviorSettings>("update_app_behavior_settings", { settings });
   },

@@ -40,6 +40,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import type {
+  AppBehaviorChange,
   AppBehaviorSettings,
   GeneratedRecoveryKey,
   HealthCheckProgress,
@@ -56,6 +57,14 @@ import type { ThemeMode } from "../theme";
 import { useAppDialog } from "./AppDialog";
 import { LANGUAGE_OPTIONS, tGlobal, useI18n, type LanguagePref, type TranslationKey } from "../i18n";
 import { LanguageSelector } from "./LanguageSelector";
+import portableIcon from "../../../crates/rust-vault-portable/portable.svg";
+
+const startupIssues: Record<NonNullable<AppBehaviorSettings["startup_issue"]>, TranslationKey> = {
+  legacy: "settings.startupLegacy",
+  other_copy: "settings.startupOtherCopy",
+  conflict: "settings.startupConflict",
+  unavailable: "settings.startupUnavailable",
+};
 
 const LAN_LABEL_MAP: Record<string, TranslationKey> = {
   "本机回环": "settings.lanLabelLoopback",
@@ -289,7 +298,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const { confirm } = useAppDialog();
 
   // App behavior settings (shared cleanly across General & LAN tabs without UI duplication)
-  const [behaviorBusy, setBehaviorBusy] = useState(false);
+  const [behaviorBusy, setBehaviorBusy] = useState(true);
   const [behavior, setBehavior] = useState<AppBehaviorSettings>({
     auto_start: false,
     auto_start_lan: false,
@@ -377,13 +386,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   useEffect(() => {
     void loadLanStatus();
-    vaultApi
-      .getAppBehaviorSettings()
-      .then((res) => {
-        if (res) setBehavior(res);
-      })
-      .catch(() => {});
   }, [loadLanStatus]);
+
+  useEffect(() => {
+    let active = true;
+    vaultApi.getAppBehaviorSettings()
+      .then((res) => {
+        if (active) setBehavior(res);
+      })
+      .catch(() => {
+        if (active) setBehavior((prev) => ({ ...prev, startup_issue: "unavailable" }));
+      })
+      .finally(() => {
+        if (active) setBehaviorBusy(false);
+      });
+    return () => { active = false; };
+  }, []);
 
   // Periodically refresh online LAN session activity while the LAN tab is visible
   useEffect(() => {
@@ -414,25 +432,39 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   // ---------------- General & Behavior Handlers ----------------
   const handleUpdateBehavior = async (
-    patch: Partial<AppBehaviorSettings>,
+    change: AppBehaviorChange,
     successMsg: string
   ) => {
-    const prev = behavior;
-    const next: AppBehaviorSettings = { ...behavior, ...patch };
-    setBehavior(next);
     setBehaviorBusy(true);
     setError(null);
     setMsg(null);
     try {
-      const saved = await vaultApi.updateAppBehaviorSettings(next);
-      setBehavior(saved ?? next);
+      const saved = await vaultApi.updateAppBehaviorSettings(change);
+      setBehavior(saved);
       setMsg(successMsg);
     } catch (err) {
-      setBehavior(prev);
       setError(err instanceof Error ? err.message : String(err));
+      // Re-read the shortcut if it changed outside this window.
+      if ("auto_start" in change) {
+        const fresh = await vaultApi.getAppBehaviorSettings().catch(() => null);
+        if (fresh) setBehavior(fresh);
+      }
     } finally {
       setBehaviorBusy(false);
     }
+  };
+
+  const handleAutoStart = async (enabled: boolean) => {
+    const replace = enabled && behavior.startup_issue === "other_copy";
+    if (replace && !(await confirm({
+      title: t("settings.startupReplaceTitle"),
+      message: t("settings.startupReplaceBody"),
+      confirmText: t("settings.startupReplace"),
+    }))) return;
+    await handleUpdateBehavior(
+      { auto_start: replace ? "replace" : enabled ? "enable" : "disable" },
+      enabled ? t("settings.autoStartOn") : t("settings.autoStartOff")
+    );
   };
 
   const handleSwitchVault = async () => {
@@ -852,39 +884,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   {t("settings.startupSection")}
                 </div>
 
-                {status.portable ? (
-                  <div className="flex items-start gap-3 rounded-xl bg-zinc-950/60 border border-zinc-800 p-3.5">
-                    <b aria-hidden="true" className="grid place-items-center size-5 shrink-0 rounded-full bg-indigo-700 text-white text-xs">P</b>
+                {status.portable && (
+                  <div className="flex items-center gap-3 rounded-xl bg-zinc-950/60 border border-zinc-800 p-3.5">
+                    <img src={portableIcon} alt="" className="size-8 shrink-0" />
                     <div>
                       <div className="text-xs text-zinc-200 font-medium">{t("app.portable")}</div>
                       <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">{t("settings.portableDesc")}</p>
                     </div>
                   </div>
-                ) : (
-                  <label className="flex items-start justify-between gap-4 rounded-xl bg-zinc-950/60 border border-zinc-800 p-3.5 cursor-pointer">
-                    <div>
-                      <div className="text-xs text-zinc-200 font-medium">
-                        {t("settings.autoStartTitle")}
-                      </div>
-                      <div className="text-[11px] text-zinc-500 mt-0.5 leading-relaxed">
-                        {t("settings.autoStartDesc")}
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      disabled={behaviorBusy}
-                      aria-label={t("settings.autoStartTitle")}
-                      checked={behavior.auto_start}
-                      onChange={(e) =>
-                        handleUpdateBehavior(
-                          { auto_start: e.target.checked },
-                          e.target.checked ? t("settings.autoStartOn") : t("settings.autoStartOff")
-                        )
-                      }
-                      className="mt-1 w-4 h-4 accent-emerald-500 shrink-0 cursor-pointer"
-                    />
-                  </label>
                 )}
+                <label className="flex items-start justify-between gap-4 rounded-xl bg-zinc-950/60 border border-zinc-800 p-3.5 cursor-pointer">
+                  <div>
+                    <div className="text-xs text-zinc-200 font-medium">
+                      {t("settings.autoStartTitle")}
+                    </div>
+                    <div id="startup-description" className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                      {behavior.startup_issue ? (
+                        <span className="text-amber-400">{t(startupIssues[behavior.startup_issue])}</span>
+                      ) : t("settings.autoStartDesc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={behaviorBusy || (!!behavior.startup_issue && behavior.startup_issue !== "other_copy")}
+                    aria-label={t("settings.autoStartTitle")}
+                    aria-describedby="startup-description"
+                    checked={behavior.auto_start}
+                    onChange={(e) => void handleAutoStart(e.target.checked)}
+                    className="mt-1 w-4 h-4 accent-emerald-500 shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                  />
+                </label>
 
                 <div className="space-y-2">
                   <div className="text-xs text-zinc-400">{t("settings.closeBehaviorLabel")}</div>

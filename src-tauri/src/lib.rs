@@ -1,5 +1,7 @@
 mod clipboard;
 mod preferences;
+#[cfg(windows)]
+mod startup;
 
 use clipboard::ClipboardGuard;
 use preferences::Preferences;
@@ -111,11 +113,32 @@ fn build_tray_menu(app: &tauri::AppHandle, locale: &str) -> tauri::Result<Menu<t
     Menu::with_items(app, &[&show_item, &lock_item, &sep_item, &quit_item])
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AppBehaviorSettings {
-    pub auto_start: bool,
-    pub auto_start_lan: bool,
-    pub close_to_tray: bool,
+#[derive(Serialize)]
+struct AppBehaviorSettings {
+    auto_start: bool,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    startup_issue: Option<startup::Issue>,
+    auto_start_lan: bool,
+    close_to_tray: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StartupAction {
+    Enable,
+    Disable,
+    Replace,
+}
+
+// A tray or LAN setting must never recreate a startup shortcut that was
+// changed outside the app while Settings was open.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BehaviorChange {
+    AutoStart(StartupAction),
+    AutoStartLan(bool),
+    CloseToTray(bool),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,64 +196,6 @@ fn theme_str_to_tauri(theme: &str) -> Option<Theme> {
 
 fn err_str<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
-}
-
-fn format_autostart_command(exe_path: &Path) -> String {
-    let raw = exe_path.to_string_lossy();
-    let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    format!("\"{cleaned}\" --autostart")
-}
-
-#[cfg(windows)]
-const WINDOWS_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-#[cfg(windows)]
-const WINDOWS_RUN_VALUE: &str = "RustVault";
-
-#[cfg(windows)]
-fn get_windows_autostart_enabled() -> bool {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    match hkcu.open_subkey(WINDOWS_RUN_KEY) {
-        Ok(key) => key
-            .get_value::<String, _>(WINDOWS_RUN_VALUE)
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false),
-        Err(_) => false,
-    }
-}
-
-#[cfg(not(windows))]
-fn get_windows_autostart_enabled() -> bool {
-    false
-}
-
-#[cfg(windows)]
-fn set_windows_autostart(enabled: bool) -> Result<(), String> {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
-    use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    if enabled {
-        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
-        let cmd = format_autostart_command(&exe);
-        let (key, _) = hkcu
-            .create_subkey(WINDOWS_RUN_KEY)
-            .map_err(|e| format!("无法写入 Windows 启动项注册表: {e}"))?;
-        key.set_value(WINDOWS_RUN_VALUE, &cmd)
-            .map_err(|e| format!("无法保存开机自启动配置: {e}"))?;
-    } else if let Ok(key) = hkcu.open_subkey_with_flags(WINDOWS_RUN_KEY, KEY_SET_VALUE) {
-        if let Err(e) = key.delete_value(WINDOWS_RUN_VALUE) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("无法移除开机自启动配置: {e}"));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn set_windows_autostart(_enabled: bool) -> Result<(), String> {
-    Ok(())
 }
 
 fn show_and_focus_main_window(app: &tauri::AppHandle) {
@@ -305,59 +270,45 @@ fn set_app_language(
     Ok(normalized.to_string())
 }
 
-fn current_autostart(prefs: &Preferences) -> bool {
-    if prefs.portable_mode() {
-        false
-    } else if cfg!(windows) {
-        get_windows_autostart_enabled()
-    } else {
-        prefs.read().auto_start
-    }
-}
-
 #[tauri::command]
 fn get_app_behavior_settings(state: State<'_, AppState>) -> AppBehaviorSettings {
+    let prefs = state.prefs.read();
+    #[cfg(windows)]
+    let startup = startup::current(state.prefs.portable_mode());
     AppBehaviorSettings {
-        auto_start: current_autostart(&state.prefs),
-        auto_start_lan: state.prefs.read().auto_start_lan,
+        #[cfg(windows)]
+        auto_start: startup.unwrap_or(false),
+        #[cfg(windows)]
+        startup_issue: startup.err(),
+        #[cfg(not(windows))]
+        auto_start: prefs.auto_start,
+        auto_start_lan: prefs.auto_start_lan,
         close_to_tray: state.close_to_tray.load(Ordering::Relaxed),
     }
-}
-
-fn save_behavior(store: &Preferences, settings: &AppBehaviorSettings) -> Result<(), String> {
-    if store.portable_mode() && settings.auto_start {
-        return Err("便携版不支持 Windows 开机自启动。".into());
-    }
-    // The registry entry belongs only to the installed application.
-    let previous = current_autostart(store);
-    let change_registry = !store.portable_mode() && previous != settings.auto_start;
-    if change_registry {
-        set_windows_autostart(settings.auto_start)?;
-    }
-    let result = store.update(|prefs| {
-        prefs.auto_start = settings.auto_start;
-        prefs.auto_start_lan = settings.auto_start_lan;
-        prefs.close_to_tray = settings.close_to_tray;
-    });
-    if result.is_err() && change_registry {
-        let _ = set_windows_autostart(previous);
-    }
-    result
 }
 
 #[tauri::command]
 fn update_app_behavior_settings(
     state: State<'_, AppState>,
-    settings: AppBehaviorSettings,
+    settings: BehaviorChange,
 ) -> Result<AppBehaviorSettings, String> {
     state.require_desktop()?;
-    save_behavior(&state.prefs, &settings)?;
-
-    state
-        .close_to_tray
-        .store(settings.close_to_tray, Ordering::SeqCst);
-
-    Ok(settings)
+    match settings {
+        BehaviorChange::AutoStart(action) => {
+            #[cfg(windows)]
+            startup::change(state.prefs.portable_mode(), action).map_err(err_str)?;
+            #[cfg(not(windows))]
+            state
+                .prefs
+                .update(|p| p.auto_start = action != StartupAction::Disable)?;
+        }
+        BehaviorChange::AutoStartLan(on) => state.prefs.update(|p| p.auto_start_lan = on)?,
+        BehaviorChange::CloseToTray(on) => {
+            state.prefs.update(|p| p.close_to_tray = on)?;
+            state.close_to_tray.store(on, Ordering::SeqCst);
+        }
+    }
+    Ok(get_app_behavior_settings(state))
 }
 
 #[tauri::command]
@@ -1400,8 +1351,7 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
             }
             let _tray = tray_builder.build(app)?;
 
-            let launched_by_autostart =
-                !portable && std::env::args_os().any(|a| a == "--autostart");
+            let launched_by_autostart = std::env::args_os().any(|a| a == "--autostart");
             let start_visible = !(launched_by_autostart && prefs.close_to_tray);
 
             // Keep InPrivate enabled. WebView2 still needs a user data directory.
@@ -1557,16 +1507,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_format_autostart_command_quotes_and_strips_verbatim_prefix() {
-        let p1 = Path::new(r"\\?\C:\Program Files\RustVault\rust-vault-app.exe");
-        assert_eq!(
-            format_autostart_command(p1),
-            r#""C:\Program Files\RustVault\rust-vault-app.exe" --autostart"#
-        );
-        let p2 = Path::new(r"C:\Users\测试\rust-vault-app.exe");
-        assert_eq!(
-            format_autostart_command(p2),
-            r#""C:\Users\测试\rust-vault-app.exe" --autostart"#
-        );
+    fn behavior_changes_only_accept_one_explicit_action() {
+        let change = serde_json::from_str::<BehaviorChange>;
+        assert!(matches!(
+            change(r#"{"auto_start":"enable"}"#),
+            Ok(BehaviorChange::AutoStart(StartupAction::Enable))
+        ));
+        assert!(change(r#"{"auto_start":true,"close_to_tray":true}"#).is_err());
+        assert!(change(r#"{"auto_start":"other"}"#).is_err());
     }
 }

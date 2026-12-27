@@ -5,7 +5,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, renderHook, screen, within, fireEvent, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import portableIcon from "../../../crates/rust-vault-portable/portable.svg";
 import type {
+  AppBehaviorChange,
   FileEntry,
   FolderEntry,
   LanServerStatus,
@@ -366,12 +368,13 @@ beforeEach(() => {
   mockVaultApi.getAppLanguage.mockResolvedValue("zh-CN");
   mockVaultApi.setAppLanguage.mockImplementation(async (language: string) => language);
   setGlobalLanguage("zh-CN", { persistStorage: false, syncDesktop: false });
-  mockVaultApi.getAppBehaviorSettings.mockResolvedValue({
-    auto_start: false,
-    auto_start_lan: false,
-    close_to_tray: false,
+  const behavior = { auto_start: false, auto_start_lan: false, close_to_tray: false };
+  mockVaultApi.getAppBehaviorSettings.mockImplementation(async () => ({ ...behavior }));
+  mockVaultApi.updateAppBehaviorSettings.mockImplementation(async (change: AppBehaviorChange) => {
+    if ("auto_start" in change) behavior.auto_start = change.auto_start !== "disable";
+    else Object.assign(behavior, change);
+    return { ...behavior };
   });
-  mockVaultApi.updateAppBehaviorSettings.mockImplementation(async (s) => s);
   mockVaultApi.quitApp.mockResolvedValue(undefined);
   mockVaultApi.getFileDetails.mockResolvedValue({
     entry: sampleActiveFile,
@@ -1755,6 +1758,8 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     renderWithDialog(<App />);
     expect(await screen.findByText("便携版")).toBeInTheDocument();
     expect(screen.getByText(/已有保险箱？/)).toBeInTheDocument();
+    expect(document.querySelector('img[alt=""]')).toHaveAttribute("src", portableIcon);
+    expect(screen.queryByText("P")).not.toBeInTheDocument();
 
     mockVaultApi.pickVaultDirectory.mockResolvedValueOnce("D:/Archive");
     const external = makeUnlockedStatus({
@@ -1769,11 +1774,10 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     expect(mockVaultApi.initVault).not.toHaveBeenCalled();
   });
 
-  it("preserves portable tray settings without offering Windows startup", async () => {
-    const user = userEvent.setup();
-    renderWithDialog(
+  function renderBehaviorSettings(portable = true) {
+    return renderWithDialog(
       <TestSettings
-        status={makeUnlockedStatus({ portable: true, external_vault: true })}
+        status={makeUnlockedStatus({ portable, external_vault: portable })}
         themeMode="system"
         onThemeChange={vi.fn()}
         onStatusUpdated={vi.fn()}
@@ -1781,13 +1785,72 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
         onLanStatusChanged={vi.fn()}
       />
     );
+  }
+
+  it("uses the C1 icon and toggles portable startup independently of tray settings", async () => {
+    const user = userEvent.setup();
+    renderBehaviorSettings();
     expect(await screen.findByText("便携版")).toBeInTheDocument();
     expect(screen.getByText(/此保险箱在便携目录之外/)).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox", { name: "开机自动启动 RustVault" })).not.toBeInTheDocument();
+    expect(document.querySelector('img[alt=""]')).toHaveAttribute("src", portableIcon);
+    expect(screen.queryByText("P")).not.toBeInTheDocument();
+    const cb = screen.getByRole("checkbox", { name: "开机自动启动 RustVault" });
+    await waitFor(() => expect(cb).toBeEnabled());
+    expect(cb).not.toBeChecked();
+    expect(cb).toHaveAccessibleDescription(/启动文件夹/);
+    await user.click(cb);
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({ auto_start: "enable" });
+    expect(cb).toBeChecked();
     await user.click(screen.getByRole("radio", { name: /最小化到系统托盘/ }));
-    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenCalledWith({
-      auto_start: false, auto_start_lan: false, close_to_tray: true,
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({ close_to_tray: true });
+    expect(cb).toBeChecked();
+    await user.click(cb);
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({ auto_start: "disable" });
+    expect(cb).not.toBeChecked();
+  });
+
+  it("only replaces a moved portable startup shortcut after confirmation", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.getAppBehaviorSettings.mockResolvedValueOnce({
+      auto_start: false, startup_issue: "other_copy", auto_start_lan: false, close_to_tray: false,
     });
+    renderBehaviorSettings();
+    const cb = screen.getByRole("checkbox", { name: "开机自动启动 RustVault" });
+    await screen.findByText(/指向另一处/);
+    await user.click(cb);
+    expect(await screen.findByText("更换自启动程序？")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(mockVaultApi.updateAppBehaviorSettings).not.toHaveBeenCalled();
+    await user.click(cb);
+    await user.click(await screen.findByRole("button", { name: "改用当前副本" }));
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenCalledWith({ auto_start: "replace" });
+    expect(cb).toBeChecked();
+  });
+
+  it.each([
+    ["legacy", /旧版注册表启动项/],
+    ["conflict", /已有同名文件/],
+    ["unavailable", /无法读取 Windows 启动文件夹/],
+  ] as const)("protects a blocked startup setting (%s) without blocking tray changes", async (issue, message) => {
+    mockVaultApi.getAppBehaviorSettings.mockResolvedValueOnce({
+      auto_start: false, startup_issue: issue, auto_start_lan: false, close_to_tray: false,
+    });
+    renderBehaviorSettings(false);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "开机自动启动 RustVault" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /最小化到系统托盘/ })).toBeEnabled();
+    expect(mockVaultApi.updateAppBehaviorSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps the previous startup state after a failed shortcut change", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.updateAppBehaviorSettings.mockRejectedValueOnce(new Error("保存快捷方式失败"));
+    renderBehaviorSettings();
+    const cb = screen.getByRole("checkbox", { name: "开机自动启动 RustVault" });
+    await waitFor(() => expect(cb).toBeEnabled());
+    await user.click(cb);
+    expect(await screen.findByText(/保存快捷方式失败/)).toBeInTheDocument();
+    expect(cb).not.toBeChecked();
   });
 
   it("keeps auto_start_lan exclusively in LAN WebUI tab while persisting auto_start, close_to_tray, and auto_start_lan", async () => {
@@ -1817,26 +1880,15 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     expect(trayRadio).toHaveAttribute("aria-checked", "false");
 
     await user.click(autoStartCb);
-    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({
-      auto_start: true,
-      auto_start_lan: false,
-      close_to_tray: false,
-    });
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({ auto_start: "enable" });
 
     await user.click(trayRadio);
-    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({
-      auto_start: true,
-      auto_start_lan: false,
-      close_to_tray: true,
-    });
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({ close_to_tray: true });
     expect(trayRadio).toHaveAttribute("aria-checked", "true");
+    expect(autoStartCb).toBeChecked();
 
     await user.click(fullExitRadio);
-    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({
-      auto_start: true,
-      auto_start_lan: false,
-      close_to_tray: false,
-    });
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({ close_to_tray: false });
 
     // Switch to LAN WebUI tab: auto_start_lan lives exclusively here
     await user.click(screen.getByRole("tab", { name: /内网 WebUI/ }));
@@ -1845,19 +1897,11 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     });
     expect(lanAutoCb).not.toBeChecked();
     await user.click(lanAutoCb);
-    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({
-      auto_start: true,
-      auto_start_lan: true,
-      close_to_tray: false,
-    });
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({ auto_start_lan: true });
     expect(lanAutoCb).toBeChecked();
 
     await user.click(lanAutoCb);
-    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({
-      auto_start: true,
-      auto_start_lan: false,
-      close_to_tray: false,
-    });
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenLastCalledWith({ auto_start_lan: false });
     expect(lanAutoCb).not.toBeChecked();
 
     await user.keyboard("{Escape}");

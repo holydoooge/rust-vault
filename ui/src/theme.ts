@@ -17,8 +17,10 @@ function getSystemTheme(): ResolvedTheme {
 
 function applyResolvedTheme(resolved: ResolvedTheme, animate: boolean) {
   const root = document.documentElement;
-  const changing = animate && !!root.dataset.theme && root.dataset.theme !== resolved;
-  root.toggleAttribute("data-theme-motion", changing);
+  const changing = !!root.dataset.theme && root.dataset.theme !== resolved;
+  // Even an instant restore can happen after controls have mounted. Keep
+  // their hover transitions out of that style change as well.
+  if (changing) root.dataset.themeMotion = animate ? "smooth" : "instant";
   root.dataset.theme = resolved;
   root.style.colorScheme = resolved;
   root.classList.toggle("dark", resolved === "dark");
@@ -35,12 +37,17 @@ function applyResolvedTheme(resolved: ResolvedTheme, animate: boolean) {
     return;
   }
   let superseded = false;
+  let frame: number | undefined;
   const finish = () => {
-    if (!superseded) root.removeAttribute("data-theme-motion");
+    if (superseded) return;
+    // Keep local color transitions off until the final palette has painted.
+    // Otherwise controls can start one last hover transition at the endpoint.
+    frame = requestAnimationFrame(() => root.removeAttribute("data-theme-motion"));
   };
   void background.finished.then(finish, finish);
   return () => {
     superseded = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
     root.removeAttribute("data-theme-motion");
   };
 }

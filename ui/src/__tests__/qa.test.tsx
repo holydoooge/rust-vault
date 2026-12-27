@@ -134,6 +134,7 @@ vi.mock("../api", () => ({
 }));
 
 import App from "../App";
+import { useAppTheme } from "../theme";
 import { DEFAULT_LIBRARY as standardPrefs, LIBRARY_SETTINGS_KEY, useLibraryPreferences } from "../hooks/useLibraryPreferences";
 import {
   ROOT_WEB_ROUTE,
@@ -1695,6 +1696,35 @@ describe("8. Recycle Bin Trashed-Folder Drill-Down & Nested File Deletion", () =
 // 9. SIDEBAR BOTTOM-LEFT 3-WAY SLIDING THEME CAPSULE
 // =========================================================================
 describe("9. Sidebar Bottom-Left 3-Way Sliding Theme Capsule", () => {
+  it("keeps control colors synchronized through the last palette frame and a quick reversal", async () => {
+    const root = document.documentElement;
+    const { result } = renderHook(() => useAppTheme(true));
+    let finish!: () => void;
+    const getAnimations = () => [{
+      transitionProperty: "--color-zinc-950",
+      finished: new Promise<void>(resolve => { finish = resolve; }),
+    }];
+    Object.defineProperty(root, "getAnimations", { configurable: true, value: getAnimations });
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      await act(() => result.current.setThemeMode("dark"));
+      expect(root.dataset.themeMotion).toBe("smooth");
+      await act(async () => finish());
+      expect(root.dataset.themeMotion).toBe("smooth");
+
+      // Switch again before the previous frame can restore hover transitions.
+      await act(() => result.current.setThemeMode("light"));
+      vi.advanceTimersToNextFrame();
+      expect(root.dataset.themeMotion).toBe("smooth");
+      await act(async () => finish());
+      vi.advanceTimersToNextFrame();
+      expect(root).not.toHaveAttribute("data-theme-motion");
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(root, "getAnimations");
+    }
+  });
+
   it("places the 3-stop sliding capsule at sidebar bottom-left and slides thumb across light/system/dark", async () => {
     const user = userEvent.setup();
     renderWithDialog(<App />);

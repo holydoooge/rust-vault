@@ -55,13 +55,13 @@ export const ThemeCapsule: React.FC<ThemeCapsuleProps> = ({
     <div
       role="radiogroup"
       aria-label={t("theme.ariaLabel")}
-      className={`theme-capsule-track @container relative grid grid-cols-3 p-1 rounded-full select-none ${className}`}
+      className={`theme-capsule-track @container relative grid grid-cols-3 p-1 rounded-xl select-none ${className}`}
     >
       {/* Animated sliding pill thumb */}
       <div className="pointer-events-none absolute inset-1" aria-hidden="true">
         <div
           data-theme-slider=""
-          className="theme-capsule-thumb h-full w-1/3 rounded-full transition-transform duration-200 ease-out"
+          className="theme-capsule-thumb h-full w-1/3 rounded-lg motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out"
           style={{ transform: `translateX(${activeIndex * 100}%)` }}
         />
       </div>
@@ -91,10 +91,10 @@ export const ThemeCapsule: React.FC<ThemeCapsuleProps> = ({
               buttons.current[next]?.focus();
               onChange(THEME_OPTIONS[next].mode);
             }}
-            className={`relative z-10 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer ${
+            className={`relative z-10 inline-flex items-center justify-center gap-1 h-7 rounded-lg text-xs font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer focus-visible:outline-emerald-500 ${
               active
                 ? "text-zinc-100"
-                : "text-zinc-500 hover:text-zinc-300"
+                : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
             <Icon

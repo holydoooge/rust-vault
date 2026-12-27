@@ -214,6 +214,10 @@
   @apply focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-500 motion-safe:transition-colors;
 }
 
+.rv-titlebar [data-snap-hover] {
+  @apply bg-zinc-800/80 text-zinc-100;
+}
+
 .rv-titlebar .rv-close-window:hover {
   @apply bg-red-600 text-white;
 }
@@ -250,28 +254,119 @@
   @apply border-emerald-500/50 ring-2 ring-emerald-500/15;
 }
 
-.rv-lock-menu[aria-hidden="true"] {
+/* All selectors use the same trigger, option states and reversible motion.
+   Keep placement off the native caption and pop towards available space. */
+.rv-select-trigger {
+  @apply inline-flex shrink-0 cursor-pointer items-center justify-between gap-1.5 whitespace-nowrap rounded-lg text-xs text-zinc-200;
+  @apply hover:bg-zinc-800/80 focus-visible:outline-2 focus-visible:outline-emerald-500 motion-safe:transition-colors;
+}
+
+.rv-select-trigger[aria-expanded="true"] {
+  @apply border-emerald-500/50 bg-emerald-500/10 text-emerald-300;
+}
+
+.rv-select-chevron {
+  @apply size-3.5 shrink-0 text-zinc-400 motion-safe:transition-transform motion-safe:duration-200;
+}
+
+.rv-select-trigger[aria-expanded="true"] .rv-select-chevron {
+  @apply rotate-180 text-emerald-400;
+}
+
+.rv-dropdown {
+  @apply fixed left-0 top-0 z-[140] rounded-xl border border-zinc-700/80 bg-zinc-900 p-1 text-xs shadow-xl overscroll-contain;
+}
+
+.rv-dropdown-item {
+  @apply flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-200;
+  @apply hover:bg-zinc-800 focus-visible:outline-emerald-500 disabled:cursor-default;
+}
+
+.rv-dropdown-item[data-active] {
+  @apply bg-zinc-800 text-zinc-100;
+}
+
+.rv-dropdown-item:is([aria-selected="true"], [aria-pressed="true"]) {
+  @apply bg-emerald-500/10 font-medium text-emerald-300;
+}
+
+.rv-dropdown-item:is([aria-selected="true"][data-active], [aria-pressed="true"]:hover) {
+  @apply bg-emerald-500/15;
+}
+
+.rv-dropdown[aria-hidden="true"] {
   opacity: 0;
   visibility: hidden;
   transform: translateY(-7px);
 }
 
-.rv-lock-menu[data-placement="up"][aria-hidden="true"] {
+.rv-dropdown[data-placement="up"][aria-hidden="true"] {
   transform: translateY(7px);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .rv-lock-menu {
+  .rv-dropdown {
     transition:
       opacity 210ms ease-out,
       transform 240ms cubic-bezier(0.2, 0.75, 0.3, 1);
   }
 
-  .rv-lock-menu[aria-hidden="true"] {
+  .rv-dropdown[aria-hidden="true"] {
     transition:
       opacity 220ms cubic-bezier(0.3, 0.05, 0.5, 1),
       transform 220ms ease-in-out,
       visibility 0s linear 220ms;
+  }
+}
+
+.rv-sidebar-row {
+  @apply flex h-8 items-center gap-2 rounded-lg px-2 text-zinc-400;
+}
+
+button.rv-sidebar-row {
+  @apply cursor-pointer hover:bg-zinc-800/75 hover:text-zinc-200 focus-visible:outline-emerald-500 motion-safe:transition-colors;
+}
+
+.rv-sidebar-value {
+  @apply ml-auto shrink-0 font-medium tabular-nums text-zinc-200;
+}
+
+.rv-sidebar-action {
+  @apply inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl;
+  @apply cursor-pointer border border-zinc-800 bg-zinc-900/80 font-medium text-zinc-200;
+  @apply hover:bg-zinc-800/80 focus-visible:outline-emerald-500 motion-safe:transition-colors;
+}
+
+.rv-sidebar-action[aria-current="page"] {
+  @apply border-emerald-500/30 bg-emerald-500/10 text-emerald-300;
+}
+
+.rv-sidebar-lock:hover {
+  @apply border-rose-500/30 bg-rose-500/10 text-rose-300;
+}
+
+/* Give short snap zones and landscape phones more space for the folder tree. */
+@media (max-height: 560px) {
+  .rv-sidebar-footer {
+    @apply pt-2 space-y-1;
+  }
+  .rv-sidebar-row {
+    @apply h-7;
+  }
+}
+
+/* At phone-landscape height a pinned footer can leave less than one row.
+   Scroll the whole sidebar instead of nesting two small scroll regions. */
+@media (max-height: 460px) {
+  .rv-sidebar {
+    @apply overflow-y-auto overscroll-contain;
+  }
+  .rv-sidebar-nav {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
+  .rv-sidebar > :first-child {
+    @apply sticky top-0 z-20 bg-zinc-950;
   }
 }
 

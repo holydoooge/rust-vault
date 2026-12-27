@@ -231,6 +231,7 @@ export const ja: Record<TranslationKey, string> = {
   "nav.pinnedAria": "ピン留め済み",
   "nav.encryptedCapacity": "暗号化済み容量",
   "nav.autoLock": "自動ロック",
+  "nav.off": "オフ",
   "nav.webuiRunningTitle": "LAN HTTPS WebUI 稼働中（ポート {port}）。クリックで管理・接続一覧を表示",
   "nav.webuiStoppedTitle": "LAN WebUI は停止中。クリックで設定を開く",
   "nav.webuiRunning": "WebUI 稼働中",

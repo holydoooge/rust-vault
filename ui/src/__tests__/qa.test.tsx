@@ -1028,16 +1028,19 @@ describe("4. TextRichViewer: All 8 Structured Text Format Renderers", () => {
 
 describe("Windows title bar", () => {
   const commands: string[] = [];
+  const snapUpdates: unknown[] = [];
   let maximized = false;
   beforeEach(() => {
     commands.length = 0;
+    snapUpdates.length = 0;
     maximized = false;
     vi.stubGlobal("__RV_CAPTION_HEIGHT__", 32);
     vi.stubGlobal("__TAURI_INTERNALS__", {});
     vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", {});
     mockWindows("main");
-    mockIPC(cmd => {
+    mockIPC((cmd, args) => {
       commands.push(cmd);
+      if (cmd === "sync_snap_button") snapUpdates.push(args);
       if (cmd === "plugin:window|is_maximized") return maximized;
       if (cmd === "plugin:window|toggle_maximize") {
         maximized = !maximized;
@@ -1076,6 +1079,29 @@ describe("Windows title bar", () => {
     expect(height()).toBe("");
   });
 
+  it("aligns snap hit testing with display scaling and releases it for fullscreen and unmount", async () => {
+    vi.stubGlobal("devicePixelRatio", 1.25);
+    const { unmount } = renderWithDialog(<App />);
+    const button = await screen.findByLabelText("最大化窗口");
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(868, 0, 46, 32));
+    fireEvent.resize(window);
+    const scaled = { bounds: { left: 1085, right: 1143, bottom: 40 } };
+    expect(snapUpdates.at(-1)).toEqual(scaled);
+    const original = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    try {
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, value: document.body });
+      fireEvent(document, new Event("fullscreenchange"));
+      expect(snapUpdates.at(-1)).toEqual({ bounds: null });
+    } finally {
+      if (original) Object.defineProperty(document, "fullscreenElement", original);
+      else Reflect.deleteProperty(document, "fullscreenElement");
+    }
+    fireEvent(document, new Event("fullscreenchange"));
+    expect(snapUpdates.at(-1)).toEqual(scaled);
+    unmount();
+    expect(snapUpdates.at(-1)).toEqual({ bounds: null });
+  });
+
   it("keeps existing controls on decorated hosts and the LAN WebUI", async () => {
     window.__RV_CAPTION_HEIGHT__ = undefined;
     const decorated = renderWithDialog(<App />);
@@ -1088,6 +1114,7 @@ describe("Windows title bar", () => {
     renderWithDialog(<App />);
     await screen.findByTestId("lock-theme-selector");
     expect(screen.queryByLabelText("关闭窗口")).toBeNull();
+    expect(snapUpdates).toEqual([]);
   });
 
   it("protects unsaved text on exit while allowing close-to-tray without discarding edits", async () => {
@@ -2026,7 +2053,7 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("shows standalone WebUI service status card separate from the clean 设置 button in sidebar", async () => {
+  it("opens LAN settings from the WebUI status row and keeps general settings separate", async () => {
     const user = userEvent.setup();
     mockVaultApi.isDesktop.mockReturnValue(true);
     mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus());
@@ -2053,7 +2080,7 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     expect(unifiedBtn.textContent).not.toContain("内网在线");
 
     const webuiCard = within(sidebar).getByTestId("sidebar-webui-status");
-    expect(webuiCard.textContent).toContain("WebUI 服务运行中");
+    expect(webuiCard).toHaveAccessibleName("WebUI 服务运行中 · 1 在线");
     expect(webuiCard.textContent).toContain("1 在线");
 
     await user.click(webuiCard);
@@ -4249,7 +4276,7 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     expect(aboutPanel).toHaveTextContent("MIT License");
   });
 
-  it("shows WebUI 服务未启动 in standalone sidebar card when LAN server is stopped", async () => {
+  it("shows a single stopped WebUI status alongside capacity and lock controls", async () => {
     mockVaultApi.getLanStatus.mockResolvedValue(defaultLanOff);
     mockVaultApi.list.mockResolvedValue(makeListing());
     renderWithDialog(<App />);
@@ -4257,8 +4284,11 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
 
     const sidebar = document.querySelector("aside")!;
     const webuiCard = within(sidebar).getByTestId("sidebar-webui-status");
-    expect(webuiCard.textContent).toContain("WebUI 服务未启动");
-    expect(webuiCard.textContent).toContain("已停止");
+    expect(webuiCard).toHaveAccessibleName("WebUI 服务未启动");
+    expect(webuiCard).toHaveTextContent(/^WebUI\s*已停止$/);
+    expect(within(sidebar).getByText("已加密容量")).toBeVisible();
+    expect(within(sidebar).getByText("自动锁定")).toBeVisible();
+    expect(within(sidebar).getByRole("button", { name: "立即锁定" })).toBeEnabled();
     const settingsBtn = within(sidebar).getByRole("button", { name: /^设置$/ });
     expect(settingsBtn.textContent).toBe("设置");
   });
@@ -6496,6 +6526,22 @@ describe("Library controls and organization tools", () => {
     expect(document.querySelector("[data-search-filters]")).toBeNull();
   });
 
+  it("keeps the tag menu's animation surface across a direct toolbar open and outside dismissal", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    const trigger = screen.getByRole("button", { name: "搜索范围和标签" });
+    const menu = document.querySelector('[data-library-search][role="group"]')!;
+    expect(menu).toHaveAttribute("aria-hidden", "true");
+    await user.click(trigger);
+    expect(screen.getByRole("group", { name: "按标签筛选" })).toBe(menu);
+    await user.click(document.body);
+    expect(document.querySelector("[data-search-filters]")).toBeNull();
+    expect(menu).toBeInTheDocument();
+    expect(menu).toHaveAttribute("aria-hidden", "true");
+    expect(menu).toHaveStyle({ pointerEvents: "none" });
+  });
+
   it("defaults to any selected tag, switches to all, keeps the filters on page 2 and resets the page", async () => {
     const user = userEvent.setup();
     const pages = vi.fn(async (q: PagedListingQuery) => ({
@@ -7290,6 +7336,27 @@ describe("Library controls and organization tools", () => {
     await screen.findByTitle("after.md");
     expect(Array.from(document.querySelectorAll<HTMLElement>("[data-file-id]"), el => el.dataset.fileId))
       .toEqual(["before", target.id, "after"]);
+  });
+
+  it("reverses a closing sort menu and keeps keyboard selection and focus on its trigger", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    const sort = screen.getByRole("combobox", { name: "排序依据" });
+    await user.click(sort);
+    const menu = screen.getByRole("listbox");
+    const size = within(menu).getByRole("option", { name: "大小" });
+    await user.keyboard("{Escape}");
+    expect(sort).toHaveFocus();
+    expect(menu).toHaveAttribute("aria-hidden", "true");
+    expect(size).toBeDisabled();
+    await user.keyboard("{Enter}{Home}{ArrowDown}");
+    expect(screen.getByRole("listbox")).toBe(menu);
+    expect(sort).toHaveAttribute("aria-activedescendant", size.id);
+    await user.keyboard("{Enter}");
+    expect(sort).toHaveTextContent("大小");
+    expect(sort).toHaveFocus();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("jumps to an indexed page, resets selection, switches page size and restores keyset scrolling", async () => {

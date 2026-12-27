@@ -1,6 +1,8 @@
 mod clipboard;
 mod preferences;
 #[cfg(windows)]
+mod snap;
+#[cfg(windows)]
 mod startup;
 
 use clipboard::ClipboardGuard;
@@ -1357,12 +1359,18 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
             // The custom caption replaces the native non-client area on Windows.
             // Reserve its logical height in addition to the original content size.
             const CAPTION_HEIGHT: f64 = if cfg!(windows) { 32.0 } else { 0.0 };
+            // Allow Windows to fit the responsive layout into smaller snap zones.
+            let (min_width, min_height) = if cfg!(windows) {
+                (480.0, 360.0 + CAPTION_HEIGHT)
+            } else {
+                (760.0, 560.0)
+            };
             // Keep InPrivate enabled. WebView2 still needs a user data directory.
             let mut window_builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title(APP_TITLE)
                     .inner_size(1260.0, 820.0 + CAPTION_HEIGHT)
-                    .min_inner_size(760.0, 560.0 + CAPTION_HEIGHT)
+                    .min_inner_size(min_width, min_height)
                     .theme(theme_str_to_tauri(&prefs.theme))
                     .visible(start_visible)
                     .incognito(true);
@@ -1426,6 +1434,8 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            snap::sync_snap_button,
             get_library_preferences,
             set_library_preferences,
             get_app_theme,

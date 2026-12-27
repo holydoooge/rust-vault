@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useDropdown } from "./useDropdown";
 import { Check, ChevronDown, Search, Tags, X } from "lucide-react";
 import type { FileKind, SearchScope, TagCount } from "../types";
 import { TAG_LIMIT, tagKey, type LibrarySearch } from "../hooks/useLibrarySearch";
@@ -141,12 +143,16 @@ export function SearchBar({ search, catalog, inFolder, kind }: {
 }) {
   const { t } = useI18n();
   const { options, setOptions, selected, toggleTag, active } = search;
+  // Keep the portal shells mounted when the toolbar opens the tag picker
+  // directly. The row can collapse without interrupting a menu's fade-out.
+  const visible = search.expanded || active;
   const choices: [SearchScope, string][] = inFolder
     ? [["subtree", t("search.subtree")], ["current", t("search.current")], ["all", t("search.all")]]
     : [["all", t("search.all")], ["current", t("search.root")]];
 
   return (
-    <div data-library-search="" data-search-filters="" className="flex flex-wrap items-center gap-1.5 px-3 @min-[700px]:px-5 pb-2 text-xs bg-zinc-900/25">
+    <div data-library-search="" data-search-filters={visible ? "" : undefined} hidden={!visible}
+      className="flex flex-wrap items-center gap-1.5 px-3 @min-[700px]:px-5 pb-2 text-xs bg-zinc-900/25">
       <TagPicker catalog={catalog} search={search} />
       {kind ? (
         <span className="text-zinc-400 truncate">{t("search.inKind", { kind: kindLabel(kind) })}</span>
@@ -193,71 +199,70 @@ function TagPicker({ catalog, search }: { catalog: TagCount[]; search: LibrarySe
   const { t } = useI18n();
   const { selected, toggleTag, pickerOpen: open, setPickerOpen: setOpen } = search;
   const [query, setQuery] = useState("");
-  const container = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
   const [limit, setLimit] = useState(60);
+  const { trigger, panel, id, panelProps, showContents } = useDropdown({
+    open, setOpen, align: "left", minWidth: 288, maxHeight: 336, alternateTrigger: "[data-show-tags]",
+  });
   useEffect(() => {
-    if (!open) return;
-    setQuery("");
-    setLimit(60);
-    const outside = (event: Event) => {
-      if (event.target instanceof Element && !container.current?.contains(event.target) &&
-          !event.target.closest("[data-show-tags]")) setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
-  }, [open, setOpen]);
+    if (!showContents) {
+      setQuery("");
+      setLimit(60);
+    }
+  }, [showContents]);
   const needle = tagKey(query);
-  const matches = open && needle ? catalog.filter(item => tagKey(item.name).includes(needle)) : catalog;
+  const matches = showContents && needle ? catalog.filter(item => tagKey(item.name).includes(needle)) : catalog;
 
   return (
-    <div className="relative shrink-0" ref={container} onKeyDown={event => {
-      if (open && event.key === "Escape" && !event.nativeEvent.isComposing) {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    }}>
+    <>
       <button ref={trigger} type="button" aria-label={t("search.pick")} aria-expanded={open}
-        className="flex items-center gap-1.5 px-2 h-8 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-emerald-500/50 aria-expanded:border-emerald-500/50 cursor-pointer"
+        aria-controls={open ? id : undefined}
+        className="rv-select-trigger px-2 h-8 bg-zinc-900 border border-zinc-800"
+        onKeyDown={event => {
+          if (open && !event.shiftKey && (event.key === "ArrowDown" || event.key === "Tab")) {
+            const input = panel.current?.querySelector("input");
+            if (input) { event.preventDefault(); input.focus(); }
+          }
+        }}
         onClick={() => setOpen(!open)}>
-        <Tags className="size-3.5 text-emerald-400" />{t("tags.label")}<ChevronDown className="size-3.5" />
+        <Tags className="size-3.5 text-emerald-400" />{t("tags.label")}<ChevronDown className="rv-select-chevron" />
       </button>
-      {open && (
-        <div role="group" aria-label={t("search.pick")} className="absolute left-0 top-full mt-1 z-40 w-[min(18rem,calc(100cqw-24px))] max-h-[min(21rem,calc(100dvh-164px))] flex flex-col gap-1 p-1.5 rounded-xl bg-zinc-900 ring-1 ring-zinc-700 shadow-xl">
-          {catalog.length > 0 && (
-            <input aria-label={t("search.findTag")} placeholder={t("search.findTag")} value={query}
-              autoComplete="off" spellCheck={false}
-              onChange={event => { setQuery(event.target.value); setLimit(60); }}
-              className="m-0.5 p-2 bg-zinc-950 rounded-lg focus:outline-emerald-500/50 text-zinc-100" />
-          )}
-          <div className="overflow-y-auto overscroll-contain">
-            {matches.slice(0, limit).map(({ name, count }) => {
-              const checked = selected.has(tagKey(name));
-              return (
-                <button key={name} type="button" aria-pressed={checked} aria-label={name} title={name}
-                  disabled={!checked && selected.size >= TAG_LIMIT} onClick={() => toggleTag(name)}
-                  className="flex items-center w-full px-2 py-2 gap-2 hover:bg-zinc-800 aria-pressed:text-emerald-300 aria-pressed:bg-emerald-500/10 text-zinc-200 cursor-pointer disabled:opacity-50 rounded-lg">
-                  <Check className={`size-3.5 shrink-0 ${checked ? "" : "invisible"}`} />
-                  <span className="truncate">{name}</span>
-                  <span className="ml-auto text-zinc-500 tabular-nums" title={t("tags.total", { count })}>{count}</span>
-                </button>
-              );
-            })}
-            {matches.length > limit && (
-              <button type="button" onClick={() => setLimit(limit + 60)} className="w-full p-2 text-emerald-400 cursor-pointer">{t("list.loadMore")}</button>
+      {createPortal(
+        <div {...panelProps} data-library-search="" role="group" aria-label={t("search.pick")}
+          className="rv-dropdown flex flex-col gap-1" onKeyDown={event => {
+            if (event.key === "Tab" && event.shiftKey && event.target instanceof HTMLInputElement) {
+              event.preventDefault();
+              trigger.current?.focus();
+            }
+          }}>
+          {showContents && <>
+            {catalog.length > 0 && (
+              <input aria-label={t("search.findTag")} placeholder={t("search.findTag")} value={query}
+                autoComplete="off" spellCheck={false}
+                onChange={event => { setQuery(event.target.value); setLimit(60); }}
+                className="m-0.5 p-2 bg-zinc-950 rounded-lg focus:outline-emerald-500/50 text-zinc-100" />
             )}
-            {!matches.length && <p className="p-2 leading-5 text-zinc-400">{catalog.length ? t("tags.noMatch") : t("tags.empty")}</p>}
-            {selected.size >= TAG_LIMIT && <p className="p-2 text-amber-400">{t("tags.limit")}</p>}
-          </div>
-        </div>
-      )}
-    </div>
+            <div className="overflow-y-auto overscroll-contain">
+              {matches.slice(0, limit).map(({ name, count }) => {
+                const checked = selected.has(tagKey(name));
+                return (
+                  <button key={name} type="button" aria-pressed={checked} aria-label={name} title={name}
+                    disabled={!checked && selected.size >= TAG_LIMIT} onClick={() => toggleTag(name)}
+                    className="rv-dropdown-item disabled:opacity-50">
+                    <span className="truncate">{name}</span>
+                    <span className="ml-auto text-zinc-500 tabular-nums" title={t("tags.total", { count })}>{count}</span>
+                    {checked && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+              {matches.length > limit && (
+                <button type="button" onClick={() => setLimit(limit + 60)} className="w-full p-2 text-emerald-400 cursor-pointer">{t("list.loadMore")}</button>
+              )}
+              {!matches.length && <p className="p-2 leading-5 text-zinc-400">{catalog.length ? t("tags.noMatch") : t("tags.empty")}</p>}
+              {selected.size >= TAG_LIMIT && <p className="p-2 text-amber-400">{t("tags.limit")}</p>}
+            </div>
+          </>}
+        </div>, document.body)}
+    </>
   );
 }
 

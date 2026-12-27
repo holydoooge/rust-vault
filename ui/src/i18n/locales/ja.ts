@@ -71,6 +71,7 @@ export const ja: Record<TranslationKey, string> = {
 
   // === Theme ===
   "theme.ariaLabel": "外観テーマ",
+  "theme.cycle": "現在のテーマは「{current}」です。「{next}」に切り替える",
   "theme.light": "ライト",
   "theme.dark": "ダーク",
   "theme.system": "システムに従う",

@@ -12,13 +12,15 @@ import {
   LifeBuoy,
   FileKey2,
   ArrowLeft,
+  Monitor,
+  Sun,
+  Moon,
 } from "lucide-react";
 import type { LanAuthStatus, VaultStatus } from "../types";
 import { vaultApi } from "../api";
 import { useI18n } from "../i18n";
-import type { ThemeMode } from "../theme";
+import { nextThemeMode, themeModeLabel, type ThemeMode } from "../theme";
 import { LanguageSelector } from "./LanguageSelector";
-import { ThemeCapsule } from "./ThemeCapsule";
 import portableIcon from "../../../crates/rust-vault-portable/portable.svg";
 
 interface LockScreenProps {
@@ -41,6 +43,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   onStatusRefresh,
 }) => {
   const { t } = useI18n();
+  const ThemeIcon = { system: Monitor, light: Sun, dark: Moon }[themeMode];
+  const nextTheme = nextThemeMode[themeMode];
+  const themeHint = t("theme.cycle", {
+    current: themeModeLabel(themeMode),
+    next: themeModeLabel(nextTheme),
+  });
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordHint, setPasswordHint] = useState("");
@@ -171,15 +179,19 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_55%)]" />
 
       {/* Reserve space above the form on short screens without shifting it on taller ones. */}
-      <div className="@container relative z-20 flex w-full self-start items-center justify-end gap-2 pt-[max(1rem,env(safe-area-inset-top))] pb-4">
-        <ThemeCapsule
-          value={themeMode}
-          onChange={onThemeChange}
-          className="h-10 w-[8.125rem] shrink-0 @min-[340px]:w-52"
-        />
+      <div className="relative z-20 flex w-full self-start items-center justify-end gap-2.5 pt-[max(1rem,env(safe-area-inset-top))] pb-4">
+        <button
+          type="button"
+          className="rv-lock-action"
+          data-testid="lock-theme-selector"
+          aria-label={themeHint}
+          title={themeHint}
+          onClick={() => onThemeChange(nextTheme)}
+        >
+          <ThemeIcon className="size-[18px]" aria-hidden="true" />
+        </button>
         <LanguageSelector
-          variant="compact"
-          className="min-w-0"
+          variant="icon"
           includeSystem
           preferredPlacement="down"
           align="right"

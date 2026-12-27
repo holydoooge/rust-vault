@@ -174,7 +174,6 @@ import {
   DICTIONARIES,
   I18nProvider,
   setGlobalLanguage,
-  type AppLocale,
 } from "../i18n";
 
 function makeUnlockedStatus(overrides: Partial<VaultStatus> = {}): VaultStatus {
@@ -1700,17 +1699,18 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     renderWithDialog(<App />);
     const input = await screen.findByPlaceholderText("输入保险箱主密码...");
     await user.type(input, "test password");
-    const capsule = screen.getByRole("radiogroup", { name: "外观主题" });
-    const light = within(capsule).getByRole("radio", { name: "浅色模式" });
-    const dark = within(capsule).getByRole("radio", { name: "深色模式" });
-    await user.click(light);
+    const theme = screen.getByRole("button", { name: "当前为跟随系统，切换到浅色模式" });
+    expect(screen.queryByRole("radiogroup", { name: "外观主题" })).not.toBeInTheDocument();
+    expect(theme).toHaveTextContent(/^$/);
+    expect(theme.querySelectorAll("svg")).toHaveLength(1);
+    await user.click(theme);
     await act(async () => loadSaved("dark"));
     expect(document.documentElement.dataset.theme).toBe("light");
-    expect(light).toHaveAttribute("aria-checked", "true");
+    expect(theme).toHaveAccessibleName("当前为浅色模式，切换到深色模式");
     expect(mockVaultApi.setAppTheme).toHaveBeenCalledWith("light");
-    await user.keyboard("{ArrowLeft}");
-    expect(dark).toHaveFocus();
-    expect(dark).toHaveAttribute("aria-checked", "true");
+    await user.keyboard("{Enter}");
+    expect(theme).toHaveFocus();
+    expect(theme).toHaveAccessibleName("当前为深色模式，切换到跟随系统");
     expect(mockVaultApi.setAppTheme).toHaveBeenLastCalledWith("dark");
     expect(input).toHaveValue("test password");
     expect(mockVaultApi.unlockDesktop).not.toHaveBeenCalled();
@@ -1734,14 +1734,18 @@ describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Sett
     try {
       localStorage.setItem("rv_theme_mode", "dark");
       const first = renderWithDialog(<App />);
-      expect(await screen.findByRole("radio", { name: "深色模式" })).toHaveAttribute("aria-checked", "true");
-      await user.click(screen.getByRole("radio", { name: "浅色模式" }));
+      const theme = await screen.findByRole("button", { name: "当前为深色模式，切换到跟随系统" });
+      await user.click(theme);
+      expect(localStorage.getItem("rv_theme_mode")).toBe("system");
+      await user.click(theme);
       expect(localStorage.getItem("rv_theme_mode")).toBe("light");
       first.unmount();
 
       renderWithDialog(<App />);
-      expect(await screen.findByRole("radio", { name: "浅色模式" })).toHaveAttribute("aria-checked", "true");
-      await user.click(screen.getByRole("radio", { name: "跟随系统" }));
+      const restored = await screen.findByRole("button", { name: "当前为浅色模式，切换到深色模式" });
+      await user.click(restored);
+      expect(localStorage.getItem("rv_theme_mode")).toBe("dark");
+      await user.click(restored);
       expect(localStorage.getItem("rv_theme_mode")).toBe("system");
       expect(mockVaultApi.setAppTheme).not.toHaveBeenCalled();
       expect(mockVaultApi.loginLan).not.toHaveBeenCalled();
@@ -5253,23 +5257,37 @@ describe("23. Internationalization (zh-CN / en / ja) & Desktop Window Fullscreen
 
     const trigger = screen.getByTestId("lock-language-selector");
     expect(trigger).toHaveAttribute("aria-haspopup", "listbox");
-    expect(trigger).toHaveTextContent("简体中文");
+    expect(trigger).toHaveTextContent(/^$/);
+    expect(trigger.querySelectorAll("svg")).toHaveLength(1);
+    expect(trigger).toHaveAccessibleName(/切换界面语言.*简体中文/);
+    const theme = screen.getByTestId("lock-theme-selector");
+    const password = screen.getByPlaceholderText("输入保险箱主密码...");
+    await user.type(password, "example");
+
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-controls", screen.getByRole("listbox").id);
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await user.click(trigger);
+    await user.tab();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "切换" })).toHaveFocus();
 
     await user.click(trigger);
     await user.click(await screen.findByTestId("lang-opt-en"));
     expect(await screen.findByRole("button", { name: "Unlock Vault" })).toBeInTheDocument();
     expect(screen.getByPlaceholderText("Enter vault master password...")).toBeInTheDocument();
-    expect(screen.getByTestId("lock-language-selector")).toHaveTextContent("English");
-    expect(screen.getByRole("radio", { name: "Follow System" })).toHaveAttribute("aria-checked", "true");
+    expect(trigger).toHaveAccessibleName(/Switch display language.*English/);
+    expect(trigger).toHaveFocus();
+    expect(theme).toHaveAccessibleName(/Follow System.*Light Mode/);
 
     await user.click(screen.getByTestId("lock-language-selector"));
     await user.click(await screen.findByTestId("lang-opt-ja"));
     expect(await screen.findByRole("button", { name: "ロック解除" })).toBeInTheDocument();
-    expect(screen.getByTestId("lock-language-selector")).toHaveTextContent("日本語");
-    expect(screen.getByRole("radio", { name: "システムに従う" })).toHaveAttribute("aria-checked", "true");
-
-    const locales: AppLocale[] = ["zh-CN", "en", "ja"];
-    expect(locales).toHaveLength(3);
+    expect(trigger).toHaveAccessibleName(/表示言語を切り替え.*日本語/);
+    expect(theme).toHaveAccessibleName(/システムに従う.*ライト/);
+    expect(password).toHaveValue("example");
   });
 });
 

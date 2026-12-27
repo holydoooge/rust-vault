@@ -113,6 +113,17 @@
   --tw-shadow-color: rgba(15, 23, 42, 0.14);
 }
 
+/* Keep the two floating login controls aligned in every language. */
+.rv-lock-action {
+  @apply inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-zinc-800/90 bg-zinc-900/85 text-emerald-400 shadow-lg backdrop-blur-xl;
+  @apply hover:border-emerald-500/40 hover:bg-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500;
+  @apply motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-95;
+}
+
+.rv-lock-action[aria-expanded="true"] {
+  @apply border-emerald-500/50 ring-2 ring-emerald-500/15;
+}
+
 /* 3-stop sliding theme capsule (Dark default + Light override) */
 .theme-capsule-track {
   background-color: rgba(9, 9, 11, 0.85);

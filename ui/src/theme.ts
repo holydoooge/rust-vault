@@ -135,19 +135,18 @@ export function useAppTheme(isDesktop: boolean) {
     [isDesktop]
   );
 
-  const cycleThemeMode = useCallback(() => {
-    const order: ThemeMode[] = ["system", "light", "dark"];
-    const next = order[(order.indexOf(themeMode) + 1) % order.length];
-    void setThemeMode(next);
-  }, [themeMode, setThemeMode]);
-
   return {
     themeMode,
     resolvedTheme,
     setThemeMode,
-    cycleThemeMode,
   };
 }
+
+export const nextThemeMode: Readonly<Record<ThemeMode, ThemeMode>> = {
+  system: "light",
+  light: "dark",
+  dark: "system",
+};
 
 export function themeModeLabel(mode: ThemeMode): string {
   switch (mode) {

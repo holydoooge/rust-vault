@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Globe } from "lucide-react";
 import {
@@ -11,11 +11,11 @@ import {
 
 export interface LanguageSelectorProps {
   /**
-   * - `compact`: pill dropdown trigger (e.g., LockScreen top-right)
+   * - `icon`: floating icon on the login screen
    * - `sidebar`: full-width compact row trigger (e.g., WebUI sidebar bottom)
    * - `field`: form-field style dropdown trigger (e.g., Settings -> General)
    */
-  variant?: "compact" | "sidebar" | "field";
+  variant?: "icon" | "sidebar" | "field";
   /** Preferred pop direction; auto-flips if viewport space is tight */
   preferredPlacement?: "down" | "up";
   /** Whether to include the "Follow System" option at the top */
@@ -60,10 +60,11 @@ export function LanguageSelector({
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const iconOnly = variant === "icon";
 
   const effectivePlacement = preferredPlacement ?? (variant === "sidebar" ? "up" : "down");
-  const effectiveAlign =
-    align ?? (variant === "compact" ? "right" : variant === "sidebar" ? "stretch" : "right");
+  const effectiveAlign = align ?? (variant === "sidebar" ? "stretch" : "right");
 
   const options = useMemo(() => {
     return includeSystem
@@ -80,16 +81,10 @@ export function LanguageSelector({
   );
   const currentLocaleNative = getLocaleNativeLabel(locale);
 
-  const triggerLabel = useMemo(() => {
-    if (variant === "compact") {
-      // Keep LockScreen pill concise even when pref === "system"
-      return currentLocaleNative;
-    }
-    if (includeSystem && pref === "system") {
-      return `${t("lang.system")} · ${currentLocaleNative}`;
-    }
-    return currentLocaleNative;
-  }, [variant, includeSystem, pref, currentLocaleNative, t]);
+  const triggerLabel = includeSystem && pref === "system"
+    ? `${t("lang.system")} · ${currentLocaleNative}`
+    : currentLocaleNative;
+  const triggerHint = `${t("lang.switcherAria")} · ${triggerLabel}`;
 
   const computeCoords = useCallback(() => {
     const btn = triggerRef.current;
@@ -100,10 +95,9 @@ export function LanguageSelector({
     const margin = 8;
     const gap = 6;
     const estimatedMenuHeight = Math.min(264, options.length * 38 + 20);
-    const minW = Math.max(
-      effectiveAlign === "stretch" ? rect.width : variant === "field" ? Math.max(rect.width, 200) : 172,
-      160
-    );
+    const minW = iconOnly
+      ? Math.min(216, vw - 2 * margin)
+      : Math.max(rect.width, effectiveAlign === "stretch" ? 160 : 200);
 
     const spaceBelow = Math.max(0, vh - rect.bottom - margin - gap);
     const spaceAbove = Math.max(0, rect.top - margin - gap);
@@ -138,12 +132,44 @@ export function LanguageSelector({
         placement,
       });
     }
-  }, [effectiveAlign, effectivePlacement, options.length, variant]);
+  }, [effectiveAlign, effectivePlacement, options.length, iconOnly]);
 
   useLayoutEffect(() => {
     if (!open) return;
     computeCoords();
   }, [open, computeCoords]);
+
+  // Keep the portal through the exit. Reverse the same animation on quick toggles.
+  const motion = useRef<Animation | null>(null);
+  const placement = coords?.placement;
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!iconOnly || !menu) {
+      motion.current = null;
+      return;
+    }
+    if (!menu.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
+        (!open && !motion.current?.currentTime)) {
+      motion.current?.cancel();
+      motion.current = null;
+      if (!open) setCoords(null);
+      return;
+    }
+
+    const animation = motion.current ??= menu.animate(
+      [
+        { opacity: 0, transform: `translateY(${placement === "up" ? 5 : -5}px) scale(0.96)` },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 180, easing: "cubic-bezier(0.2, 0.65, 0.35, 1)", fill: "both" }
+    );
+    if (open !== (animation.playbackRate > 0)) {
+      animation.playbackRate = open ? 1 : -1.35;
+      animation.play();
+    }
+    if (!open) animation.onfinish = () => setCoords(null);
+    return () => { animation.onfinish = null; };
+  }, [iconOnly, open, placement]);
 
   useEffect(() => {
     if (!open) return;
@@ -178,6 +204,10 @@ export function LanguageSelector({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (iconOnly && e.key === "Tab") {
+        setOpen(false);
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -236,21 +266,23 @@ export function LanguageSelector({
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onResize);
     };
-  }, [open, options, activeIndex, handleSelect, computeCoords]);
+  }, [open, iconOnly, options, activeIndex, handleSelect, computeCoords]);
 
   const triggerClasses =
-    variant === "compact"
-      ? "inline-flex h-10 max-w-full items-center gap-1.5 px-3 rounded-full bg-zinc-900/85 hover:bg-zinc-800/90 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-200 shadow-lg backdrop-blur-md transition cursor-pointer"
+    iconOnly
+      ? "rv-lock-action"
       : variant === "sidebar"
         ? "w-full inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-zinc-900/80 hover:bg-zinc-800/80 border border-zinc-800/90 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition cursor-pointer"
         : "w-full sm:w-auto sm:min-w-[210px] inline-flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-900/90 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-100 transition cursor-pointer";
 
   const dropdownMenu =
-    open && coords
+    coords && (open || iconOnly)
       ? createPortal(
           <div
             ref={menuRef}
+            id={menuId}
             role="listbox"
+            aria-hidden={!open}
             aria-label={t("lang.switcherAria")}
             data-testid={testId ? `${testId}-menu` : "language-selector-menu"}
             style={{
@@ -259,7 +291,10 @@ export function LanguageSelector({
               bottom: coords.bottom,
               left: coords.left,
               minWidth: coords.minWidth,
+              width: iconOnly ? coords.minWidth : undefined,
               maxHeight: coords.maxHeight,
+              transformOrigin: coords.placement === "down" ? "top right" : "bottom right",
+              pointerEvents: open ? undefined : "none",
             }}
             className="z-[120] rounded-xl bg-zinc-900/95 backdrop-blur-xl border border-zinc-700/80 shadow-2xl p-1 overflow-y-auto overscroll-contain"
           >
@@ -274,6 +309,8 @@ export function LanguageSelector({
                   <button
                     type="button"
                     role="option"
+                    disabled={!open}
+                    tabIndex={iconOnly ? -1 : undefined}
                     aria-selected={isSelected}
                     data-testid={`lang-opt-${opt.value}`}
                     onMouseEnter={() => setActiveIndex(idx)}
@@ -310,7 +347,7 @@ export function LanguageSelector({
       : null;
 
   const wrapperWidthClass =
-    variant === "sidebar" ? "w-full" : variant === "field" ? "w-full sm:w-auto" : "inline-block";
+    variant === "sidebar" ? "w-full" : variant === "field" ? "w-full sm:w-auto" : "inline-flex";
 
   return (
     <div className={`relative ${wrapperWidthClass} ${className}`}>
@@ -320,25 +357,28 @@ export function LanguageSelector({
         data-testid={testId}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={t("lang.switcherAria")}
+        aria-controls={open ? menuId : undefined}
+        aria-label={iconOnly ? triggerHint : t("lang.switcherAria")}
+        title={iconOnly ? triggerHint : undefined}
         onClick={() => setOpen((v) => !v)}
-        className={`${triggerClasses} ${open ? "border-emerald-500/50 ring-2 ring-emerald-500/15" : ""}`}
+        className={`${triggerClasses} ${open && !iconOnly ? "border-emerald-500/50 ring-2 ring-emerald-500/15" : ""}`}
       >
-        <span className="inline-flex items-center gap-1.5 min-w-0">
-          <Globe
-            className={`shrink-0 ${
-              variant === "compact" ? "w-3.5 h-3.5 text-emerald-400" : "w-3.5 h-3.5 text-emerald-400"
-            }`}
-            aria-hidden="true"
-          />
-          <span className="truncate">{triggerLabel}</span>
-        </span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform duration-150 ${
-            open ? "rotate-180 text-emerald-400" : ""
-          }`}
-          aria-hidden="true"
-        />
+        {iconOnly ? (
+          <Globe className="size-[18px]" aria-hidden="true" />
+        ) : (
+          <>
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <Globe className="size-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+              <span className="truncate">{triggerLabel}</span>
+            </span>
+            <ChevronDown
+              className={`size-3.5 text-zinc-400 shrink-0 transition-transform duration-150 ${
+                open ? "rotate-180 text-emerald-400" : ""
+              }`}
+              aria-hidden="true"
+            />
+          </>
+        )}
       </button>
       {dropdownMenu}
     </div>

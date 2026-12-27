@@ -69,6 +69,7 @@ export const zhCN = {
 
   // === Theme ===
   "theme.ariaLabel": "外观主题",
+  "theme.cycle": "当前为{current}，切换到{next}",
   "theme.light": "浅色模式",
   "theme.dark": "深色模式",
   "theme.system": "跟随系统",

@@ -71,6 +71,7 @@ export const en: Record<TranslationKey, string> = {
 
   // === Theme ===
   "theme.ariaLabel": "Appearance theme",
+  "theme.cycle": "Current theme is {current}. Switch to {next}",
   "theme.light": "Light Mode",
   "theme.dark": "Dark Mode",
   "theme.system": "Follow System",

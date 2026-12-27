@@ -25,7 +25,7 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 
 界面支持简体中文、英语和日语。桌面端使用 Rust 和 Tauri 2，浏览器端与桌面端共用 React 和 TypeScript 界面。
 
-**Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)下载。安装版沿用当前 Windows 用户的设置。使用[独立便携版](#独立便携版)时，请完整解压到可写目录，运行带紫色 **P** 角标的 `RustVault-Portable.exe`。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码和第三方许可说明。
+**Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)下载。安装版沿用当前 Windows 用户的设置。使用[独立便携版](#独立便携版)时，请完整解压到可写目录，运行 `RustVault-Portable.exe`，其图标的盾牌内有一枚羽翼。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码和第三方许可说明。
 
 ## 界面截图
 

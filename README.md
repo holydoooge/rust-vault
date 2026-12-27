@@ -25,7 +25,7 @@ RustVault stores your files in a local folder you choose. Open photos, play musi
 
 The Windows app uses Rust and Tauri 2. The desktop and web interfaces share a React and TypeScript codebase and support English, Simplified Chinese, and Japanese.
 
-**Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). The installer uses your Windows profile. For the [portable edition](#portable-edition), extract the portable ZIP to a writable folder and run `RustVault-Portable.exe`, marked with a purple **P**. Both editions require Microsoft Edge WebView2. Releases include checksums, source code and third-party notices.
+**Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). The installer uses your Windows profile. For the [portable edition](#portable-edition), extract the portable ZIP to a writable folder and run `RustVault-Portable.exe`, identified by the wing inside its shield. Both editions require Microsoft Edge WebView2. Releases include checksums, source code and third-party notices.
 
 ## Screenshots
 

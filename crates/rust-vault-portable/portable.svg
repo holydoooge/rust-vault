@@ -4,8 +4,5 @@
   <g transform="translate(28 28) scale(3)">
     <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" fill="none" stroke="#059669" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <!-- Leave the original shield and the mint border clear of the badge. -->
-  <circle cx="99" cy="99" r="15" fill="#4338ca"/>
-  <path fill="#fff" fill-rule="evenodd"
-        d="M91 110V89h9c5 0 8 3 8 7.5s-3 7.5-8 7.5h-4v6zM96 93v7h4a3.5 3.5 0 0 0 0-7z"/>
+  <path fill="#05845f" transform="translate(4 3.6) scale(.94)" d="M49.5 73.5C49.3 60.4 54 53 67.8 50.5 73.2 49.5 77.6 48.2 81 46c-1 8-5.1 12.5-12.3 14.1L59.6 62c-1.7.4-1.3 3 .5 2.8l14.2-2c-2.1 5-6.1 7.3-11.8 7.7l-5 .4c-1.9.2-1.7 2.7.1 2.7l8.2-.1c-2.3 3.3-5.8 4.9-10.8 4.6-3.2-.2-5.3-1.5-5.5-4.6z"/>
 </svg>

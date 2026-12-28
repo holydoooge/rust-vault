@@ -144,6 +144,7 @@ import {
   serializeWebRouteHash,
 } from "../webRoute";
 import {
+  MusicPlayer,
   normalizeLrcTimestamps,
   groupLiricleLines,
   computeLeadInWindows,
@@ -5102,6 +5103,101 @@ describe("22. Music Player: Liricle lyrics sync, album cover, global play mode &
     expect(explicitCues[0].explicitEndTime).toBe(8.5);
     const expWindows = computeLeadInWindows(explicitCues);
     expect(expWindows.some((w) => w.beforeCueIdx === 1 && w.startTime === 8.5 && w.endTime === 15.0)).toBe(true);
+  });
+
+  it("hands the countdown straight to the next lyric between audio timeupdate events", async () => {
+    mockVaultApi.getAudioMeta.mockResolvedValueOnce({
+      lyrics: [
+        "[00:00.00]Header - Artist",
+        "[00:18.34]First line",
+        "[00:21.00]",
+        "[00:30.00]Second line",
+        "[00:34.00]",
+        "[00:35.00]Last line",
+        "[00:38.00]",
+      ].join("\n"),
+    });
+    renderWithDialog(
+      <MusicPlayer file={track1} siblings={[track1]} streamUrl="/sample.m4a"
+        playMode="list-loop" playbackRate={1} desktopView="split"
+        onSelectFile={vi.fn()} onPlayModeChange={vi.fn()} onPlaybackRateChange={vi.fn()} />
+    );
+    const panel = await screen.findByTestId("desktop-lyrics-panel");
+    const mini = screen.getByTestId("mobile-mini-lyrics");
+    const audio = screen.getByTestId("music-player").querySelector("audio")!;
+    const highlighted = () => panel.querySelector('[data-lyric-cue][data-active="true"]');
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      fireEvent.play(audio);
+      for (const [onset, index, text] of [[18.34, 1, "First line"], [30, 2, "Second line"]] as const) {
+        audio.currentTime = onset - 0.16;
+        fireEvent.timeUpdate(audio);
+        expect(mini).toHaveTextContent(text);
+        // The audio clock advances several frames before the next timeupdate.
+        audio.currentTime = onset - 0.01;
+        act(() => { vi.advanceTimersToNextFrame(); });
+        expect(screen.getByTestId("desktop-lyric-leadin")).toBeInTheDocument();
+        expect(highlighted()).toBeNull();
+        expect(mini).toHaveTextContent(text);
+        audio.currentTime = onset;
+        act(() => { vi.advanceTimersToNextFrame(); });
+        expect(screen.queryByTestId("desktop-lyric-leadin")).not.toBeInTheDocument();
+        expect(highlighted()).toHaveAttribute("data-lyric-cue", String(index));
+        expect(mini).toHaveTextContent(text);
+      }
+      audio.currentTime = 34.5;
+      fireEvent.seeked(audio);
+      expect(highlighted()).toBeNull();
+      expect(mini).toHaveTextContent("Last line");
+      audio.currentTime = 39;
+      fireEvent.timeUpdate(audio);
+      expect(mini).not.toHaveTextContent("Header");
+      audio.currentTime = 18.33;
+      fireEvent.seeked(audio);
+      expect(screen.getByTestId("mobile-mini-leadin")).toBeInTheDocument();
+      expect(mini).toHaveTextContent("First line");
+      fireEvent.pause(audio);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps offset lyrics, words and scrubbing in sync when the player remounts", async () => {
+    mockVaultApi.getAudioMeta.mockResolvedValue({
+      duration_secs: 25,
+      lyrics: "[offset:-500]\n[00:04.00]<00:04.00>Alpha <00:04.50>Beta\n[00:04.00]Translation\n[00:16.00]Next",
+    });
+    const view = renderWithDialog(
+      <React.StrictMode>
+        <MusicPlayer file={track1} siblings={[track1]} streamUrl="/sample.m4a"
+          playMode="list-loop" playbackRate={1} desktopView="split"
+          onSelectFile={vi.fn()} onPlayModeChange={vi.fn()} onPlaybackRateChange={vi.fn()} />
+      </React.StrictMode>
+    );
+    const panel = await screen.findByTestId("desktop-lyrics-panel");
+    const audio = screen.getByTestId("music-player").querySelector("audio")!;
+    expect(audio).toHaveAttribute("src", "/sample.m4a");
+    const line = panel.querySelector<HTMLElement>('[data-lyric-cue="0"]')!;
+    fireEvent.click(line);
+    expect(audio.currentTime).toBe(4.5);
+    expect(line).toHaveAttribute("data-active", "true");
+    expect(line).toHaveTextContent("Translation");
+    expect(within(line).getByText("Alpha")).toHaveClass("text-emerald-300");
+    expect(within(line).getByText("Beta")).toHaveClass("text-emerald-300/50");
+    audio.currentTime = 5;
+    fireEvent.timeUpdate(audio);
+    expect(within(line).getByText("Beta")).toHaveClass("text-emerald-300");
+
+    const slider = screen.getByTestId("music-player").querySelector('input[type="range"]')!;
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: "16.5" } });
+    fireEvent.timeUpdate(audio);
+    expect(screen.getByTestId("mobile-mini-lyrics")).toHaveTextContent("Next");
+    fireEvent.pointerCancel(slider);
+    expect(line).toHaveAttribute("data-active", "true");
+    view.unmount();
+    expect(audio.paused).toBe(true);
+    expect(audio).not.toHaveAttribute("src");
   });
 
   it("renders 3-dot intro countdown in desktop lyrics and mobile mini-bar, transitions cleanly to lyric highlight, and resets on backwards seek", async () => {

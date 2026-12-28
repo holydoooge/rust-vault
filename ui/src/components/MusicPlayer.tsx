@@ -186,7 +186,7 @@ export function evaluateLeadInDots(
   const safeRate = playbackRate > 0 && Number.isFinite(playbackRate) ? playbackRate : 1;
 
   for (const w of windows) {
-    if (effectiveTime >= w.startTime && effectiveTime < w.endTime - 0.04) {
+    if (effectiveTime >= w.startTime && effectiveTime < w.endTime) {
       const remainingAudioSecs = Math.max(0, w.endTime - effectiveTime);
       const remainingWallSecs = remainingAudioSecs / safeRate;
 
@@ -384,82 +384,47 @@ const PlaylistTrackList = React.memo<{
   </>
 ));
 
-function parseRawLyricsSync(rawLyrics: string): {
-  parsed: ParsedLyricsResult;
-  liricle: Liricle | null;
-  rawIndexToCueMap: Map<number, number>;
-} {
+function parseRawLyricsSync(rawLyrics: string): ParsedLyricsResult {
   const trimmed = rawLyrics.trim();
-  if (!trimmed) {
-    return { parsed: EMPTY_PARSED_LYRICS, liricle: null, rawIndexToCueMap: new Map() };
-  }
-
-  const liricle = new Liricle();
-  const normalized = normalizeLrcTimestamps(trimmed);
-  let parsed: ParsedLyricsResult = EMPTY_PARSED_LYRICS;
-  const rawIndexToCueMap = new Map<number, number>();
-
-  liricle.on("load", (data) => {
-    const cues = groupLiricleLines(data.lines ?? []);
-    cues.forEach((cue, cueIdx) => {
-      cue.rawLineIndices.forEach((ri) => rawIndexToCueMap.set(ri, cueIdx));
-    });
-
-    const parsedOffsetMs = Number(data.tags?.offset);
-    const offsetSecs =
-      Number.isFinite(parsedOffsetMs) && parsedOffsetMs !== 0 ? parsedOffsetMs / 1000 : 0;
-    if (offsetSecs !== 0) {
-      liricle.offset = parsedOffsetMs;
-    }
-
-    if (cues.length > 0) {
-      parsed = {
-        mode: "synced",
-        cues,
-        plainLines: [],
-        enhanced: Boolean(data.enhanced),
-        tags: {
-          ti: data.tags?.ti,
-          ar: data.tags?.ar,
-          al: data.tags?.al,
-        },
-        offsetSecs,
-      };
-    } else {
-      const plain = trimmed
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      parsed = {
-        mode: plain.length > 0 ? "plain" : "empty",
-        cues: [],
-        plainLines: plain,
-        enhanced: false,
-        tags: {},
-        offsetSecs: 0,
-      };
-    }
-  });
+  if (!trimmed) return EMPTY_PARSED_LYRICS;
 
   try {
-    // Preserve blank timestamp lines so groupLiricleLines captures explicitEndTime for exact interlude detection
-    liricle.load({ text: normalized, skipBlankLine: false });
+    const liricle = new Liricle();
+    // A blank timestamp marks the end of the preceding cue, including in the outro.
+    liricle.load({ text: normalizeLrcTimestamps(trimmed), skipBlankLine: false });
+    const data = liricle.data;
+    if (data) {
+      const cues = groupLiricleLines(data.lines);
+      if (cues.length > 0) {
+        const offsetMs = Number(data.tags.offset);
+        return {
+          mode: "synced",
+          cues,
+          plainLines: [],
+          enhanced: data.enhanced,
+          tags: data.tags,
+          offsetSecs: Number.isFinite(offsetMs) ? offsetMs / 1000 : 0,
+        };
+      }
+    }
   } catch {
-    const plain = trimmed
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    parsed = {
-      mode: plain.length > 0 ? "plain" : "empty",
-      cues: [],
-      plainLines: plain,
-      enhanced: false,
-      tags: {},
-      offsetSecs: 0,
-    };
+    // Malformed LRC can still be displayed as plain text.
   }
 
-  return { parsed, liricle, rawIndexToCueMap };
+  const plainLines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return { ...EMPTY_PARSED_LYRICS, mode: "plain", plainLines };
+}
+
+// Return the last timestamp at or before the playhead, even after a backwards seek.
+function lastStartedIndex(items: readonly { time: number }[], time: number): number {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (items[mid].time <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
 }
 
 export interface MusicPlayerProps {
@@ -495,7 +460,6 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
 }) => {
   const { t } = useI18n();
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const liricleRef = useRef<Liricle | null>(null);
   const desktopLyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const mobileLyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const desktopStageHostRef = useRef<HTMLDivElement | null>(null);
@@ -608,6 +572,11 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [lyricTime, setLyricTime] = useState(0);
+  const updatePlaybackTime = useCallback((seconds: number) => {
+    setCurrentTime(seconds);
+    setLyricTime(seconds);
+  }, []);
   const [duration, setDuration] = useState(0);
   const [draggingTime, setDraggingTime] = useState<number | null>(null);
   const [volume, setVolume] = useState(1);
@@ -631,13 +600,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
     }
   }, [detailsOpen]);
 
-  // Synchronously parse lyrics from current track metadata so parsedLyrics & layout are ready on the EXACT same frame!
-  const lyricsBundle = useMemo(() => parseRawLyricsSync(meta?.lyrics ?? ""), [meta?.lyrics]);
-  const parsedLyrics = lyricsBundle.parsed;
-  const [activeCueIdx, setActiveCueIdx] = useState<number>(-1);
-  const [activeWordIdx, setActiveWordIdx] = useState<number>(-1);
-  const [smoothLeadTime, setSmoothLeadTime] = useState<number>(0);
-  const rawIndexToCueMapRef = useRef<Map<number, number>>(new Map());
+  const parsedLyrics = useMemo(() => parseRawLyricsSync(meta?.lyrics ?? ""), [meta?.lyrics]);
   const parsedLyricsRef = useRef<ParsedLyricsResult>(parsedLyrics);
   parsedLyricsRef.current = parsedLyrics;
 
@@ -716,12 +679,9 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
     const targetTrackId = file.id;
     const cached = trackCacheRef.current.get(targetTrackId);
 
-    setCurrentTime(0);
-    setSmoothLeadTime(0);
+    updatePlaybackTime(0);
     setDuration(cached?.meta?.duration_secs && cached.meta.duration_secs > 0 ? cached.meta.duration_secs : 0);
     setDraggingTime(null);
-    setActiveCueIdx(-1);
-    setActiveWordIdx(-1);
     setUserScrollingLyrics(false);
     setManualEmptyDesktopOverride(false);
     mobileFlipSnapRef.current = null;
@@ -787,7 +747,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [file.id, captureDesktopFlipSnapshot, putTrackCache]);
+  }, [file.id, captureDesktopFlipSnapshot, putTrackCache, updatePlaybackTime]);
 
   // Quietly prefetch adjacent Next / Prev track metadata & decode cover images so Prev/Next switching is 0ms instant!
   useEffect(() => {
@@ -840,39 +800,6 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
     };
   }, [metaLoading, audioSiblings, currentTrackIdx, file.id, putTrackCache]);
 
-  // Bind live Liricle sync listener to the synchronously parsed lyrics bundle
-  useEffect(() => {
-    rawIndexToCueMapRef.current = lyricsBundle.rawIndexToCueMap;
-    liricleRef.current = lyricsBundle.liricle;
-    setActiveCueIdx(-1);
-    setActiveWordIdx(-1);
-
-    const liricle = lyricsBundle.liricle;
-    if (!liricle) return;
-
-    liricle.on("sync", (line, word) => {
-      if (!line || line.index === undefined) {
-        setActiveCueIdx(-1);
-        setActiveWordIdx(-1);
-        return;
-      }
-      const cueIdx = rawIndexToCueMapRef.current.get(line.index);
-      if (cueIdx !== undefined) {
-        setActiveCueIdx(cueIdx);
-      } else {
-        // Explicit blank timestamp line marks the end of the previous lyric line -> yield cleanly to interlude
-        setActiveCueIdx(-1);
-      }
-      setActiveWordIdx(word?.index ?? -1);
-    });
-
-    return () => {
-      if (liricleRef.current === liricle) {
-        liricleRef.current = null;
-      }
-    };
-  }, [lyricsBundle]);
-
   // Keep playbackRate, defaultPlaybackRate, volume, and muted synced onto HTMLAudioElement
   const playbackRateRef = useRef<number>(playbackRate);
   playbackRateRef.current = playbackRate;
@@ -906,35 +833,22 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
     }
   }, [streamUrl]);
 
-  // Sync Liricle on currentTime updates (also handles immediate seek sync & backwards seek into intro)
-  const syncLyricsToTime = useCallback((t: number, forceContinuous = false) => {
-    setSmoothLeadTime(t);
-    const parsed = parsedLyricsRef.current;
-    if (parsed.mode === "synced" && parsed.cues.length > 0) {
-      if (t + parsed.offsetSecs < parsed.cues[0].time) {
-        setActiveCueIdx(-1);
-        setActiveWordIdx(-1);
-        return;
-      }
-    }
-    const liricle = liricleRef.current;
-    if (!liricle || !liricle.data?.lines?.length) return;
-    try {
-      liricle.sync(t, forceContinuous);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  // Determine whether we are currently inside (or <= 0.6s from entering) an intro/interlude window
-  const effectiveLeadClock = (draggingTime ?? smoothLeadTime) + parsedLyrics.offsetSecs;
+  // A frame can cross the lyric onset before the next audio timeupdate. Resolve
+  // the dots, highlighted line and words from the same offset-adjusted time.
+  const lyricClock = (draggingTime ?? lyricTime) + parsedLyrics.offsetSecs;
   const activeLeadIn = useMemo(
-    () =>
-      parsedLyrics.mode === "synced"
-        ? evaluateLeadInDots(leadInWindows, effectiveLeadClock, playbackRate)
-        : null,
-    [parsedLyrics.mode, leadInWindows, effectiveLeadClock, playbackRate]
+    () => evaluateLeadInDots(leadInWindows, lyricClock, playbackRate),
+    [leadInWindows, lyricClock, playbackRate]
   );
+  const startedIdx = lastStartedIndex(parsedLyrics.cues, lyricClock);
+  const startedCue = parsedLyrics.cues[startedIdx];
+  const ended = startedCue?.explicitEndTime !== undefined && lyricClock >= startedCue.explicitEndTime;
+  const activeCueIdx = activeLeadIn || ended ? -1 : startedIdx;
+  const activeWordIdx = activeCueIdx >= 0 && startedCue.words
+    ? lastStartedIndex(startedCue.words, lyricClock)
+    : -1;
+  // During a blank interval preview the upcoming line, never the track header.
+  const miniCue = parsedLyrics.cues[activeCueIdx >= 0 ? activeCueIdx : startedIdx + 1];
 
   const nearLeadInWindow = useMemo(() => {
     if (parsedLyrics.mode !== "synced" || leadInWindows.length === 0) return false;
@@ -949,7 +863,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
     const tick = () => {
       const el = audioRef.current;
       if (el) {
-        setSmoothLeadTime(el.currentTime);
+        setLyricTime(el.currentTime);
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -1301,10 +1215,9 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
       const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration;
       const clamped = Math.max(0, maxDur > 0 ? Math.min(targetTime, maxDur) : targetTime);
       el.currentTime = clamped;
-      setCurrentTime(clamped);
-      syncLyricsToTime(clamped, true);
+      updatePlaybackTime(clamped);
     },
-    [duration, syncLyricsToTime]
+    [duration, updatePlaybackTime]
   );
 
   const togglePlay = useCallback(() => {
@@ -1332,8 +1245,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
       if (audioSiblings.length <= 1) {
         if (el) {
           el.currentTime = 0;
-          setCurrentTime(0);
-          syncLyricsToTime(0, true);
+          updatePlaybackTime(0);
           const p = el.play();
           if (p && typeof p.catch === "function") p.catch(() => {});
         }
@@ -1363,7 +1275,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
       onSelectFile,
       playMode,
       seekTo,
-      syncLyricsToTime,
+      updatePlaybackTime,
     ]
   );
 
@@ -1372,15 +1284,14 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
       const el = audioRef.current;
       if (el) {
         el.currentTime = 0;
-        setCurrentTime(0);
-        syncLyricsToTime(0, true);
+        updatePlaybackTime(0);
         const p = el.play();
         if (p && typeof p.catch === "function") p.catch(() => {});
       }
       return;
     }
     stepTrack(1, true);
-  }, [playMode, stepTrack, syncLyricsToTime]);
+  }, [playMode, stepTrack, updatePlaybackTime]);
 
   const cyclePlayMode = useCallback(() => {
     const idx = PLAY_MODE_ORDER.indexOf(playMode);
@@ -1555,6 +1466,8 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
   // Capture `audioRef.current` at setup time because React 18 clears ref.current before passive effect cleanups run.
   useEffect(() => {
     const el = audioRef.current;
+    // Strict Mode replays the cleanup on the same node without reapplying its src prop.
+    if (el && streamUrl && !el.hasAttribute("src")) el.src = streamUrl;
     return () => {
       if (el) {
         try {
@@ -1572,17 +1485,9 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
   const progressPct =
     duration > 0 ? Math.min(100, Math.max(0, (displayedTime / duration) * 100)) : 0;
 
-  const activeCue = activeCueIdx >= 0 ? parsedLyrics.cues[activeCueIdx] : null;
-  const nextCue =
-    parsedLyrics.mode === "synced"
-      ? activeCueIdx >= 0
-        ? parsedLyrics.cues[activeCueIdx + 1] ?? null
-        : parsedLyrics.cues[0] ?? null
-      : null;
-
   const handleClickLyricCue = (cue: LyricCue) => {
     setUserScrollingLyrics(false);
-    seekTo(cue.time);
+    seekTo(cue.time - parsedLyrics.offsetSecs);
     const el = audioRef.current;
     if (el && el.paused) {
       const p = el.play();
@@ -2198,7 +2103,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
             {parsedLyrics.cues.map((cue, idx) => {
               const hasLeadWindow = leadInWindowByBeforeCue.has(idx);
               const isLeadActive = activeLeadIn !== null && activeLeadIn.window.beforeCueIdx === idx;
-              const isActive = idx === activeCueIdx && activeLeadIn === null;
+              const isActive = idx === activeCueIdx;
               const isPast =
                 activeLeadIn !== null
                   ? idx < activeLeadIn.window.beforeCueIdx
@@ -2371,16 +2276,8 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
-        onTimeUpdate={(e) => {
-          const t = e.currentTarget.currentTime;
-          setCurrentTime(t);
-          syncLyricsToTime(t, false);
-        }}
-        onSeeked={(e) => {
-          const t = e.currentTarget.currentTime;
-          setCurrentTime(t);
-          syncLyricsToTime(t, true);
-        }}
+        onTimeUpdate={(e) => updatePlaybackTime(e.currentTarget.currentTime)}
+        onSeeked={(e) => updatePlaybackTime(e.currentTarget.currentTime)}
         onEnded={handleTrackEnded}
       />
 
@@ -2630,7 +2527,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
                   </>
                 ) : parsedLyrics.mode === "synced" ? (
                   <span className="truncate max-w-[280px] sm:max-w-[380px]">
-                    {activeCue?.text ?? nextCue?.text ?? t("music.clickViewLyrics")}
+                    {miniCue?.text ?? t("music.clickViewLyrics")}
                   </span>
                 ) : (
                   <span className="truncate max-w-[280px] sm:max-w-[380px] text-zinc-300">
@@ -2908,7 +2805,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
                   </>
                 ) : parsedLyrics.mode === "synced" ? (
                   <span className="truncate max-w-[380px]">
-                    {activeCue?.text ?? nextCue?.text ?? t("music.clickViewLyrics")}
+                    {miniCue?.text ?? t("music.clickViewLyrics")}
                   </span>
                 ) : (
                   <span className="truncate max-w-[380px] text-zinc-300">
@@ -2993,7 +2890,6 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
                   draggingTimeRef.current = val;
                   if (scrubbingRef.current) {
                     setDraggingTime(val);
-                    syncLyricsToTime(val, true);
                   } else {
                     setDraggingTime(null);
                     seekTo(val);

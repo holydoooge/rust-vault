@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { TabStrip, type Tab } from "./TabStrip";
+import { usePaneMotion } from "../hooks/useNavigationMotion";
 
 interface Props<Id extends string> {
   label: string;
@@ -7,16 +8,18 @@ interface Props<Id extends string> {
   active: Id;
   onSelect: (id: Id) => void;
   busy?: boolean;
+  visible?: boolean;
   notices?: ReactNode;
   children: ReactNode;
 }
 
-export function TabbedPage<Id extends string>({ notices, children, ...tabs }: Props<Id>) {
+export function TabbedPage<Id extends string>({ notices, children, visible = true, ...tabs }: Props<Id>) {
   const id = useId();
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (body.current) body.current.scrollTop = 0;
   }, [tabs.active]);
+  usePaneMotion(body, visible ? tabs.active : null);
 
   return (
     <>

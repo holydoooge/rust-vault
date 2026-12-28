@@ -36,7 +36,6 @@ import {
   Check,
   RotateCcw,
   ArrowUpNarrowWide,
-  ArrowDownWideNarrow,
   ArrowLeft,
   Info,
   Menu,
@@ -97,6 +96,7 @@ import { useAppTheme } from "./theme";
 import { useAppDialog } from "./components/AppDialog";
 import { FileDetailsModal } from "./components/FileDetailsPanel";
 import { SidebarFooter } from "./components/SidebarFooter";
+import { MobileNavDrawer } from "./components/MobileNavDrawer";
 import { AnimatedGrid } from "./components/AnimatedGrid";
 import {
   ROOT_WEB_ROUTE,
@@ -124,6 +124,7 @@ import { EntryMetadata, SearchBar, SearchBox } from "./components/LibrarySearch"
 import { TagEditor, type TagTargets } from "./components/TagEditor";
 import { useFolderPath } from "./components/organization/panel";
 import { useVaultListing } from "./hooks/useVaultListing";
+import { usePaneMotion, useSlidingIndicator } from "./hooks/useNavigationMotion";
 import { useVaultSelection } from "./hooks/useVaultSelection";
 
 const loadPreviewModal = () =>
@@ -385,6 +386,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     pages,
     setPage,
     pageScope,
+    displayedPage,
     revealInFolder,
     revealedFileId,
     loadNextPage,
@@ -438,6 +440,11 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     onAuthExpired: handleAuthExpired,
     showToast,
   });
+
+  const sidebarIndicator = useSlidingIndicator("vertical");
+  const drawerTrigger = useRef<HTMLButtonElement>(null);
+  usePaneMotion(workspaceRef, isAuthenticated && libraryOpen && displayedPage !== null
+    ? `${displayedPage}:${viewMode}` : null);
 
   const folderPath = useFolderPath(listing?.all_folders ?? []);
   const selectionShortcutsBlocked = Boolean(
@@ -2845,22 +2852,22 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
             sortDir === "asc" ? t("toolbar.sortAscTitle") : t("toolbar.sortDescTitle")
           }
         >
-          {sortDir === "asc" ? (
-            <ArrowUpNarrowWide className="w-3.5 h-3.5 text-emerald-400" />
-          ) : (
-            <ArrowDownWideNarrow className="w-3.5 h-3.5 text-emerald-400" />
-          )}
+          <ArrowUpNarrowWide aria-hidden="true"
+            className={`size-3.5 text-emerald-400 motion-safe:transition-transform motion-safe:duration-200 ${sortDir === "desc" ? "-scale-y-100" : ""}`} />
         </button>
       </div>
       <button
         type="button"
-        data-view-toggle=""
+        data-view-toggle={viewMode}
         aria-label={t(switchToList ? "toolbar.switchToList" : "toolbar.switchToGrid")}
         title={t(switchToList ? "toolbar.switchToListTitle" : "toolbar.switchToGridTitle")}
         onClick={viewAction.onSelect}
         className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 cursor-pointer transition focus-visible:outline-emerald-500"
       >
-        {viewAction.icon}
+        <span className="rv-view-icons" aria-hidden="true">
+          <List className="size-3.5" />
+          <LayoutGrid className="size-3.5" />
+        </span>
       </button>
     </>
   );
@@ -2887,6 +2894,11 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
       </button>
     </div>
   ) : null;
+
+  const navIndicator = (active: boolean, isDrawer: boolean) => (
+    <span ref={active && !isDrawer ? sidebarIndicator : undefined}
+      aria-hidden="true" className="rv-nav-indicator" />
+  );
 
   const renderSidebarContent = (isDrawer: boolean) => (
     <>
@@ -2944,12 +2956,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
               type="button"
               aria-current={active ? "page" : undefined}
               onClick={() => openLibrary(item.kind, null, !!item.kind || !!kindFilter)}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
-                active
-                  ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
-                  : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent"
-              }`}
+              className="rv-nav-item justify-between"
             >
+              {navIndicator(active, isDrawer)}
               <span className="flex items-center gap-2.5">
                 <Icon className="w-4 h-4" />
                 {item.label}
@@ -3013,12 +3022,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
             }}
             aria-current={libraryOpen && trashMode ? "page" : undefined}
             onClick={openTrash}
-            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
-              libraryOpen && trashMode
-                ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
-                : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent"
-            }`}
+            className="rv-nav-item rv-nav-trash justify-between"
           >
+            {navIndicator(libraryOpen && trashMode, isDrawer)}
             <span className="flex items-center gap-2.5">
               <Trash2 className="w-4 h-4" />
               {t("nav.trash")}
@@ -3037,11 +3043,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           </button>
           <button type="button" aria-current={toolsOpen ? "page" : undefined}
             onClick={() => openWorkspacePage({ kind: "tools" })}
-            className={`mt-1 w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
-              toolsOpen
-                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
-                : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent"
-            }`}>
+            className="rv-nav-item mt-1 gap-2.5">
+            {navIndicator(toolsOpen, isDrawer)}
             <FolderSearch className="w-4 h-4" />
             {t("tools.title")}
             {toolsBusy && <Loader2 className="ml-auto size-3.5 animate-spin text-emerald-400" aria-hidden="true" />}
@@ -3356,22 +3359,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
       </aside>
 
       {/* Mobile Slide-Over Navigation Drawer (< 768px) */}
-      {mobileNavOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("nav.ariaMenu")}
-          className="fixed inset-0 z-40 flex md:hidden"
-        >
-          <div
-            className="fixed inset-0 bg-black/65 backdrop-blur-xs"
-            onClick={() => setMobileNavOpen(false)}
-          />
-          <aside className="rv-sidebar animate-mobile-drawer relative z-10 w-72 max-w-[82vw] h-full border-r border-zinc-800 bg-zinc-950 flex flex-col shadow-2xl">
-            {renderSidebarContent(true)}
-          </aside>
-        </div>
-      )}
+      <MobileNavDrawer open={mobileNavOpen} trigger={drawerTrigger} onClose={() => setMobileNavOpen(false)}>
+        {() => renderSidebarContent(true)}
+      </MobileNavDrawer>
 
       {/* Main Content */}
       <main aria-labelledby={libraryOpen ? undefined : "workspace-title"} className="@container relative flex-1 min-w-0 flex flex-col">
@@ -3384,8 +3374,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           >
             <div className="flex items-center gap-1.5 text-sm min-w-0 flex-1 overflow-x-auto">
               <button
+                ref={drawerTrigger}
                 type="button"
                 data-mobile-menu-btn=""
+                aria-expanded={mobileNavOpen}
                 aria-label={t("nav.openMenu")}
                 title={t("nav.openMenuTitle")}
                 onClick={() => setMobileNavOpen(true)}
@@ -3794,7 +3786,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           <div className={toolsOpen ? "flex flex-col min-h-0 min-w-0 flex-1" : "hidden"} hidden={!toolsOpen}>
             <LazyBoundary initialComponent={LazyFileTools} loader={loadFileTools} loadingText={t("tools.loading")}>
               {(FileToolsPage) => (
-                <FileToolsPage tab={toolTab} onSelect={setToolTab} busy={toolsBusy} setBusy={setToolsBusy}
+                <FileToolsPage visible={toolsOpen} tab={toolTab} onSelect={setToolTab} busy={toolsBusy} setBusy={setToolsBusy}
                   notices={toolsOpen && workspaceNotices}
                   allFolders={listing?.all_folders ?? []} readOnly={readOnly} duplicateSession={duplicateSession}
                   library={library} updateLibrary={updateLibrary} onLocate={locateFile} onChanged={finishFileChange} />
@@ -5359,7 +5351,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
 
       {/* New Folder Dialog */}
       {showNewFolder && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="rv-dialog-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateFolder}
             className="w-full max-w-sm rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4 shadow-2xl"
@@ -5394,7 +5386,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
 
       {/* New Text Dialog */}
       {showNewText && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="rv-dialog-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateText}
             className="w-full max-w-lg rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4 shadow-2xl"
@@ -5443,7 +5435,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
       )}
 
       {showImportOptions && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="rv-dialog-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4 shadow-2xl">
             <div className="flex justify-between items-center gap-2 flex-wrap">
               <h3 className="text-sm font-semibold text-zinc-100">{t("modal.importTitle")}</h3>

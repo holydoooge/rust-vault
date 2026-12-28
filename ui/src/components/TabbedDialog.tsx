@@ -47,7 +47,7 @@ export function TabbedDialog<Id extends string>({
   }, [isDialogOpen, busy, onClose]);
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-5 bg-black/65 backdrop-blur-sm"
+    <div className="rv-dialog-overlay fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-5 bg-black/65 backdrop-blur-sm"
       onMouseDown={(event) => { if (event.target === event.currentTarget && !busy && !isDialogOpen) onClose(); }}>
       <div role="dialog" ref={modal} aria-modal="true" aria-labelledby={id} tabIndex={-1}
         className={`rv-tabbed-dialog flex flex-col w-full min-w-0 max-h-full overflow-hidden rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl text-zinc-100 outline-none ${

@@ -12,6 +12,7 @@ import { SpacePanel } from "./SpacePanel";
 import { useFolderPath, type LocateFile, type PanelProps } from "./panel";
 
 interface Props extends PreferenceProps, Omit<PanelProps, "folderPath"> {
+  visible?: boolean;
   notices?: ReactNode;
   tab: FileToolTab;
   onSelect: (tab: FileToolTab) => void;
@@ -27,13 +28,13 @@ const tabs = [
   { id: "display", label: "display.title", icon: SlidersHorizontal },
 ] as const;
 
-export function FileToolsPage({ tab, onSelect, notices, allFolders, duplicateSession, onLocate,
+export function FileToolsPage({ visible, tab, onSelect, notices, allFolders, duplicateSession, onLocate,
   library, updateLibrary, ...actions }: Props) {
   const { t } = useI18n();
   const folderPath = useFolderPath(allFolders);
 
   return (
-    <TabbedPage label={t("tools.title")} active={tab} busy={actions.busy} onSelect={onSelect} notices={notices}
+    <TabbedPage visible={visible} label={t("tools.title")} active={tab} busy={actions.busy} onSelect={onSelect} notices={notices}
       tabs={tabs.map(item => ({ ...item, label: t(item.label) }))}>
       <DuplicatePanel {...actions} folderPath={folderPath} session={duplicateSession}
         visible={tab === "duplicates"} thumbnails={library.fileThumbnails} onLocate={onLocate} />

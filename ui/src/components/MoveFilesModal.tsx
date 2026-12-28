@@ -49,7 +49,7 @@ export function MoveFilesModal(props: Props) {
   if (!ask || !current) return <DirectoryChooser {...props} />;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3"
+    <div className="rv-dialog-overlay fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3"
       onClick={(e) => { if (e.currentTarget === e.target) onClose(); }}>
       <div role="dialog" aria-modal="true" aria-labelledby={title} ref={modal} tabIndex={-1}
         onKeyDown={(e) => {
@@ -189,7 +189,7 @@ function DirectoryChooser({
     }
   };
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3"
+    <div className="rv-dialog-overlay fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3"
       onClick={() => !submitting && onClose()}>
       <div role="dialog" tabIndex={-1} ref={modal} aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg max-h-[94dvh] flex flex-col gap-3 rounded-2xl bg-zinc-900 border border-zinc-800 p-4 sm:p-5 shadow-2xl">

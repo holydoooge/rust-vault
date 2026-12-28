@@ -329,6 +329,65 @@
   }
 }
 
+/* Only move the highlight. Text, hit areas and keyboard focus stay in place. */
+.rv-nav-item {
+  @apply relative isolate flex w-full cursor-pointer items-center rounded-xl border border-transparent px-3 py-2 text-sm text-zinc-400;
+  @apply hover:bg-zinc-800/60 hover:text-zinc-100 focus-visible:outline-emerald-500 motion-safe:transition-colors;
+}
+
+.rv-nav-item[aria-current] {
+  @apply bg-transparent text-emerald-300;
+}
+
+.rv-nav-trash[aria-current] {
+  @apply text-rose-300;
+}
+
+.rv-nav-indicator {
+  @apply pointer-events-none absolute -inset-px -z-10 rounded-xl border border-emerald-500/25 bg-emerald-500/15;
+}
+
+.rv-nav-trash > .rv-nav-indicator {
+  @apply border-rose-500/30 bg-rose-500/15;
+}
+
+.rv-nav-item:not([aria-current]) > .rv-nav-indicator,
+[aria-selected="false"] > .rv-tab-indicator {
+  visibility: hidden;
+}
+
+/* Keep both glyphs in one cell so an interrupted toggle reverses in place. */
+.rv-view-icons {
+  display: grid;
+}
+
+.rv-view-icons > svg {
+  grid-area: 1 / 1;
+}
+
+[data-view-toggle="grid"] .lucide-layout-grid,
+[data-view-toggle="list"] .lucide-list {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rv-view-icons {
+    transition: transform 150ms ease-out;
+  }
+  [data-view-toggle]:active .rv-view-icons {
+    transform: scale(0.82);
+  }
+  .rv-view-icons > svg {
+    transition: opacity 150ms ease-in-out, transform 230ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  [data-view-toggle="grid"] .lucide-layout-grid {
+    transform: rotate(-32deg) scale(0.6);
+  }
+  [data-view-toggle="list"] .lucide-list {
+    transform: rotate(32deg) scale(0.6);
+  }
+}
+
 .rv-sidebar-row {
   @apply flex h-8 items-center gap-2 rounded-lg px-2 text-zinc-400;
 }
@@ -427,8 +486,19 @@ button.rv-sidebar-row {
   }
 }
 
-.animate-float-dock {
-  animation: floatDockIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+@keyframes rv-shade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rv-dialog-overlay {
+    animation: rv-shade-in 150ms ease-out;
+  }
+  .rv-dialog-overlay > :first-child,
+  .animate-float-dock {
+    animation: floatDockIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
 }
 
 @keyframes searchUnfurl {
@@ -447,17 +517,29 @@ button.rv-sidebar-row {
   animation: searchUnfurl 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@keyframes mobileDrawerIn {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(0);
-  }
+.rv-nav-drawer[aria-hidden="true"] {
+  pointer-events: none;
 }
 
-.animate-mobile-drawer {
-  animation: mobileDrawerIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+@media (prefers-reduced-motion: no-preference) {
+  .rv-nav-drawer > div {
+    transition: opacity 180ms ease-out;
+  }
+  .rv-nav-drawer > aside {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .rv-nav-drawer[aria-hidden="true"] > div {
+    opacity: 0;
+  }
+  .rv-nav-drawer[aria-hidden="true"] > aside {
+    transform: translateX(-100%);
+    transition-timing-function: cubic-bezier(0.4, 0, 0.5, 1);
+    transition-duration: 180ms;
+  }
+  @starting-style {
+    .rv-nav-drawer > div { opacity: 0; }
+    .rv-nav-drawer > aside { transform: translateX(-100%); }
+  }
 }
 
 @keyframes mobileSheetUp {
@@ -1305,6 +1387,8 @@ button.rv-sidebar-row {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .animate-mobile-sheet,
+  .animate-search-unfurl,
   .rv-apple-fade-up,
   .rv-lyrics-exit-right,
   .rv-lyrics-exit-down,

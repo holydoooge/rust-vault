@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { useSlidingIndicator } from "../hooks/useNavigationMotion";
 import { useI18n } from "../i18n";
 
 export interface Tab<Id extends string> {
@@ -21,6 +22,7 @@ interface Props<Id extends string> {
 
 export function TabStrip<Id extends string>({ id, label, tabs, active, onSelect, busy, page }: Props<Id>) {
   const { locale } = useI18n();
+  const indicator = useSlidingIndicator("horizontal");
   // Five settings tabs fit in one row in Chinese. Use two balanced rows
   // for longer labels when the main pane is narrow.
   const fiveTabs = page && tabs.length === 5;
@@ -46,11 +48,13 @@ export function TabStrip<Id extends string>({ id, label, tabs, active, onSelect,
             onSelect?.(tabs[next].id);
             document.getElementById(`${id}-${tabs[next].id}`)?.focus();
           }}
-          className={page ? `relative flex items-center justify-center min-w-0 gap-2 h-11 @min-[520px]:h-12 px-1 ${twoRows ? (index < 3 ? "col-span-2" : "col-span-3") : ""} @min-[520px]:px-3 @min-[700px]:px-4 text-xs @min-[700px]:text-sm font-medium cursor-pointer disabled:cursor-default border-b-2 transition-colors ${
-            active === key ? "text-emerald-300 border-emerald-500" : "text-zinc-400 border-transparent hover:text-zinc-100 hover:bg-zinc-800/40"
+          className={page ? `relative flex items-center justify-center min-w-0 gap-2 h-11 @min-[520px]:h-12 px-1 ${twoRows ? (index < 3 ? "col-span-2" : "col-span-3") : ""} @min-[520px]:px-3 @min-[700px]:px-4 text-xs @min-[700px]:text-sm font-medium cursor-pointer disabled:cursor-default border-b-2 border-transparent motion-safe:transition-colors focus-visible:outline-emerald-500 focus-visible:-outline-offset-4 ${
+            active === key ? "text-emerald-300" : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/40"
           }` : `relative flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-1 py-2 text-[11px] sm:text-xs font-medium cursor-pointer disabled:cursor-default ${
             active === key ? "bg-zinc-800 text-emerald-300 shadow-sm" : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60"
           }`}>
+          {page && <span ref={active === key ? indicator : undefined} aria-hidden="true"
+            className="rv-tab-indicator pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 bg-emerald-500" />}
           <TabIcon className={page ? "hidden @min-[620px]:block size-4 shrink-0" : "hidden md:block size-3.5 shrink-0"} />
           <span className="truncate" title={label}>{label}</span>
           {badge && <span title={badgeTitle} className="absolute top-1 right-1 sm:static size-1.5 rounded-full bg-emerald-400 shrink-0" />}

@@ -148,7 +148,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ref={modal}
           aria-modal="true"
           aria-labelledby="app-confirm-title"
-          className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="rv-dialog-overlay fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) closeWithCancel();
           }}
@@ -219,7 +219,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ref={modal}
           aria-modal="true"
           aria-labelledby="app-prompt-title"
-          className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="rv-dialog-overlay fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) closeWithCancel();
           }}

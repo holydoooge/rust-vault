@@ -553,7 +553,7 @@ export const FileDetailsModal: React.FC<{
       role="dialog"
       aria-modal="true"
       aria-label={t("details.modalTitle")}
-      className="fixed inset-0 z-[90] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      className="rv-dialog-overlay fixed inset-0 z-[90] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

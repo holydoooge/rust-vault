@@ -78,7 +78,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ menu, onClose }) => {
       onMouseDown={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-[100] min-w-[196px] max-w-[min(260px,calc(100vw-16px))] rounded-xl bg-zinc-900/95 backdrop-blur-xl border border-zinc-700/80 shadow-2xl shadow-black/70 py-1.5 select-none"
+      className="animate-float-dock fixed z-[100] min-w-[196px] max-w-[min(260px,calc(100vw-16px))] rounded-xl bg-zinc-900/95 backdrop-blur-xl border border-zinc-700/80 shadow-2xl shadow-black/70 py-1.5 select-none"
     >
       {menu.items.map((item) => {
         if (item.type === "divider") {

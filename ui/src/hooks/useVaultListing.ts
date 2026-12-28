@@ -189,6 +189,11 @@ export function useVaultListing({
   const remoteScope = remoteStart == null ? "" : pageScope;
   const remotePage = remoteStart == null || locate ? 1 : page;
   const remoteLimit = remoteStart == null ? PAGE_SIZE : pageSize;
+  // During a slow LAN request the old rows stay mounted. Only signal a page
+  // change when its result arrives. Searches, sorts and refreshes are in-place.
+  const location = trashMode ? `trash:${trashFolderId}`
+    : `${kindFilter ?? "folder"}:${currentFolderId}:${remotePage}`;
+  const [loadedLocation, setLoadedLocation] = useState<string | null>(null);
 
   const resetListingState = useCallback(() => {
     listingReqSeqRef.current += 1;
@@ -196,6 +201,7 @@ export function useVaultListing({
     loadingMoreRef.current = false;
     pendingTrashMetaRefreshRef.current = false;
     setListLoading(false);
+    setLoadedLocation(null);
     setListing(null);
     // The rollback position also contains the search text and selected labels.
     lastSuccess.current = { scope: "", number: 1 };
@@ -298,7 +304,10 @@ export function useVaultListing({
               stats: metaRes.stats ?? prev?.stats ?? EMPTY_VAULT_STATS,
             }));
           }
-          if (trash) setTrashListing(trash);
+          if (trash) {
+            setTrashListing(trash);
+            setLoadedLocation(location);
+          }
           await restorePendingWebOverlay(trash?.files ?? [], false);
           return { ok: true };
         }
@@ -357,6 +366,7 @@ export function useVaultListing({
           lastSuccess.current = { scope: remoteScope, number };
           readyPageSeqRef.current = reqSeq;
           setListing(nextListing);
+          setLoadedLocation(location);
           setPagedMeta({
             totalFiles: pageRes.total_files,
             hasMore: pageRes.has_more,
@@ -419,6 +429,7 @@ export function useVaultListing({
         ]);
         if (reqSeq !== listingReqSeqRef.current) return { ok: true };
         setListing(data);
+        setLoadedLocation(location);
         if (initialReveal) {
           const rank = sortFiles(data.files, effectiveSortField, sortDir).findIndex((f) => f.id === locate.id);
           const number = rank < 0 ? 1 : Math.floor((rank + data.folders.length) / pageSize) + 1;
@@ -479,6 +490,7 @@ export function useVaultListing({
       remoteStart,
       remoteScope,
       remotePage,
+      location,
       remoteLimit,
       replaceNextWebRouteRef,
       pendingRestorePreviewIdRef,
@@ -774,6 +786,7 @@ export function useVaultListing({
     pages,
     setPage,
     pageScope,
+    displayedPage: loadedLocation === location ? `${location}:${page}` : null,
     revealInFolder,
     revealedFileId: locate && position.found !== undefined ? (position.found ? locate.id : null) : undefined,
     totalItems,

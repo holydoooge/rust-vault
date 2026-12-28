@@ -1815,6 +1815,34 @@ describe("10. Responsive Narrow Header & Collapsible Search Magnifying Glass", (
     );
   });
 
+  it("animates only the arriving category, not old rows, late results or a search refresh", async () => {
+    const user = userEvent.setup();
+    let finishText!: (value: ListingResponse) => void;
+    const pending = new Promise<ListingResponse>(resolve => { finishText = resolve; });
+    mockVaultApi.list.mockImplementation((_folder, kind) => kind === "text" ? pending : Promise.resolve(makeListing()));
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+    const pane = document.querySelector("[data-animated-grid]")!.parentElement!;
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ cancel }));
+    Object.defineProperty(pane, "animate", { value: animate });
+
+    await user.click(screen.getByRole("button", { name: /^文本与笔记/ }));
+    expect(mockVaultApi.list).toHaveBeenCalledWith(null, "text", "");
+    expect(animate).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /^图片/ }));
+    await waitFor(() => expect(animate).toHaveBeenCalledOnce());
+    await act(async () => finishText(makeListing()));
+    fireEvent.change(screen.getByPlaceholderText("搜索名称或标签"), { target: { value: "notes" } });
+    await waitFor(() => expect(mockVaultApi.list).toHaveBeenCalledWith(
+      null, "image", "notes", expect.objectContaining({ scope: "all" })
+    ));
+    expect(animate).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "切换列表视图" }));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(animate).toHaveBeenCalledTimes(2);
+  });
+
   it("switches both ways with one view button and keeps keyboard focus in the library and trash", async () => {
     const user = userEvent.setup();
     renderWithDialog(<App />);
@@ -1827,11 +1855,13 @@ describe("10. Responsive Narrow Header & Collapsible Search Magnifying Glass", (
       }
       const toggle = screen.getByRole("button", { name: /^(切换)?(网格|列表)视图$/ });
       expect(toggle).toHaveAccessibleName("切换列表视图");
+      expect(toggle).toHaveAttribute("data-view-toggle", "grid");
       expect(toggle).toHaveAttribute("title", "切换为详细列表视图");
       await user.click(toggle);
       expect(await screen.findByRole("table")).toBeInTheDocument();
       expect(toggle).toHaveFocus();
       expect(toggle).toHaveAccessibleName("切换网格视图");
+      expect(toggle).toHaveAttribute("data-view-toggle", "list");
       expect(toggle).toHaveAttribute("title", "切换为封面网格视图");
 
       await user.keyboard("{Enter}");

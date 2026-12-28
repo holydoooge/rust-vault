@@ -4,6 +4,8 @@ import remarkGfm from "remark-gfm";
 import {
   ChevronRight,
   ChevronDown,
+  ChevronsUpDown,
+  ChevronsDownUp,
   Copy,
   Check,
   Search,
@@ -283,30 +285,41 @@ const JsonTreeViewer: React.FC<{ content: string; allowComments?: boolean }> = (
 
   return (
     <div className="w-full h-full flex flex-col rounded-2xl bg-zinc-900/90 border border-zinc-800 overflow-hidden shadow-2xl">
-      <div className="px-4 py-2.5 border-b border-zinc-800 bg-zinc-950/60 flex items-center justify-between gap-2 shrink-0">
-        <span className="text-xs text-zinc-400">{t("rich.jsonTreeHint")}</span>
-        <div className="flex items-center gap-1.5">
+      <div className="@container/tools px-4 py-2.5 border-b border-zinc-800 bg-zinc-950/60 flex items-center justify-between gap-2 shrink-0">
+        <span className="text-xs text-zinc-400 truncate" title={t("rich.jsonTreeHint")}>
+          <span className="@min-[45rem]/tools:hidden">JSON</span>
+          <span className="hidden @min-[45rem]/tools:inline">{t("rich.jsonTreeHint")}</span>
+        </span>
+        <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
           <button
             type="button"
+            title={t("rich.expandAll")}
+            aria-label={t("rich.expandAll")}
             onClick={() => setExpandSignal((s) => (s > 0 ? s + 1 : 1))}
             className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 cursor-pointer"
           >
-            {t("rich.expandAll")}
+            <ChevronsUpDown className="size-3.5 @min-[26rem]/tools:hidden" />
+            <span className="hidden @min-[26rem]/tools:inline">{t("rich.expandAll")}</span>
           </button>
           <button
             type="button"
+            title={t("rich.collapseAll")}
+            aria-label={t("rich.collapseAll")}
             onClick={() => setExpandSignal((s) => (s < 0 ? s - 1 : -1))}
             className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 cursor-pointer"
           >
-            {t("rich.collapseAll")}
+            <ChevronsDownUp className="size-3.5 @min-[26rem]/tools:hidden" />
+            <span className="hidden @min-[26rem]/tools:inline">{t("rich.collapseAll")}</span>
           </button>
           <button
             type="button"
+            title={t("rich.copyFormattedJson")}
+            aria-label={copied ? t("common.copied") : t("rich.copyFormattedJson")}
             onClick={handleCopyPretty}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? t("common.copied") : t("rich.copyFormattedJson")}
+            <span className="hidden @min-[26rem]/tools:inline">{copied ? t("common.copied") : t("rich.copyFormattedJson")}</span>
           </button>
         </div>
       </div>
@@ -423,8 +436,8 @@ const CsvTableViewer: React.FC<{ content: string; delimiter: "," | "\t" }> = ({
   };
 
   return (
-    <div className="w-full h-full flex flex-col rounded-2xl bg-zinc-900/90 border border-zinc-800 overflow-hidden shadow-2xl">
-      <div className="px-4 py-2.5 border-b border-zinc-800 bg-zinc-950/60 flex items-center justify-between gap-3 shrink-0">
+    <div className="@container w-full h-full flex flex-col rounded-2xl bg-zinc-900/90 border border-zinc-800 overflow-hidden shadow-2xl">
+      <div className="px-4 py-2.5 border-b border-zinc-800 bg-zinc-950/60 flex flex-col @min-[26rem]:flex-row @min-[26rem]:items-center justify-between gap-2 shrink-0">
         <div className="text-xs text-zinc-400">
           {t("rich.csvStats", {
             filtered: filteredRows.length,
@@ -432,12 +445,13 @@ const CsvTableViewer: React.FC<{ content: string; delimiter: "," | "\t" }> = ({
             cols: headers.length,
           })}
         </div>
-        <div className="relative w-60">
+        <div className="relative min-w-0 @min-[26rem]:w-60">
           <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
+            aria-label={t("rich.csvFilterPlaceholder")}
             placeholder={t("rich.csvFilterPlaceholder")}
             className="w-full rounded-lg bg-zinc-900 border border-zinc-800 focus:border-emerald-500/60 outline-none pl-8 pr-3 py-1 text-xs text-zinc-100"
           />
@@ -573,7 +587,7 @@ const LogViewer: React.FC<{ content: string }> = ({ content }) => {
   return (
     <div className="w-full h-full flex flex-col rounded-2xl bg-zinc-950 border border-zinc-800 overflow-hidden shadow-2xl">
       <div className="px-4 py-2.5 border-b border-zinc-800 bg-zinc-900/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
           {(
             [
               { k: "ALL", label: t("rich.logAll", { count: parsedLines.length }) },
@@ -602,12 +616,13 @@ const LogViewer: React.FC<{ content: string }> = ({ content }) => {
           ))}
         </div>
 
-        <div className="relative w-56">
+        <div className="relative w-56 max-w-full">
           <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label={t("rich.logFilterPlaceholder")}
             placeholder={t("rich.logFilterPlaceholder")}
             className="w-full rounded-lg bg-zinc-950 border border-zinc-800 focus:border-emerald-500/60 outline-none pl-8 pr-3 py-1 text-xs text-zinc-100"
           />
@@ -797,16 +812,19 @@ const CodeHighlightViewer: React.FC<{ content: string; lang: string; label: stri
 
   return (
     <div className="w-full h-full flex flex-col rounded-2xl bg-zinc-950 border border-zinc-800 overflow-hidden shadow-2xl">
-      <div className="px-4 py-2 border-b border-zinc-800 bg-zinc-900/70 flex items-center justify-between gap-2 shrink-0">
-        <div className="text-xs text-zinc-400 flex items-center gap-2">
-          <span className="px-2 py-0.5 rounded bg-zinc-800 text-emerald-300 font-mono text-[11px]">
+      <div className="@container/tools px-4 py-2 border-b border-zinc-800 bg-zinc-900/70 flex items-center justify-between gap-2 shrink-0">
+        <div className="text-xs text-zinc-400 flex min-w-0 items-center gap-2">
+          <span title={label} className="truncate px-2 py-0.5 rounded bg-zinc-800 text-emerald-300 font-mono text-[11px]">
             {label}
           </span>
-          <span>{t("details.linesUnit", { count: lines.length })}</span>
+          <span className="shrink-0">{t("details.linesUnit", { count: lines.length })}</span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
           <button
             type="button"
+            title={t("rich.wordWrap")}
+            aria-label={t("rich.wordWrap")}
+            aria-pressed={wrap}
             onClick={() => setWrap((w) => !w)}
             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs border transition cursor-pointer ${
               wrap
@@ -815,15 +833,17 @@ const CodeHighlightViewer: React.FC<{ content: string; lang: string; label: stri
             }`}
           >
             <WrapText className="w-3.5 h-3.5" />
-            {t("rich.wordWrap")}
+            <span className="hidden @min-[26rem]/tools:inline">{t("rich.wordWrap")}</span>
           </button>
           <button
             type="button"
+            title={t("rich.copyCode")}
+            aria-label={copied ? t("common.copied") : t("rich.copyCode")}
             onClick={handleCopy}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? t("common.copied") : t("rich.copyCode")}
+            <span className="hidden @min-[26rem]/tools:inline">{copied ? t("common.copied") : t("rich.copyCode")}</span>
           </button>
         </div>
       </div>
@@ -873,15 +893,15 @@ const PlainReadingViewer: React.FC<{ content: string; label: string }> = ({ cont
 
   return (
     <div className="w-full h-full flex flex-col rounded-2xl bg-zinc-900/90 border border-zinc-800 overflow-hidden shadow-2xl">
-      <div className="px-4 py-2 border-b border-zinc-800 bg-zinc-950/60 flex items-center justify-between gap-2 shrink-0">
-        <div className="text-xs text-zinc-400">
+      <div className="@container/tools px-4 py-2 border-b border-zinc-800 bg-zinc-950/60 flex items-center justify-between gap-2 shrink-0">
+        <div className="text-xs text-zinc-400 min-w-0">
           {t("rich.readerHeader", {
             label,
             chars: charCount.toLocaleString(),
             lines: paragraphs.length,
           })}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
           <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-lg px-1.5 py-0.5">
             <button
               type="button"
@@ -905,11 +925,13 @@ const PlainReadingViewer: React.FC<{ content: string; label: string }> = ({ cont
           </div>
           <button
             type="button"
+            title={t("rich.copyFullText")}
+            aria-label={copied ? t("common.copied") : t("rich.copyFullText")}
             onClick={handleCopy}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? t("common.copied") : t("rich.copyFullText")}
+            <span className="hidden @min-[26rem]/tools:inline">{copied ? t("common.copied") : t("rich.copyFullText")}</span>
           </button>
         </div>
       </div>

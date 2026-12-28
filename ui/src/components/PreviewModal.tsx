@@ -219,6 +219,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
   const textReadOnly = readOnly || !textEditable;
   const isDirty = file.kind === "text" && !textReadOnly && textContent !== originalText;
+  const textBadge = file.kind === "text" && textLossy ? t("preview.readOnlyBadge")
+    : isDirty ? t("preview.unsavedBadge") : null;
+  // A split JSON editor can have up to ten actions. Give the file name room
+  // before expanding the mode labels, then the longer save/export captions.
+  const modeLabel = "hidden @min-[50rem]/preview:inline";
+  const actionLabel = file.kind === "text" ? "hidden @min-[62rem]/preview:inline" : modeLabel;
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -652,47 +658,41 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     >
       {/* Top Toolbar (hidden cleanly during zero-toast Web Fullscreen) */}
       {!webFullscreen && (
-      <div className="h-14 shrink-0 border-b border-zinc-800/90 bg-zinc-950/90 px-2.5 sm:px-4 flex items-center justify-between gap-2 sm:gap-4">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-emerald-400 shrink-0">
+      <div className="@container/preview h-14 shrink-0 border-b border-zinc-800/90 bg-zinc-950/90 px-2.5 sm:px-4 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="flex flex-1 items-center gap-2 sm:gap-3 min-w-0">
+          <div className="hidden @min-[25rem]/preview:flex size-8 rounded-lg bg-zinc-900 border border-zinc-800 items-center justify-center text-emerald-400 shrink-0">
             {file.kind === "video" && <Film className="w-4 h-4" />}
             {file.kind === "audio" && <Music className="w-4 h-4" />}
             {file.kind === "image" && <ImageIcon className="w-4 h-4" />}
             {file.kind === "text" && <FileText className="w-4 h-4" />}
             {(file.kind === "pdf" || file.kind === "other") && <FileText className="w-4 h-4" />}
           </div>
-          <div className="min-w-0">
-            <div className="text-xs sm:text-sm font-medium text-zinc-100 truncate flex items-center gap-1.5 sm:gap-2">
-              <span className="truncate">{file.name}</span>
+          <div className="@container/summary flex-1 min-w-0">
+            <div className="text-xs sm:text-sm font-medium text-zinc-100 flex flex-wrap @min-[14rem]/summary:flex-nowrap items-center gap-x-1.5 sm:gap-x-2">
+              <span className="w-full @min-[14rem]/summary:w-auto truncate" title={file.name}>{file.name}</span>
               {file.kind === "text" && (
-                <span className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shrink-0">
+                <span className="hidden @min-[19rem]/summary:inline-block text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shrink-0">
                   {textFormat.label}
                 </span>
               )}
               {file.kind === "text" && textEncoding !== "UTF-8" && (
-                <span className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700 shrink-0 font-mono">
+                <span className="hidden @min-[27rem]/summary:inline-block text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700 shrink-0 font-mono">
                   {textEncoding}
                 </span>
               )}
-              {file.kind === "text" && textLossy && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
-                  {t("preview.readOnlyBadge")}
-                </span>
-              )}
-              {isDirty && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
-                  {t("preview.unsavedBadge")}
+              {textBadge && (
+                <span className="text-[10px] leading-4 px-1.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+                  {textBadge}
                 </span>
               )}
             </div>
-            <div className="text-[11px] text-zinc-500 flex items-center gap-1.5 sm:gap-2 truncate">
+            {/* Wrap whole metadata fields beyond a single visible line. A narrow
+                title uses that line for the unsaved/read-only badge instead. */}
+            <div className={`${textBadge ? "hidden @min-[14rem]/summary:flex" : "flex"} h-4 flex-wrap content-start overflow-hidden whitespace-nowrap text-[11px] leading-4 text-zinc-500 gap-x-2`}>
               {file.kind === "image" && currentIdx >= 0 && sameKindList.length > 1 && (
-                <>
-                  <span className="shrink-0 tabular-nums">{currentIdx + 1} / {sameKindList.length}</span>
-                  <span>·</span>
-                </>
+                <span className="shrink-0 tabular-nums">{currentIdx + 1} / {sameKindList.length}</span>
               )}
-              <span className="shrink-0">{formatBytes(file.size)}</span>
+              <span className="shrink-0 not-first:before:content-['·'] not-first:before:mr-2">{formatBytes(file.size)}</span>
               {file.kind === "video" && (videoResolution || videoQuality) && (
                 <span
                   className="shrink-0"
@@ -704,10 +704,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   {videoResolution}{videoQuality}
                 </span>
               )}
-              <span className="hidden sm:inline">·</span>
-              <span className="hidden sm:inline shrink-0">{formatDate(file.updated_at)}</span>
-              <span className="hidden md:inline">·</span>
-              <span className="hidden md:inline-flex items-center gap-1 text-emerald-400/80">
+              <span className="shrink-0 before:content-['·'] before:mr-2">{formatDate(file.updated_at)}</span>
+              <span className="shrink-0 inline-flex items-center gap-1 text-emerald-400/80 before:content-['·'] before:mr-1 before:text-zinc-500">
                 <ShieldCheck className="w-3 h-3" />
                 {t("preview.memoryStreamHint")}
               </span>
@@ -715,13 +713,14 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 @min-[25rem]/preview:gap-1.5 sm:gap-2 shrink-0 whitespace-nowrap *:min-h-[1.875rem]">
           {/* Universal Text View Mode Toggle */}
           {file.kind === "text" && (
-            <div className="flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
+            <div className="flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-lg p-0.5 *:min-h-6">
               <button
                 type="button"
                 aria-label={t("preview.richPreview")}
+                aria-pressed={textMode === "preview"}
                 title={t("preview.richPreview")}
                 onClick={() => setTextMode("preview")}
                 className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
@@ -731,11 +730,14 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 }`}
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{t("preview.richPreview")}</span>
+                <span className={modeLabel}>{t("preview.richPreview")}</span>
               </button>
               {!textReadOnly && textFormat.supportsSplit && (
                 <button
                   type="button"
+                  aria-label={t("preview.splitView")}
+                  title={t("preview.splitView")}
+                  aria-pressed={textMode === "split"}
                   onClick={() => setTextMode("split")}
                   className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
                     textMode === "split"
@@ -744,12 +746,13 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   }`}
                 >
                   <Columns2 className="w-3.5 h-3.5" />
-                  {t("preview.splitView")}
+                  <span className={modeLabel}>{t("preview.splitView")}</span>
                 </button>
               )}
               <button
                 type="button"
                 aria-label={textReadOnly ? t("preview.source") : t("preview.edit")}
+                aria-pressed={textMode === "edit"}
                 title={textReadOnly ? t("preview.viewSourceTitle") : t("preview.editTextTitle")}
                 onClick={() => setTextMode("edit")}
                 className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
@@ -759,7 +762,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 }`}
               >
                 <Code2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">
+                <span className={modeLabel}>
                   {textReadOnly ? t("preview.source") : t("preview.edit")}
                 </span>
               </button>
@@ -779,7 +782,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 title={t("preview.prettifyTitle")}
               >
                 <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden sm:inline">{t("preview.prettify")}</span>
+                <span className={actionLabel}>{t("preview.prettify")}</span>
               </button>
             )}
 
@@ -799,7 +802,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               ) : (
                 <Save className="w-3.5 h-3.5" />
               )}
-              <span className="hidden sm:inline">
+              <span className={actionLabel}>
                 {savedNotice ? t("preview.savedEncrypted") : t("preview.saveEncryptedShortcut")}
               </span>
             </button>
@@ -815,12 +818,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
                   setPlaybackRate(next);
                 }}
-                className="sm:hidden px-2 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-emerald-300 cursor-pointer"
+                className="@min-[46rem]/preview:hidden px-2 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-emerald-300 cursor-pointer"
                 title={t("preview.playbackSpeedTitle")}
               >
                 {playbackRate}x
               </button>
-              <div className="hidden sm:flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
+              <div className="hidden @min-[46rem]/preview:flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
                 {[0.75, 1, 1.25, 1.5, 2].map((rate) => (
                   <button
                     key={rate}
@@ -914,7 +917,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             title={t("preview.detailsTitle")}
           >
             <Info className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{t("preview.details")}</span>
+            <span className={actionLabel}>{t("preview.details")}</span>
           </button>
 
           {isDesktop && canCopyImage && (
@@ -937,7 +940,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              <span className="hidden sm:inline">
+              <span className={actionLabel}>
                 {copiedImageNotice ? t("common.copied") : t("preview.copyImage")}
               </span>
             </button>
@@ -952,13 +955,14 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               title={t("preview.exportTitle")}
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{t("common.export")}</span>
+              <span className={actionLabel}>{t("common.export")}</span>
             </button>
           )}
 
           <button
             type="button"
             aria-label={t("preview.closeAria")}
+            title={t("preview.closeAria")}
             onClick={() => void requestClose()}
             className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
           >
@@ -1007,7 +1011,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               ? "relative z-0 isolate p-0 overflow-hidden"
               : file.kind === "image" || file.kind === "video"
                 ? "relative z-0 isolate p-2 sm:pt-4 overflow-hidden [container-type:size]"
-                : "relative z-0 isolate p-2 sm:p-4 overflow-auto"
+                : "@container/stage relative z-0 isolate p-2 sm:p-4 overflow-auto"
         } ${showInfo ? "pointer-events-none md:pointer-events-auto" : ""}`}
       >
         {file.kind === "image" ? (
@@ -1128,7 +1132,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           </LazyBoundary>
         ) : file.kind === "text" ? (
           textMode === "preview" ? (
-            <div className="w-full max-w-5xl h-full">
+            <div className="w-full min-w-0 max-w-5xl h-full">
               <LazyBoundary
                 initialComponent={LazyTextRichViewer}
                 loader={loadTextRichViewer}
@@ -1139,7 +1143,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               </LazyBoundary>
             </div>
           ) : textMode === "split" ? (
-            <div className="w-full max-w-6xl h-full grid grid-cols-2 gap-4">
+            <div className="w-full min-w-0 max-w-6xl h-full grid grid-cols-1 grid-rows-2 @min-[40rem]/stage:grid-cols-2 @min-[40rem]/stage:grid-rows-1 gap-4">
               <textarea
                 value={textContent}
                 onChange={(e) => {
@@ -1147,10 +1151,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 }}
                 readOnly={textReadOnly}
                 spellCheck={false}
-                className="w-full h-full rounded-2xl bg-zinc-900/90 border border-zinc-800 focus:border-emerald-500/50 outline-none p-5 font-mono text-sm leading-relaxed text-zinc-100 resize-none shadow-inner"
+                className="w-full min-w-0 min-h-0 h-full rounded-2xl bg-zinc-900/90 border border-zinc-800 focus:border-emerald-500/50 outline-none p-5 font-mono text-sm leading-relaxed text-zinc-100 resize-none shadow-inner"
                 placeholder={t("preview.editorPlaceholder")}
               />
-              <div className="w-full h-full min-h-0">
+              <div className="w-full min-w-0 h-full min-h-0">
                 <LazyBoundary
                   initialComponent={LazyTextRichViewer}
                   loader={loadTextRichViewer}

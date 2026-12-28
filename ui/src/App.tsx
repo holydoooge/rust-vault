@@ -116,6 +116,7 @@ import { renameSelection, splitFilename } from "./rename";
 import type { DuplicateSession } from "./components/organization/duplicateReview";
 import type { SortDirection, SortField } from "./sorting";
 import { ListingDetails, ListingHeaders, SortSelector } from "./components/ListingColumns";
+import { BatchAction, TrashItemActions } from "./components/ListingActions";
 import { PageBar, thumbnailStyle } from "./components/BrowsingPreferences";
 import { useLibraryPreferences } from "./hooks/useLibraryPreferences";
 import { useSessionPolling } from "./hooks/useSessionPolling";
@@ -4013,27 +4014,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                             </div>
                           </div>
                           {!readOnly && (
-                            <div
-                              className="flex items-center gap-1.5 pt-2 border-t border-zinc-800/70"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleRestoreFolder(info)}
-                                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-medium text-emerald-300 whitespace-nowrap transition cursor-pointer"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                                {t("common.restore")}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handlePurgeFolder(info)}
-                                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs font-medium text-rose-300 whitespace-nowrap transition cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                {t("common.deletePermanently")}
-                              </button>
-                            </div>
+                            <TrashItemActions card
+                              onRestore={() => handleRestoreFolder(info)}
+                              onDelete={() => handlePurgeFolder(info)}
+                            />
                           )}
                         </div>
                       );
@@ -4106,27 +4090,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                             </div>
                           </div>
                           {!readOnly && (
-                            <div
-                              className="flex items-center gap-1.5 pt-2 border-t border-zinc-800/70"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleRestoreFile(file)}
-                                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-medium text-emerald-300 whitespace-nowrap transition cursor-pointer"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                                {t("common.restore")}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handlePurgeFile(file)}
-                                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs font-medium text-rose-300 whitespace-nowrap transition cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                {t("common.deletePermanently")}
-                              </button>
-                            </div>
+                            <TrashItemActions card
+                              onRestore={() => handleRestoreFile(file)}
+                              onDelete={() => handlePurgeFile(file)}
+                            />
                           )}
                         </div>
                       );
@@ -4250,24 +4217,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                                       onClick={(e) => openMenuAtButton(e, (ev) => openTrashFolderContextMenu(ev, info))}>
                                       <MoreVertical className="w-4 h-4" />
                                     </button>
-                                    <div className="hidden @min-[720px]:inline-flex items-center justify-end gap-1.5 flex-nowrap">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRestoreFolder(info)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-emerald-300 font-medium whitespace-nowrap shrink-0 transition cursor-pointer"
-                                    >
-                                      <RotateCcw className="w-3 h-3 shrink-0" />
-                                      {t("common.restore")}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handlePurgeFolder(info)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 font-medium whitespace-nowrap shrink-0 transition cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3 h-3 shrink-0" />
-                                      {t("common.deletePermanently")}
-                                    </button>
-                                    </div>
+                                    <TrashItemActions
+                                      onRestore={() => handleRestoreFolder(info)}
+                                      onDelete={() => handlePurgeFolder(info)}
+                                    />
                                   </>
                                 )}
                               </td>
@@ -4349,24 +4302,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                                       onClick={(e) => openMenuAtButton(e, (ev) => openTrashFileContextMenu(ev, file))}>
                                       <MoreVertical className="w-4 h-4" />
                                     </button>
-                                    <div className="hidden @min-[720px]:inline-flex items-center justify-end gap-1.5 flex-nowrap">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRestoreFile(file)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-emerald-300 font-medium whitespace-nowrap shrink-0 transition cursor-pointer"
-                                    >
-                                      <RotateCcw className="w-3 h-3 shrink-0" />
-                                      {t("common.restore")}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handlePurgeFile(file)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 font-medium whitespace-nowrap shrink-0 transition cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3 h-3 shrink-0" />
-                                      {t("common.deletePermanently")}
-                                    </button>
-                                    </div>
+                                    <TrashItemActions
+                                      onRestore={() => handleRestoreFile(file)}
+                                      onDelete={() => handlePurgeFile(file)}
+                                    />
                                   </>
                                 )}
                               </td>
@@ -5135,9 +5074,16 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
             >
               <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300 whitespace-nowrap">
                 <CheckSquare className="w-4 h-4 shrink-0" />
-                {selectedCount > 0
-                  ? t("batch.selectedPrefix", { summary: selectedSummaryText })
-                  : t("batch.modeLabel")}
+                {selectedCount > 0 ? (
+                  <>
+                    <span className="@min-[26rem]:hidden" title={selectedSummaryText}>
+                      {t("batch.selectedPrefix", { summary: t("common.itemCount", { count: selectedCount }) })}
+                    </span>
+                    <span className="hidden @min-[26rem]:inline">
+                      {t("batch.selectedPrefix", { summary: selectedSummaryText })}
+                    </span>
+                  </>
+                ) : t("batch.modeLabel")}
               </span>
               <button
                 type="button"
@@ -5149,101 +5095,47 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                   : partialSelection ? selectLoadedLabel : t("batch.selectAllCount", { count: totalSelectableCount })}
               </button>
 
-              {selectedCount === 0 ? (
-                <span className="hidden sm:inline text-[11px] text-zinc-400 whitespace-nowrap">
+              {selectedCount === 0 && (
+                <span className="hidden @min-[62rem]:inline text-[11px] text-zinc-400 whitespace-nowrap">
                   {t("batch.shortcutHint")}
                 </span>
-              ) : (
-                <>
-                  <span className="w-px h-4 bg-zinc-700/80 shrink-0" aria-hidden="true" />
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {trashMode ? (
-                      !readOnly && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={batchBusy}
-                            onClick={handleBatchRestore}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium whitespace-nowrap transition cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                            {t("batch.restore")}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={batchBusy}
-                            onClick={handleBatchPurge}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-medium whitespace-nowrap transition cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                            {t("batch.purge")}
-                          </button>
-                        </>
-                      )
-                    ) : (
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {selectedCount > 0 && (trashMode ? (
+                  !readOnly && (
+                    <>
+                      <BatchAction icon={RotateCcw} tone="restore" label={t("batch.restore")}
+                        disabled={batchBusy} onClick={handleBatchRestore} />
+                      <BatchAction icon={Trash2} tone="danger" label={t("batch.purge")}
+                        disabled={batchBusy} onClick={handleBatchPurge} />
+                    </>
+                  )
+                ) : (
+                  <>
+                    {!readOnly && (
                       <>
-                        {!readOnly && selectedCount > 0 && (
-                          <button
-                            type="button"
-                            disabled={batchBusy}
-                            onClick={handleBatchMoveOpen}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700 text-zinc-100 font-medium whitespace-nowrap transition cursor-pointer"
-                          >
-                            <FolderInput className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            {t("list.moveToFolder")}
-                          </button>
-                        )}
-                        {!readOnly && selectedCount > 0 && (
-                          <button type="button" disabled={batchBusy} onClick={handleBatchTagsOpen}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700 text-zinc-100 font-medium whitespace-nowrap transition cursor-pointer disabled:opacity-50">
-                            <Tags className="size-3.5 text-emerald-400 shrink-0" />
-                            {t("tags.edit")}
-                          </button>
-                        )}
-                        {!readOnly && (
-                          <button type="button" disabled={batchBusy} onClick={handleBatchRenameOpen}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700 text-zinc-100 font-medium whitespace-nowrap transition cursor-pointer disabled:opacity-50">
-                            <Pencil className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            {t("rename.batch")}
-                          </button>
-                        )}
-                        {isDesktop && selectedCount > 0 && (
-                          <button
-                            type="button"
-                            disabled={batchBusy || exporting}
-                            onClick={handleBatchExport}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700 text-zinc-100 font-medium whitespace-nowrap transition cursor-pointer disabled:opacity-50"
-                          >
-                            <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            {t("batch.export")}
-                          </button>
-                        )}
-                        {!readOnly && (
-                          <button
-                            type="button"
-                            disabled={batchBusy}
-                            onClick={handleBatchDelete}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 disabled:opacity-50 text-white font-medium whitespace-nowrap transition cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                            {t("batch.trash")}
-                          </button>
-                        )}
+                        <BatchAction icon={FolderInput} label={t("list.moveToFolder")}
+                          disabled={batchBusy} onClick={handleBatchMoveOpen} />
+                        <BatchAction icon={Tags} label={t("tags.edit")}
+                          disabled={batchBusy} onClick={handleBatchTagsOpen} />
+                        <BatchAction icon={Pencil} label={t("rename.batch")}
+                          disabled={batchBusy} onClick={handleBatchRenameOpen} />
                       </>
                     )}
-                  </div>
-                </>
-              )}
-
-              <button
-                type="button"
-                onClick={clearSelection}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-zinc-800/70 hover:bg-zinc-700/80 border border-zinc-700/70 text-zinc-300 hover:text-zinc-100 whitespace-nowrap transition cursor-pointer"
-                title={t("toolbar.exitMultiSelectTitle")}
-              >
-                <X className="w-3.5 h-3.5 shrink-0" />
-                {selectedCount > 0 ? t("batch.clearSelection") : t("toolbar.exitMultiSelect")}
-              </button>
+                    {isDesktop && (
+                      <BatchAction icon={Download} label={t("batch.export")}
+                        disabled={batchBusy || exporting} onClick={handleBatchExport} />
+                    )}
+                    {!readOnly && (
+                      <BatchAction icon={Trash2} tone="danger" label={t("batch.trash")}
+                        disabled={batchBusy} onClick={handleBatchDelete} />
+                    )}
+                  </>
+                ))}
+                <BatchAction icon={X} tone="clear" title={t("toolbar.exitMultiSelectTitle")}
+                  label={selectedCount > 0 ? t("batch.clearSelection") : t("toolbar.exitMultiSelect")}
+                  onClick={clearSelection} />
+              </div>
             </div>
           </div>
         )}

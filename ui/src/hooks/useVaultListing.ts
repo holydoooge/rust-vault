@@ -44,7 +44,8 @@ export interface PagedListingMeta {
   nextCursor: string | null;
   previousCursor?: string | null;
   loadingMore: boolean;
-  serverSorted: boolean;
+  /** Sort applied to the displayed page, which can lag behind the toolbar. */
+  serverSort: { field: ListSortField; dir: SortDirection } | null;
   revision: number | null;
 }
 
@@ -53,7 +54,7 @@ export const INITIAL_PAGED_META: PagedListingMeta = {
   hasMore: false,
   nextCursor: null,
   loadingMore: false,
-  serverSorted: false,
+  serverSort: null,
   revision: null,
 };
 
@@ -145,7 +146,8 @@ export function useVaultListing({
   const apiSortField: ListSortField =
     effectiveSortField === "deleted_at" ? "updated_at" : effectiveSortField;
   const hasPagedApi = typeof vaultApi.listPaged === "function";
-  const serverSortKey = hasPagedApi && !trashMode ? `${apiSortField}:${sortDir}` : "";
+  const requestedSort = useMemo(() => hasPagedApi && !trashMode
+    ? { field: apiSortField, dir: sortDir } : null, [hasPagedApi, trashMode, apiSortField, sortDir]);
 
   // The first page, infinite scroll, and media navigation must share one query.
   const criteria = useMemo(() => ({
@@ -313,17 +315,14 @@ export function useVaultListing({
         }
 
         const initialReveal = locate && currentPosition.current.found === undefined;
-        if (usePaged && !trashMode) {
+        if (usePaged && requestedSort) {
           const requestedPage = locate ? currentPosition.current.number : remotePage;
-          const [reqSortField, reqSortDir] = (
-            serverSortKey ? serverSortKey.split(":") : ["updated_at", "desc"]
-          ) as [ListSortField, SortDirection];
           const fetchPage = (folderIdArg: string | null) =>
             vaultApi.listPaged({
               ...criteria,
               folder_id: folderIdArg,
-              sort_field: reqSortField,
-              sort_dir: reqSortDir,
+              sort_field: requestedSort.field,
+              sort_dir: requestedSort.dir,
               limit: remoteLimit,
               ...(remoteStart != null && { page_start: (requestedPage - 1) * remoteLimit }),
               ...(initialReveal && { locate_file_id: locate.id }),
@@ -373,7 +372,7 @@ export function useVaultListing({
             nextCursor: pageRes.next_cursor ?? null,
             previousCursor: pageRes.previous_cursor ?? null,
             loadingMore: false,
-            serverSorted: true,
+            serverSort: requestedSort,
             revision: pageRes.revision,
           });
           if (
@@ -485,7 +484,7 @@ export function useVaultListing({
       trashMode,
       trashFolderId,
       setTrashFolderId,
-      serverSortKey,
+      requestedSort,
       locate,
       remoteStart,
       remoteScope,
@@ -519,7 +518,7 @@ export function useVaultListing({
     if (readyPageSeqRef.current !== listingReqSeqRef.current) return;
     const meta = pagedMetaRef.current;
     const cursor = before ? meta.previousCursor : meta.nextCursor;
-    if (!meta.serverSorted || !cursor || (!before && !meta.hasMore)) return;
+    if (!meta.serverSort || !cursor || (!before && !meta.hasMore)) return;
     if (loadingMoreRef.current) return;
 
     const baseSeq = listingReqSeqRef.current;
@@ -528,13 +527,10 @@ export function useVaultListing({
     setPagedMeta((prev) => ({ ...prev, loadingMore: true }));
 
     try {
-      const [reqSortField, reqSortDir] = (
-        serverSortKey ? serverSortKey.split(":") : ["updated_at", "desc"]
-      ) as [ListSortField, SortDirection];
       const res = await vaultApi.listPaged({
         ...criteria,
-        sort_field: reqSortField,
-        sort_dir: reqSortDir,
+        sort_field: meta.serverSort.field,
+        sort_dir: meta.serverSort.dir,
         limit: PAGE_SIZE,
         cursor,
         include_meta: false,
@@ -565,7 +561,7 @@ export function useVaultListing({
           hasMore: res.has_more,
           nextCursor: res.next_cursor ?? null,
           loadingMore: false,
-          serverSorted: true,
+          serverSort: meta.serverSort,
           revision: res.revision,
         });
         return;
@@ -599,7 +595,7 @@ export function useVaultListing({
         previousCursor: before ? res.previous_cursor ?? null : meta.previousCursor,
         nextCursor: before ? meta.nextCursor : res.next_cursor ?? null,
         loadingMore: false,
-        serverSorted: true,
+        serverSort: meta.serverSort,
         revision: res.revision,
       });
     } catch (err) {
@@ -623,7 +619,6 @@ export function useVaultListing({
     isAuthenticated,
     continuous,
     trashMode,
-    serverSortKey,
     refreshListing,
     criteria,
     onAuthExpired,
@@ -646,19 +641,24 @@ export function useVaultListing({
     return chain;
   }, [listing, currentFolderId]);
 
+  // Apply the folder order and trigger the grid transition in the same render
+  // as the sorted files. Local listings and trash need no server round trip.
+  const displayedSort = !trashMode && pagedMeta.serverSort;
+  const displayedField = displayedSort ? displayedSort.field : effectiveSortField;
+  const displayedDir = displayedSort ? displayedSort.dir : sortDir;
   const sortedFolders = useMemo(
     () =>
       listing
-        ? sortFolders(listing.folders, listing.folder_summaries, effectiveSortField, sortDir)
+        ? sortFolders(listing.folders, listing.folder_summaries, displayedField, displayedDir)
         : [],
-    [listing, effectiveSortField, sortDir]
+    [listing, displayedField, displayedDir]
   );
 
   const sortedFiles = useMemo(() => {
     if (!listing) return [];
-    if (pagedMeta.serverSorted) return listing.files;
+    if (pagedMeta.serverSort) return listing.files;
     return sortFiles(listing.files, effectiveSortField, sortDir);
-  }, [listing, pagedMeta.serverSorted, effectiveSortField, sortDir]);
+  }, [listing, pagedMeta.serverSort, effectiveSortField, sortDir]);
 
   const sortedTrashFolders = useMemo(
     () => (trashListing ? sortTrashFolders(trashListing.folders, sortField, sortDir) : []),
@@ -677,7 +677,7 @@ export function useVaultListing({
   // Files and folders share a page, with folders occupying the first slots.
   // The server already returns the right file slice for indexed pages.
   const totalDisplayedFiles = trashMode ? sortedTrashFiles.length : sortedFiles.length;
-  const totalKnownFiles = !trashMode && pagedMeta.serverSorted
+  const totalKnownFiles = !trashMode && pagedMeta.serverSort
     ? Math.max(pagedMeta.totalFiles, totalDisplayedFiles) : totalDisplayedFiles;
   const folderCount = trashMode ? sortedTrashFolders.length : sortedFolders.length;
   const totalItems = totalKnownFiles + folderCount;
@@ -695,8 +695,8 @@ export function useVaultListing({
   );
   const visibleFiles = useMemo(
     () => continuous ? sortedFiles.slice(0, visibleLimit)
-      : pagedMeta.serverSorted ? sortedFiles : sortedFiles.slice(localStart, localEnd),
-    [sortedFiles, continuous, visibleLimit, pagedMeta.serverSorted, localStart, localEnd]
+      : pagedMeta.serverSort ? sortedFiles : sortedFiles.slice(localStart, localEnd),
+    [sortedFiles, continuous, visibleLimit, pagedMeta.serverSort, localStart, localEnd]
   );
   const visibleTrashFiles = useMemo(
     () => continuous ? sortedTrashFiles.slice(0, visibleLimit) : sortedTrashFiles.slice(localStart, localEnd),
@@ -706,7 +706,7 @@ export function useVaultListing({
     if (!listLoading && !continuous && page > pages) setPage(pages);
   }, [page, pages, setPage, continuous, listLoading]);
   const hasMoreLocalFiles = continuous && visibleLimit < totalDisplayedFiles;
-  const pageReady = !trashMode && !listLoading && pagedMeta.serverSorted &&
+  const pageReady = !trashMode && !listLoading && !!pagedMeta.serverSort &&
     readyPageSeqRef.current === listingReqSeqRef.current;
   const hasMoreRemoteFiles = pageReady && pagedMeta.hasMore;
   const previousCursor = pageReady ? pagedMeta.previousCursor ?? null : null;
@@ -781,6 +781,7 @@ export function useVaultListing({
     visibleLimit,
     loadMoreRef,
     effectiveSortField,
+    displayedSortKey: `${displayedField}-${displayedDir}`,
     breadcrumbs,
     page,
     pages,

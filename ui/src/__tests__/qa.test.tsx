@@ -6235,6 +6235,57 @@ describe("26. Stage 3: PERF-2 Paged Listing, Sorting Module & Trash Fetch Optimi
     ]);
   });
 
+  it("animates files and folders together on every sort response, including a mid-flight reversal", async () => {
+    const files = [makePageFile("a", "a.txt"), makePageFile("b", "b.txt")];
+    const folders = ["a", "b"].map(id => ({ ...sampleFolder, id, name: id }));
+    const page = { ...makeListing(), folders, all_folders: folders, files, total_files: 2, revision: 1, has_more: false };
+    let finish!: () => void;
+    const requests = vi.fn((q: PagedListingQuery) =>
+      new Promise<PagedListingResponse>(resolve => {
+        finish = () => resolve({ ...page, files: q.sort_dir === "desc" ? [...files].reverse() : files });
+      })
+    ).mockResolvedValueOnce(page);
+    (mockVaultApi as Record<string, unknown>).listPaged = requests;
+
+    // jsdom has no layout engine. Give each card a 100px slot and control
+    // animation progress independently of React's intermediate renders.
+    const left = vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.flipKey ? Array.from(this.parentElement!.children).indexOf(this) * 100 : 0;
+    });
+    const starts = new Map<string, string>();
+    let progress = 1;
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLDivElement.prototype, "animate");
+    Object.defineProperty(HTMLDivElement.prototype, "animate", {
+      configurable: true,
+      value(this: HTMLDivElement, frames: Keyframe[]) {
+        if (this.dataset.flipKey) starts.set(this.dataset.flipKey, String(frames[0].transform));
+        return { cancel: vi.fn(), effect: { getComputedTiming: () => ({ progress }) } };
+      },
+    });
+    try {
+      renderWithDialog(<App />);
+      await screen.findByTitle("a.txt");
+      const order = () => Array.from(document.querySelectorAll<HTMLElement>("[data-flip-key]"), e => e.dataset.flipKey);
+      for (const [index, dx] of [-100, 100, -100, 50].entries()) {
+        starts.clear();
+        progress = index === 3 ? 0.5 : 1;
+        const previous = order();
+        fireEvent.click(screen.getByTitle(/点击切换[升降]序/));
+        expect(requests).toHaveBeenCalledTimes(index + 2);
+        expect(order()).toEqual(previous);
+        expect(starts.size).toBe(0);
+        await act(async () => finish());
+        expect(starts.size).toBe(4);
+        expect(starts.get("folder-a")).toContain(`translate3d(${dx}px,`);
+        expect(starts.get("file-a")).toContain(`translate3d(${dx}px,`);
+      }
+    } finally {
+      left.mockRestore();
+      if (descriptor) Object.defineProperty(HTMLDivElement.prototype, "animate", descriptor);
+      else Reflect.deleteProperty(HTMLDivElement.prototype, "animate");
+    }
+  });
+
   it("PERF-2: paginates via keyset cursor, supports cross-page Shift/Ctrl+A selection, and recovers on revision_changed", async () => {
     useContinuousPages();
     const user = userEvent.setup();

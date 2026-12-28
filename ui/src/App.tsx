@@ -398,6 +398,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     visibleLimit,
     loadMoreRef,
     effectiveSortField,
+    displayedSortKey,
     breadcrumbs,
     sortedFolders,
     sortedFiles,
@@ -3922,7 +3923,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                 {viewMode === "grid" ? (
                   <AnimatedGrid
                     scopeKey={`trash-${trashFolderId ?? "root"}`}
-                    layoutTrigger={`${sortField}-${sortDir}`}
+                    layoutTrigger={displayedSortKey}
                     className="grid grid-cols-1 @min-[460px]:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3"
                   >
                     {sortedTrashFolders.map((info) => {
@@ -4440,7 +4441,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           ) : listing && viewMode === "grid" ? (
             <AnimatedGrid
               scopeKey={`main-${currentFolderId ?? "root"}-${kindFilter ?? "all"}`}
-              layoutTrigger={`${effectiveSortField}-${sortDir}`}
+              layoutTrigger={displayedSortKey}
               className="grid grid-cols-2 @min-[480px]:grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2.5 sm:gap-3.5"
             >
               {/* Folders */}

@@ -1346,8 +1346,9 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
     await screen.findByTitle("secret_diary.md");
 
     // Switch Recycle Bin to List View
-    const listViewBtn = screen.getByRole("button", { name: "列表视图" });
-    await user.click(listViewBtn);
+    const viewToggle = screen.getByRole("button", { name: "切换列表视图" });
+    await user.click(viewToggle);
+    expect(viewToggle).toHaveAccessibleName("切换网格视图");
 
     // Table headers and rows must render in Recycle Bin List View!
     const table = await screen.findByRole("table");
@@ -1812,6 +1813,33 @@ describe("10. Responsive Narrow Header & Collapsible Search Magnifying Glass", (
     await waitFor(() =>
       expect(document.querySelector("[data-compact-search-overlay]")).toBeNull()
     );
+  });
+
+  it("switches both ways with one view button and keeps keyboard focus in the library and trash", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    await screen.findByTitle("notes.md");
+
+    for (const trash of [false, true]) {
+      if (trash) {
+        await user.click(screen.getByRole("button", { name: /^回收站/ }));
+        await screen.findByTitle("OldPhotos");
+      }
+      const toggle = screen.getByRole("button", { name: /^(切换)?(网格|列表)视图$/ });
+      expect(toggle).toHaveAccessibleName("切换列表视图");
+      expect(toggle).toHaveAttribute("title", "切换为详细列表视图");
+      await user.click(toggle);
+      expect(await screen.findByRole("table")).toBeInTheDocument();
+      expect(toggle).toHaveFocus();
+      expect(toggle).toHaveAccessibleName("切换网格视图");
+      expect(toggle).toHaveAttribute("title", "切换为封面网格视图");
+
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(document.querySelector("[data-animated-grid]")).toBeInTheDocument();
+      expect(toggle).toHaveFocus();
+      expect(toggle).toHaveAccessibleName("切换列表视图");
+    }
   });
 
   it("renders fluid auto-fill AnimatedGrid with stable data-flip-key attributes in Main and Trash views", async () => {
@@ -7045,7 +7073,7 @@ describe("Library controls and organization tools", () => {
     renderWithDialog(<App />);
     await user.click(await screen.findByTitle("WorkDocs"));
     await screen.findByTitle("inside.md");
-    await user.click(screen.getByRole("button", { name: "列表视图" }));
+    await user.click(screen.getByRole("button", { name: "切换列表视图" }));
     const scroll = () => document.querySelector<HTMLElement>("[data-list-scroller]")!;
     scroll().scrollTop = 325;
     const settings = screen.getByRole("button", { name: "设置" });

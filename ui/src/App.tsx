@@ -2595,6 +2595,14 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     setContextMenu({ x: e.clientX, y: e.clientY, items });
   };
 
+  const switchToList = viewMode === "grid";
+  const ViewIcon = switchToList ? List : LayoutGrid;
+  const viewAction = {
+    label: t(switchToList ? "menu.switchListView" : "menu.switchGridView"),
+    icon: <ViewIcon className="size-3.5" />,
+    onSelect: () => setViewMode((mode) => (mode === "grid" ? "list" : "grid")),
+  };
+
   const openWorkspaceContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -2662,17 +2670,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
             },
           ]
         : []),
-      {
-        id: "ctx-toggle-view",
-        label: viewMode === "grid" ? t("menu.switchListView") : t("menu.switchGridView"),
-        icon:
-          viewMode === "grid" ? (
-            <List className="w-3.5 h-3.5" />
-          ) : (
-            <LayoutGrid className="w-3.5 h-3.5" />
-          ),
-        onSelect: () => setViewMode((v) => (v === "grid" ? "list" : "grid")),
-      },
+      { id: "ctx-toggle-view", ...viewAction },
       {
         id: "ctx-refresh",
         label: t("menu.refreshList"),
@@ -2740,17 +2738,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
       });
     }
     items.push(
-      {
-        id: "ctx-trash-toggle-view",
-        label: viewMode === "grid" ? t("menu.switchListView") : t("menu.switchGridView"),
-        icon:
-          viewMode === "grid" ? (
-            <List className="w-3.5 h-3.5" />
-          ) : (
-            <LayoutGrid className="w-3.5 h-3.5" />
-          ),
-        onSelect: () => setViewMode((v) => (v === "grid" ? "list" : "grid")),
-      },
+      { id: "ctx-trash-toggle-view", ...viewAction },
       {
         id: "ctx-trash-refresh",
         label: t("menu.refreshTrash"),
@@ -2843,6 +2831,39 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
 
   const partialSelection = !library.continuous ? pages > 1 : totalSelectableCount < totalItems;
   const selectLoadedLabel = t(library.continuous ? "batch.selectLoaded" : "pages.select", { count: totalSelectableCount });
+
+  const sortAndViewControls = (
+    <>
+      <div className="flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-xl p-0.5">
+        <SortSelector {...sortControl} />
+        <span className="w-px h-4 bg-zinc-800 shrink-0" />
+        <button
+          type="button"
+          onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+          className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer"
+          title={
+            sortDir === "asc" ? t("toolbar.sortAscTitle") : t("toolbar.sortDescTitle")
+          }
+        >
+          {sortDir === "asc" ? (
+            <ArrowUpNarrowWide className="w-3.5 h-3.5 text-emerald-400" />
+          ) : (
+            <ArrowDownWideNarrow className="w-3.5 h-3.5 text-emerald-400" />
+          )}
+        </button>
+      </div>
+      <button
+        type="button"
+        data-view-toggle=""
+        aria-label={t(switchToList ? "toolbar.switchToList" : "toolbar.switchToGrid")}
+        title={t(switchToList ? "toolbar.switchToListTitle" : "toolbar.switchToGridTitle")}
+        onClick={viewAction.onSelect}
+        className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 cursor-pointer transition focus-visible:outline-emerald-500"
+      >
+        {viewAction.icon}
+      </button>
+    </>
+  );
 
   const loadMoreSentinel = hasMoreFiles ? (
     <div
@@ -3589,72 +3610,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                       </span>
                     </button>
                   )}
-                  <div className="flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-xl p-0.5">
-                    <SortSelector {...sortControl} />
-                    <span className="w-px h-4 bg-zinc-800 shrink-0" />
-                    <button
-                      type="button"
-                      onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-                      className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer"
-                      title={
-                        sortDir === "asc" ? t("toolbar.sortAscTitle") : t("toolbar.sortDescTitle")
-                      }
-                    >
-                      {sortDir === "asc" ? (
-                        <ArrowUpNarrowWide className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <ArrowDownWideNarrow className="w-3.5 h-3.5 text-emerald-400" />
-                      )}
-                    </button>
-                  </div>
-                  {/* Single-tap view toggle on ultra-narrow phones (< 420px) */}
-                  <button
-                    type="button"
-                    aria-label={
-                      viewMode === "grid" ? t("toolbar.switchToList") : t("toolbar.switchToGrid")
-                    }
-                    title={
-                      viewMode === "grid"
-                        ? t("toolbar.switchToListTitle")
-                        : t("toolbar.switchToGridTitle")
-                    }
-                    onClick={() => setViewMode((v) => (v === "grid" ? "list" : "grid"))}
-                    className="inline-flex @min-[420px]:hidden items-center justify-center w-8 h-8 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 cursor-pointer transition"
-                  >
-                    {viewMode === "grid" ? (
-                      <List className="w-3.5 h-3.5" />
-                    ) : (
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                  <div className="hidden @min-[420px]:flex items-center bg-zinc-900 border border-zinc-800 rounded-xl p-0.5">
-                    <button
-                      type="button"
-                      aria-label={t("toolbar.gridView")}
-                      title={t("toolbar.gridViewTitle")}
-                      onClick={() => setViewMode("grid")}
-                      className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                        viewMode === "grid"
-                          ? "bg-zinc-800 text-zinc-100"
-                          : "text-zinc-500 hover:text-zinc-300"
-                      }`}
-                    >
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t("toolbar.listView")}
-                      title={t("toolbar.listViewTitle")}
-                      onClick={() => setViewMode("list")}
-                      className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                        viewMode === "list"
-                          ? "bg-zinc-800 text-zinc-100"
-                          : "text-zinc-500 hover:text-zinc-300"
-                      }`}
-                    >
-                      <List className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {sortAndViewControls}
                 </div>
               </>
             ) : (
@@ -3821,74 +3777,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                     </button>
                   )}
 
-                  {/* Sort Selector */}
-                  <div className="flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-xl p-0.5">
-                    <SortSelector {...sortControl} />
-                    <span className="w-px h-4 bg-zinc-800 shrink-0" />
-                    <button
-                      type="button"
-                      onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-                      className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer"
-                      title={
-                        sortDir === "asc" ? t("toolbar.sortAscTitle") : t("toolbar.sortDescTitle")
-                      }
-                    >
-                      {sortDir === "asc" ? (
-                        <ArrowUpNarrowWide className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <ArrowDownWideNarrow className="w-3.5 h-3.5 text-emerald-400" />
-                      )}
-                    </button>
-                  </div>
-
-                  {/* Single-tap view toggle on ultra-narrow phones (< 420px) */}
-                  <button
-                    type="button"
-                    aria-label={
-                      viewMode === "grid" ? t("toolbar.switchToList") : t("toolbar.switchToGrid")
-                    }
-                    title={
-                      viewMode === "grid"
-                        ? t("toolbar.switchToListTitle")
-                        : t("toolbar.switchToGridTitle")
-                    }
-                    onClick={() => setViewMode((v) => (v === "grid" ? "list" : "grid"))}
-                    className="inline-flex @min-[420px]:hidden items-center justify-center w-8 h-8 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 cursor-pointer transition"
-                  >
-                    {viewMode === "grid" ? (
-                      <List className="w-3.5 h-3.5" />
-                    ) : (
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                  <div className="hidden @min-[420px]:flex items-center bg-zinc-900 border border-zinc-800 rounded-xl p-0.5">
-                    <button
-                      type="button"
-                      aria-label={t("toolbar.gridView")}
-                      title={t("toolbar.gridViewTitle")}
-                      onClick={() => setViewMode("grid")}
-                      className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                        viewMode === "grid"
-                          ? "bg-zinc-800 text-zinc-100"
-                          : "text-zinc-500 hover:text-zinc-300"
-                      }`}
-                    >
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t("toolbar.listView")}
-                      title={t("toolbar.listViewTitle")}
-                      onClick={() => setViewMode("list")}
-                      className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                        viewMode === "list"
-                          ? "bg-zinc-800 text-zinc-100"
-                          : "text-zinc-500 hover:text-zinc-300"
-                      }`}
-                    >
-                      <List className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {sortAndViewControls}
                 </div>
               </>
             )}

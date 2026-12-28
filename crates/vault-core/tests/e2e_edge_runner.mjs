@@ -527,11 +527,11 @@ try {
   }));
 
   // 6a. Real Chromium UI geometry verification:
-  //   - Sort asc/desc button has inset margin inside outer pill matching Grid/List pill height
+  //   - Sort asc/desc button has inset margin inside outer pill matching the view toggle height
   //   - List table header '类型' (and all columns) NEVER wrap vertically
   //   - Scrolling 450px freezes <thead> at the top edge of the scroll container!
   //   - Checkbox hit buttons are >= 32x32px
-  await cdp.eval(`document.querySelector('button[aria-label="列表视图"]').click()`);
+  await cdp.eval(`document.querySelector('header button[aria-label="切换列表视图"]').click()`);
   await cdp.waitFor(
     `() => document.querySelectorAll('table tbody tr').length === 20`,
     "20 rows rendered in Main List View"
@@ -539,10 +539,10 @@ try {
   const uiGeom = await cdp.eval(`(() => {
     const sortBtn = document.querySelector('button[title*="当前："]');
     const sortPill = sortBtn.parentElement;
-    const viewPill = document.querySelector('button[aria-label="列表视图"]').parentElement;
+    const viewToggle = document.querySelector('header [data-view-toggle]');
     const sp = sortPill.getBoundingClientRect();
     const sb = sortBtn.getBoundingClientRect();
-    const vp = viewPill.getBoundingClientRect();
+    const vp = viewToggle.getBoundingClientRect();
 
     const thMetrics = [...document.querySelectorAll('table thead th')].map(th => {
       const r = th.getBoundingClientRect();
@@ -561,7 +561,7 @@ try {
       sortInsetTop: Math.round(sb.top - sp.top),
       sortInsetRight: Math.round(sp.right - sb.right),
       sortPillH: Math.round(sp.height),
-      viewPillH: Math.round(vp.height),
+      viewToggleH: Math.round(vp.height),
       thMetrics,
       visibleCheckboxes,
       actualScrollTop: Math.round(actualScrollTop),
@@ -569,7 +569,7 @@ try {
     };
   })()`);
   assert(uiGeom.sortInsetTop >= 2 && uiGeom.sortInsetRight >= 2, `Sort asc/desc button not inset inside pill: ${JSON.stringify(uiGeom)}`);
-  assert(Math.abs(uiGeom.sortPillH - uiGeom.viewPillH) <= 2, `Sort pill & view toggle height mismatch: ${JSON.stringify(uiGeom)}`);
+  assert(Math.abs(uiGeom.sortPillH - uiGeom.viewToggleH) <= 2, `Sort pill & view toggle height mismatch: ${JSON.stringify(uiGeom)}`);
   for (const th of uiGeom.thMetrics) {
     if (th.text) {
       assert(th.height <= 49, `Table header "${th.text}" wrapped vertically! ${JSON.stringify(th)}`);
@@ -579,7 +579,7 @@ try {
   assert(uiGeom.actualScrollTop > 100 && uiGeom.stickyDelta <= 2, `Sticky thead did NOT freeze on scroll! ${JSON.stringify(uiGeom)}`);
   console.log("[E2E]    ✓ Verified Sort pill inset, single-line '类型' header, hidden checkboxes & sticky frozen thead on scroll:", JSON.stringify({
     sortInset: [uiGeom.sortInsetTop, uiGeom.sortInsetRight],
-    pillHeights: [uiGeom.sortPillH, uiGeom.viewPillH],
+    controlHeights: [uiGeom.sortPillH, uiGeom.viewToggleH],
     selectionControlsBeforeMode: uiGeom.visibleCheckboxes,
     stickyDelta: uiGeom.stickyDelta,
   }));
@@ -931,8 +931,7 @@ try {
       const searchInput = document.querySelector('header input[data-search-input]');
       const sortSelect = document.querySelector('header [role="combobox"][aria-label="排序依据"]');
       const sortDirBtn = document.querySelector('header button[title*="当前："]');
-      const gridBtn = document.querySelector('header button[aria-label="网格视图"]');
-      const listBtn = document.querySelector('header button[aria-label="列表视图"]');
+      const viewToggle = document.querySelector('header [data-view-toggle]');
       const rectOf = (el) => {
         const r = el.getBoundingClientRect();
         return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), height: Math.round(r.height) };
@@ -944,15 +943,14 @@ try {
         searchOpacity: parseFloat(getComputedStyle(searchInput).opacity),
         sortSelect: rectOf(sortSelect),
         sortDirBtn: rectOf(sortDirBtn),
-        gridBtn: rectOf(gridBtn),
-        listBtn: rectOf(listBtn),
+        viewToggle: rectOf(viewToggle),
       };
     })()`);
     assert(
       tablet760.mainW >= 720 && tablet760.searchInput.width >= 140 && tablet760.searchOpacity >= 0.9,
       `Expected inline full search at 760px (mainW=${tablet760.mainW})! ${JSON.stringify(tablet760)}`
     );
-    for (const key of ["sortSelect", "sortDirBtn", "gridBtn", "listBtn"]) {
+    for (const key of ["sortSelect", "sortDirBtn", "viewToggle"]) {
       const r = tablet760[key];
       assert(
         r.width >= 20 && r.left >= 0 && r.right <= tablet760.vw,
@@ -978,8 +976,7 @@ try {
       const newFolderLabel = newFolderBtn.querySelector('span');
       const sortSelect = document.querySelector('header [role="combobox"][aria-label="排序依据"]');
       const sortDirBtn = document.querySelector('header button[title*="当前："]');
-      const gridBtn = document.querySelector('header button[aria-label="网格视图"]');
-      const listBtn = document.querySelector('header button[aria-label="列表视图"]');
+      const viewToggle = document.querySelector('header [data-view-toggle]');
       const rectOf = (el) => {
         const r = el.getBoundingClientRect();
         return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), height: Math.round(r.height) };
@@ -993,8 +990,7 @@ try {
         newFolderBtn: rectOf(newFolderBtn),
         sortSelect: rectOf(sortSelect),
         sortDirBtn: rectOf(sortDirBtn),
-        gridBtn: rectOf(gridBtn),
-        listBtn: rectOf(listBtn),
+        viewToggle: rectOf(viewToggle),
       };
     })()`);
     assert(
@@ -1013,7 +1009,7 @@ try {
       narrowCheck.newFolderBtn.width > 0 && narrowCheck.newFolderBtn.width <= 42,
       `Action button did NOT collapse to icon-only at 768px (mainW=${narrowCheck.mainW})! ${JSON.stringify(narrowCheck)}`
     );
-    for (const key of ["sortSelect", "sortDirBtn", "gridBtn", "listBtn"]) {
+    for (const key of ["sortSelect", "sortDirBtn", "viewToggle"]) {
       const r = narrowCheck[key];
       assert(
         r.width >= 20 && r.left >= 0 && r.right <= narrowCheck.vw,
@@ -1045,7 +1041,7 @@ try {
       narrowMainW: narrowCheck.mainW,
       searchBtnW: narrowCheck.searchBtn.width,
       actionBtnW: narrowCheck.newFolderBtn.width,
-      listBtnRight: narrowCheck.listBtn.right,
+      viewToggleRight: narrowCheck.viewToggle.right,
       vw: narrowCheck.vw,
     }));
   });
@@ -1070,7 +1066,7 @@ try {
     const searchBtn = document.querySelector('[data-compact-search-btn]');
     const createBtn = document.querySelector('[data-mobile-create-btn]');
     const sortSelect = document.querySelector('header [role="combobox"][aria-label="排序依据"]');
-    const viewToggle = document.querySelector('header button[aria-label*="切换"]');
+    const viewToggle = document.querySelector('header [data-view-toggle]');
     const rectOf = (el) => {
       if (!el) return null;
       const r = el.getBoundingClientRect();

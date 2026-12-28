@@ -37,7 +37,7 @@ export async function checkOrganization(cdp) {
   await click(`[...document.querySelectorAll("aside button")].find(b => b.textContent.includes("全部文件"))`);
   await click(named("Organization"));
   await wait(named("proof_001.txt"));
-  if (!await cdp.eval(`!!document.querySelector("table")`)) await click(by('header [aria-label="列表视图"]'));
+  if (!await cdp.eval(`!!document.querySelector("table")`)) await click(by('header [aria-label="切换列表视图"]'));
   await wait(`document.querySelectorAll("tbody tr").length === 100`, "first mixed page");
   assert.equal(await cdp.eval(`document.querySelector("header [role=combobox]").textContent.trim()`), "名称");
   assert.equal(await cdp.eval(`!!document.querySelector("[role=checkbox]")`), false);

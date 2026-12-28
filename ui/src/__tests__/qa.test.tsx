@@ -314,6 +314,9 @@ async function enterSelection(user: ReturnType<typeof userEvent.setup>, label = 
 }
 
 beforeEach(() => {
+  // WebUI writes the current category to the hash. A later selection test
+  // must not inherit it when running a subset of the suite.
+  window.history.replaceState(null, "", "/");
   vi.clearAllMocks();
   mockVaultApi.isDesktop.mockReturnValue(true);
   mockVaultApi.getImportSettings.mockResolvedValue({
@@ -1263,6 +1266,93 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
     size: 2048,
     updated_at: "2026-01-03T00:00:00Z",
   };
+
+  describe("mouse marquee", () => {
+    const originalMatchMedia = window.matchMedia;
+    beforeEach(() => {
+      window.matchMedia = query => {
+        const media = originalMatchMedia.call(window, query);
+        if (query.includes("pointer: fine")) Object.defineProperty(media, "matches", { value: true });
+        return media;
+      };
+    });
+
+    afterEach(() => { window.matchMedia = originalMatchMedia; });
+
+    async function renderGrid() {
+      mockVaultApi.list.mockResolvedValue({ ...makeListing(), files: [sampleActiveFile, secondActiveFile] });
+      const { container } = renderWithDialog(<App />);
+      await screen.findByTitle("notes.md");
+      const pane = container.querySelector<HTMLElement>("[data-file-workspace]")!;
+      const items = Array.from(pane.querySelectorAll<HTMLElement>("[data-selection-key]"));
+      expect(items).toHaveLength(3);
+      Object.defineProperties(pane, {
+        clientWidth: { value: 500 }, clientHeight: { value: 400 },
+        setPointerCapture: { value: vi.fn() }, hasPointerCapture: { value: () => false },
+      });
+      pane.getBoundingClientRect = () => new DOMRect(0, 0, 500, 400);
+      items.forEach((item, i) => {
+        item.getBoundingClientRect = () => new DOMRect(20 + i * 140, 90, 120, 90);
+      });
+      const pointer = (x: number, extras: PointerEventInit = {}) => ({
+        pointerType: "mouse", pointerId: 1, isPrimary: true, button: 0, buttons: 1,
+        clientX: x, clientY: 120, ...extras,
+      });
+      const selected = () => items.map(item =>
+        !!item.querySelector('[role="checkbox"][aria-checked="true"]')
+      );
+      return { pane, items, pointer, selected };
+    }
+
+    it("mixes folders and files, reverses Ctrl hits against the starting selection and clears on a blank click", async () => {
+      const { pane, items, pointer, selected } = await renderGrid();
+      fireEvent.pointerDown(pane, pointer(5, { clientY: 65 }));
+      fireEvent.pointerMove(pane, pointer(195));
+      await waitFor(() => expect(pane.querySelectorAll('[data-marquee="add"]')).toHaveLength(2));
+      expect(document.querySelector(".rv-marquee")).toHaveAttribute("data-count", "2");
+      fireEvent.pointerUp(pane, pointer(195));
+      expect(selected()).toEqual([true, true, false]);
+      expect(document.querySelector(".rv-marquee")).not.toHaveAttribute("data-active");
+      fireEvent.pointerDown(pane, pointer(445, { ctrlKey: true }));
+      fireEvent.pointerMove(pane, pointer(105));
+      await waitFor(() => expect(pane.querySelectorAll('[data-marquee="remove"]')).toHaveLength(2));
+      fireEvent.pointerMove(pane, pointer(200));
+      fireEvent.pointerUp(pane, pointer(200));
+      expect(selected()).toEqual([true, false, true]);
+      expect(pane.querySelector("[data-marquee]")).toBeNull();
+      fireEvent.click(items[0], { shiftKey: true });
+      expect(selected()).toEqual([true, true, true]);
+      fireEvent.pointerDown(pane, pointer(6));
+      fireEvent.pointerUp(pane, pointer(6));
+      expect(pane.querySelector('[role="checkbox"]')).toBeNull();
+      expect(screen.queryByLabelText("关闭预览")).toBeNull();
+    });
+
+    it("ignores touch, right clicks and cards, and discards interrupted drags", async () => {
+      const { pane, items, pointer, selected } = await renderGrid();
+      for (const extras of [{ pointerType: "touch" }, { pointerType: "pen" }, { button: 2 }]) {
+        fireEvent.pointerDown(pane, pointer(5, extras));
+        fireEvent.pointerMove(pane, pointer(220, extras));
+        fireEvent.pointerUp(pane, pointer(220, extras));
+      }
+      fireEvent.pointerDown(items[0], pointer(31));
+      fireEvent.pointerMove(pane, pointer(220));
+      fireEvent.pointerUp(pane, pointer(220));
+      expect(pane.setPointerCapture).not.toHaveBeenCalled();
+      for (const interrupt of ["pointercancel", "blur", "Escape"]) {
+        fireEvent.pointerDown(pane, pointer(5));
+        fireEvent.pointerMove(pane, pointer(340));
+        await waitFor(() => expect(pane.querySelectorAll("[data-marquee]")).toHaveLength(3));
+        if (interrupt === "Escape") fireEvent.keyDown(window, { key: "Escape" });
+        else if (interrupt === "blur") fireEvent.blur(window);
+        else fireEvent.pointerCancel(pane, pointer(340));
+        fireEvent.pointerUp(pane, pointer(340));
+        expect(pane.querySelector("[data-marquee]")).toBeNull();
+        expect(document.querySelector(".rv-marquee")).not.toHaveAttribute("data-active");
+        expect(selected()).toEqual([false, false, false]);
+      }
+    });
+  });
 
   it("supports checkbox/Ctrl+Click/Ctrl+A multi-select, batch move, batch export, and guarded batch delete", async () => {
     const user = userEvent.setup();

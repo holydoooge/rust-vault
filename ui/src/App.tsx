@@ -127,6 +127,7 @@ import { useFolderPath } from "./components/organization/panel";
 import { useVaultListing } from "./hooks/useVaultListing";
 import { usePaneMotion, useSlidingIndicator } from "./hooks/useNavigationMotion";
 import { useVaultSelection } from "./hooks/useVaultSelection";
+import { libraryScroller, useMarqueeSelection } from "./hooks/useMarqueeSelection";
 
 const loadPreviewModal = () =>
   import("./components/PreviewModal").then((m) => ({ default: m.PreviewModal }));
@@ -177,10 +178,6 @@ type DestinationRequest =
 function nameError(err: unknown) {
   const text = err instanceof Error ? err.message : String(err);
   return text.includes("此目录中已存在同名") ? tGlobal("toast.nameConflict") : text;
-}
-
-function libraryScroller(workspace: HTMLDivElement | null) {
-  return workspace?.querySelector<HTMLElement>("[data-list-scroller]") ?? workspace;
 }
 
 export default function App() {
@@ -474,6 +471,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     isAllSelected,
     selectedSummaryText,
     clearSelection,
+    applyMarquee,
     toggleSelectItem,
     toggleSelectAllCurrent,
   } = useVaultSelection({
@@ -493,6 +491,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     mobileCreateOpen,
     setMobileCreateOpen,
     t,
+  });
+
+  const marquee = useMarqueeSelection({
+    enabled: isAuthenticated && !readOnly && !selectionShortcutsBlocked && !mobileNavOpen &&
+      !mobileCreateOpen && !batchBusy && !dragOverlay && !exporting && !importing,
+    scope: `${pageScope}:${page}:${viewMode}:${displayedSortKey}`,
+    isSelecting, selectedFileIds, selectedFolderIds, clearSelection, applyMarquee,
   });
 
   useEffect(() => {
@@ -2877,6 +2882,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
   const loadMoreSentinel = hasMoreFiles ? (
     <div
       ref={loadMoreRef}
+      data-marquee-ignore=""
       className="py-4 flex items-center justify-center gap-3 text-xs text-zinc-500"
     >
       <span>
@@ -3837,6 +3843,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         {workspaceNotices}
         <div
           ref={workspaceRef}
+          onPointerDown={marquee.onPointerDown}
+          onClickCapture={marquee.onClickCapture}
+          data-file-workspace=""
           className={`flex-1 min-h-0 p-3 sm:p-5 ${
             isListTableScroll ? "flex flex-col overflow-hidden" : "overflow-y-auto"
           }`}
@@ -3914,7 +3923,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                     : "space-y-4"
                 }
               >
-                <div className="shrink-0 rounded-xl bg-zinc-900/70 border border-zinc-800 px-4 py-2.5 text-xs text-zinc-400 flex items-center gap-2">
+                <div data-marquee-ignore="" className="shrink-0 rounded-xl bg-zinc-900/70 border border-zinc-800 px-4 py-2.5 text-xs text-zinc-400 flex items-center gap-2">
                   <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>
                     {trashFolderId ? t("trash.hintInFolder") : t("trash.hintRoot")}
@@ -3939,6 +3948,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                         <div
                           key={info.folder.id}
                           data-flip-key={`tdir-${info.folder.id}`}
+                          data-selection-key={`folder:${info.folder.id}`}
                           onContextMenu={(e) => openTrashFolderContextMenu(e, info)}
                           onClick={(e) => {
                             if (!readOnly && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -4029,6 +4039,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                         <div
                           key={file.id}
                           data-flip-key={`tfile-${file.id}`}
+                          data-selection-key={`file:${file.id}`}
                           onContextMenu={(e) => openTrashFileContextMenu(e, file)}
                           onClick={(e) => {
                             if (!readOnly && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -4144,6 +4155,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                           return (
                             <tr
                               key={info.folder.id}
+                              data-selection-key={`folder:${info.folder.id}`}
                               onContextMenu={(e) => openTrashFolderContextMenu(e, info)}
                               onClick={(e) => {
                                 if (!readOnly && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -4190,7 +4202,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                                   </button>
                                 </td>
                               )}
-                              <td className="py-3 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
+                              <td data-name-cell="" className="py-3 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
                                 <div className="flex items-center gap-2.5 min-w-0 text-zinc-100 font-medium">
                                   <Folder className="w-4 h-4 text-amber-400 shrink-0" />
                                   <span className="truncate" title={info.folder.name}>
@@ -4232,6 +4244,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                           return (
                             <tr
                               key={file.id}
+                              data-selection-key={`file:${file.id}`}
                               onContextMenu={(e) => openTrashFileContextMenu(e, file)}
                               onClick={(e) => {
                                 if (!readOnly && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -4278,7 +4291,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                                   </button>
                                 </td>
                               )}
-                              <td className="py-2.5 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
+                              <td data-name-cell="" className="py-2.5 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
                                 <div className="flex items-center gap-1.5 @min-[480px]:gap-3 min-w-0 text-zinc-100">
                                   <MediaCover thumbnails={library.fileThumbnails} file={file} readOnly compact />
                                   <span className="truncate" title={file.name}>
@@ -4403,6 +4416,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                   <div
                     key={folder.id}
                     data-flip-key={`folder-${folder.id}`}
+                    data-selection-key={`folder:${folder.id}`}
                     onContextMenu={(e) => openFolderContextMenu(e, folder)}
                     onClick={(e) => {
                       if (!readOnly && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -4562,6 +4576,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                   <div
                     key={file.id}
                     data-flip-key={`file-${file.id}`}
+                    data-selection-key={`file:${file.id}`}
                     data-file-id={file.id}
                     tabIndex={-1}
                     onContextMenu={(e) => openFileContextMenu(e, file)}
@@ -4754,6 +4769,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                       return (
                         <tr
                           key={folder.id}
+                          data-selection-key={`folder:${folder.id}`}
                           onContextMenu={(e) => openFolderContextMenu(e, folder)}
                           onClick={(e) => {
                             if (!readOnly && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -4804,7 +4820,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                               )}
                             </td>
                           )}
-                          <td className="py-3 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
+                          <td data-name-cell="" className="py-3 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
                             <div className="flex items-center gap-2.5 min-w-0 text-zinc-100 font-medium">
                               {hasItems ? (
                                 <FolderOpen className="w-4 h-4 text-amber-400 fill-amber-400/20 shrink-0" />
@@ -4919,6 +4935,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                       return (
                         <tr
                           key={file.id}
+                          data-selection-key={`file:${file.id}`}
                           data-file-id={file.id}
                           tabIndex={-1}
                           onContextMenu={(e) => openFileContextMenu(e, file)}
@@ -4967,7 +4984,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                               </button>
                             </td>
                           )}
-                          <td className="py-2.5 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
+                          <td data-name-cell="" className="py-2.5 px-2 @min-[720px]:px-4 max-w-0 w-full border-b border-zinc-800/60">
                             <div className="flex items-center gap-1.5 @min-[480px]:gap-3 min-w-0 text-zinc-100">
                               <MediaCover thumbnails={library.fileThumbnails} file={file} readOnly={readOnly} compact />
                               <div className="min-w-0">
@@ -5188,6 +5205,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           </div>
         )}
       </main>
+      {libraryOpen && !readOnly && <div ref={marquee.marqueeRef} aria-hidden="true" className="rv-marquee" />}
 
       {/* Modals */}
       {previewFile && (listing || trashListing) && (
@@ -5542,7 +5560,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
               : "bg-zinc-900/95 border-emerald-500/40 text-emerald-200"
           }`}
         >
-          <span className="truncate">{toast.text}</span>
+          <span className={`truncate ${toast.tone === "err" ? "pointer-fine:pointer-events-auto select-text" : ""}`}>{toast.text}</span>
           {toast.action && (
             <button
               type="button"

@@ -46,7 +46,7 @@ export function ImportReportDialog({ report, onClose, onClear }: {
         {shred?.requested && <span>{t("toast.shredPartDeleted", { count: shred.deleted_count })}</span>}
         <time className="ml-auto tabular-nums">{new Date(report.completedAt).toLocaleString(locale)}</time>
       </div>
-      {shred?.paused_reason && <p className="text-xs text-amber-300">{shred.paused_reason}</p>}
+      {shred?.paused_reason && <p className="text-xs text-amber-300 select-text">{shred.paused_reason}</p>}
       <div className="flex flex-wrap gap-1.5">
         {(["skipped", "cleanup"] as const).map(key => {
           const count = key === "skipped" ? report.skipped_items.length : cleanup.length;
@@ -78,7 +78,7 @@ export function ImportReportDialog({ report, onClose, onClear }: {
                 <li key={i} className="flex gap-2.5 items-start px-3 py-2.5">
                   <Icon className={`mt-0.5 size-4 shrink-0 ${item.is_folder ? "text-amber-400" : "text-zinc-400"}`} />
                   <div className="min-w-0 leading-relaxed text-xs">
-                    <p className="text-zinc-100 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]" dir="auto">{item.path}</p>
+                    <p className="text-zinc-100 font-medium whitespace-pre-wrap [overflow-wrap:anywhere] select-text" dir="auto">{item.path}</p>
                     <p className="text-zinc-400 mt-0.5">
                       {t(`imports.reason.${item.reason}`)}
                       {item.is_folder && item.reason !== "incomplete_folder" && <span> · {t("imports.wholeFolder")}</span>}

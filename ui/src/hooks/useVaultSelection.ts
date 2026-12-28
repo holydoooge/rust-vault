@@ -51,6 +51,19 @@ export function useVaultSelection({
     selectionAnchorRef.current = null;
   }, []);
 
+  const applyMarquee = useCallback((keys: string[], anchor: string | null) => {
+    const files = new Set<string>();
+    const folders = new Set<string>();
+    for (const key of keys) {
+      if (key.startsWith("file:")) files.add(key.slice(5));
+      if (key.startsWith("folder:")) folders.add(key.slice(7));
+    }
+    setSelectedFileIds(files);
+    setSelectedFolderIds(folders);
+    setSelectionMode(false);
+    selectionAnchorRef.current = anchor ?? keys.at(-1) ?? null;
+  }, []);
+
   useEffect(() => {
     clearSelection();
   }, [currentFolderId, kindFilter, deferredSearch, trashMode, trashFolderId, clearSelection]);
@@ -232,6 +245,7 @@ export function useVaultSelection({
     isAllSelected,
     selectedSummaryText,
     clearSelection,
+    applyMarquee,
     toggleSelectItem,
     selectAllCurrent,
     toggleSelectAllCurrent,

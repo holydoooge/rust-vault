@@ -50,6 +50,20 @@
     overscroll-behavior-y: none;
   }
 
+  /* Keep phone selection handles and long presses native. On desktop only
+     document content, editable fields and copyable values opt into selection. */
+  @media (hover: hover) and (pointer: fine) {
+    body, button, [role="button"] {
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    input, textarea, [contenteditable="true"], pre, code, [role="alert"] {
+      -webkit-user-select: text;
+      user-select: text;
+    }
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-zinc-800) transparent;
@@ -238,6 +252,34 @@
 .rv-viewport {
   height: var(--rv-content-height);
 }
+
+.rv-marquee {
+  @apply fixed top-0 left-0 z-30 pointer-events-none rounded-sm border border-emerald-500 bg-emerald-500/15;
+  visibility: hidden;
+  opacity: 0;
+}
+
+.rv-marquee[data-active] {
+  visibility: visible;
+  opacity: 1;
+}
+
+.rv-marquee[data-count]::after {
+  content: attr(data-count);
+  @apply absolute top-1.5 right-1.5 min-w-5 px-1.5 rounded-full bg-emerald-600 text-white text-[11px] font-semibold tabular-nums leading-5 text-center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rv-marquee { transition: opacity 90ms ease-out, visibility 90ms; }
+}
+
+/* Pending selection only. Card and row dimensions must stay fixed until release. */
+[data-marquee="add"] { @apply bg-emerald-500/10; }
+[data-marquee="remove"] { background-color: transparent; }
+[data-flip-key][data-marquee="add"] { @apply border-emerald-500 ring-2 ring-emerald-500/30; }
+[data-flip-key][data-marquee="remove"] { @apply bg-zinc-900/70 border-zinc-800 ring-0; }
+[data-marquee="add"] [role="checkbox"] > span { @apply bg-emerald-500 border-emerald-400 text-white; }
+[data-marquee="remove"] [role="checkbox"] > span { @apply bg-zinc-950 border-zinc-500 text-transparent; }
 
 /* Fixed previews, drawers and dialog backdrops all start at the client edge. */
 .fixed.inset-0 {

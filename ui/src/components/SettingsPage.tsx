@@ -869,7 +869,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           {displayError && (
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{displayError}</span>
+              <span className="select-text">{displayError}</span>
             </div>
           )}
 
@@ -1519,7 +1519,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         </button>
                       </div>
                     </div>
-                    <div className="font-mono text-[11px] text-zinc-400 break-all bg-zinc-900 rounded-lg p-2.5 border border-zinc-800/80">
+                    <div className="font-mono text-[11px] text-zinc-400 break-all bg-zinc-900 rounded-lg p-2.5 border border-zinc-800/80 select-text">
                       {lanStatus.cert_fingerprint_sha256}
                     </div>
                     <p className="text-[11px] text-zinc-500 flex items-start gap-1.5 leading-relaxed">
@@ -1934,7 +1934,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         {healthReport.backup_warnings && healthReport.backup_warnings.length > 0 && (
                           <div className="text-amber-300 pt-1">
                             {t("settings.healthBackupWarnLabel")}
-                            <div className="font-mono text-[11px] text-amber-300/90 mt-1 break-all">
+                            <div className="font-mono text-[11px] text-amber-300/90 mt-1 break-all select-text">
                               {healthReport.backup_warnings.join("；")}
                             </div>
                           </div>
@@ -1944,7 +1944,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             {t("settings.healthCorruptList", {
                               count: healthReport.missing_or_corrupt_files.length,
                             })}
-                            <div className="font-mono text-[11px] text-rose-300/80 mt-1 break-all">
+                            <div className="font-mono text-[11px] text-rose-300/80 mt-1 break-all select-text">
                               {healthReport.missing_or_corrupt_files.join(t("common.listSeparator"))}
                             </div>
                           </div>
@@ -2097,7 +2097,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       >
                         <span className="text-zinc-400 shrink-0">{row.label}</span>
                         <span
-                          className={`text-zinc-200 text-right break-all ${
+                          className={`text-zinc-200 text-right break-all select-text ${
                             row.mono ? "font-mono text-[11px]" : ""
                           }`}
                         >

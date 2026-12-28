@@ -988,7 +988,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         <div className="shrink-0 px-4 py-2 bg-rose-500/15 border-b border-rose-500/30 flex items-center justify-between gap-3 text-xs text-rose-200">
           <span className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span className="truncate">{actionError}</span>
+            <span className="truncate select-text">{actionError}</span>
           </span>
           <button
             type="button"
@@ -1032,7 +1032,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           <div className="max-w-md rounded-2xl bg-rose-500/10 border border-rose-500/30 p-6 text-center text-rose-200">
             <AlertCircle className="w-8 h-8 mx-auto mb-2 text-rose-400" />
             <div className="text-sm font-medium mb-1">{t("preview.loadFailed")}</div>
-            <div className="text-xs text-rose-300/80">{error}</div>
+            <div className="text-xs text-rose-300/80 select-text">{error}</div>
           </div>
         ) : file.kind === "video" && streamUrl ? (
           (() => {
@@ -1132,7 +1132,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           </LazyBoundary>
         ) : file.kind === "text" ? (
           textMode === "preview" ? (
-            <div className="w-full min-w-0 max-w-5xl h-full">
+            <div className="w-full min-w-0 max-w-5xl h-full select-text">
               <LazyBoundary
                 initialComponent={LazyTextRichViewer}
                 loader={loadTextRichViewer}
@@ -1154,7 +1154,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 className="w-full min-w-0 min-h-0 h-full rounded-2xl bg-zinc-900/90 border border-zinc-800 focus:border-emerald-500/50 outline-none p-5 font-mono text-sm leading-relaxed text-zinc-100 resize-none shadow-inner"
                 placeholder={t("preview.editorPlaceholder")}
               />
-              <div className="w-full min-w-0 h-full min-h-0">
+              <div className="w-full min-w-0 h-full min-h-0 select-text">
                 <LazyBoundary
                   initialComponent={LazyTextRichViewer}
                   loader={loadTextRichViewer}

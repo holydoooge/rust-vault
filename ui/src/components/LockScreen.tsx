@@ -395,7 +395,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               {error && (
                 <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{error}</span>
+                  <span className="select-text">{error}</span>
                 </div>
               )}
 
@@ -509,7 +509,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               {error && (
                 <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{error}</span>
+                  <span className="select-text">{error}</span>
                 </div>
               )}
 

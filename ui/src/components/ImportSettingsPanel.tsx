@@ -132,7 +132,7 @@ export function ImportSettingsPanel({ active, onViewReport }: { active: boolean;
       </div>
       <div className="flex flex-wrap justify-end gap-2 items-center border-t border-zinc-800 pt-3">
         <span role="status" className="text-xs mr-auto text-emerald-300">
-          {error ? <span className="text-rose-300">{error}</span> : success ? t("imports.saved") : dirty ? t("imports.unsaved") : ""}
+          {error ? <span className="text-rose-300 select-text">{error}</span> : success ? t("imports.saved") : dirty ? t("imports.unsaved") : ""}
         </span>
         <button type="button" className={secondaryClass} onClick={() => { change(defaults); setText(""); }}>
           <RotateCcw className="size-3.5" />{t("imports.defaults")}

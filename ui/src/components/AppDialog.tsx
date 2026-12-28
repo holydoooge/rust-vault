@@ -183,7 +183,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               </button>
             </div>
 
-            <div className="px-5 py-4 text-xs text-zinc-300 leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] max-h-[50dvh] overflow-y-auto">
+            <div className="px-5 py-4 text-xs text-zinc-300 leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] max-h-[50dvh] overflow-y-auto select-text">
               {active.opts.message}
             </div>
 

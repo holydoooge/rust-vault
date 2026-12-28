@@ -154,7 +154,7 @@ const FileDetailsBody: React.FC<{ file: FileEntry }> = ({ file }) => {
     return (
       <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-4 text-xs text-rose-300 flex items-start gap-2">
         <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-        <span>{error ?? t("details.loadError")}</span>
+        <span className="select-text">{error ?? t("details.loadError")}</span>
       </div>
     );
   }
@@ -202,7 +202,7 @@ const FileDetailsBody: React.FC<{ file: FileEntry }> = ({ file }) => {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 select-text">
       {/* Header file title + summary chips */}
       <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-3.5 space-y-2">
         <div className="text-sm font-semibold text-zinc-100 break-all leading-snug">

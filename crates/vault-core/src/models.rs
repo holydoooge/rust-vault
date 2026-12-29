@@ -845,6 +845,8 @@ pub struct ExportProgress {
     pub current_name: String,
     pub completed_files: usize,
     pub total_files: usize,
+    pub processed_bytes: u64,
+    pub total_bytes: u64,
 }
 
 #[derive(Debug, Clone)]

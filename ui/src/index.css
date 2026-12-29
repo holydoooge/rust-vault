@@ -269,6 +269,29 @@
   @apply absolute top-1.5 right-1.5 min-w-5 px-1.5 rounded-full bg-emerald-600 text-white text-[11px] font-semibold tabular-nums leading-5 text-center;
 }
 
+.rv-move-drag {
+  @apply hidden fixed top-0 left-0 z-30 pointer-events-none items-center gap-2 max-w-[min(21rem,85vw)] px-2.5 py-2 border border-zinc-700 rounded-xl bg-zinc-900/95 text-zinc-100 text-xs font-medium shadow-xl;
+}
+
+.rv-move-drag[data-active] { display: flex; }
+.rv-move-drag::before {
+  content: attr(data-count);
+  @apply shrink-0 rounded-full px-1.5 min-w-5 leading-5 text-center bg-emerald-600 text-white tabular-nums font-semibold;
+}
+.rv-move-drag::after {
+  content: attr(data-label);
+  @apply break-all line-clamp-2;
+}
+.rv-move-drag[data-state="allowed"] { @apply border-emerald-500/80; }
+.rv-move-drag[data-state="blocked"] { @apply border-rose-500/60; }
+.rv-move-drag[data-state="blocked"]::before { @apply bg-rose-600; }
+[data-move-cursor] { cursor: grabbing; }
+[data-move-cursor="blocked"] { cursor: not-allowed; }
+[data-move-source] { opacity: 0.65; }
+[data-move-hover] { outline-offset: -2px; }
+[data-move-hover="allowed"] { @apply bg-emerald-500/15 outline-2 outline-emerald-500; }
+[data-move-hover="blocked"] { @apply bg-rose-500/10 outline-2 outline-rose-500/70; }
+
 @media (prefers-reduced-motion: no-preference) {
   .rv-marquee { transition: opacity 90ms ease-out, visibility 90ms; }
 }

@@ -2058,7 +2058,14 @@ async fn qa_recursive_folder_and_mixed_export_preserves_tree_skips_trash_and_blo
 
     assert_eq!(summary.files_exported, 2);
     assert_eq!(summary.folders_created, 3); // Project, Docs, EmptySub
-    assert_eq!(progress_events.len(), 2);
+    assert_eq!(progress_events[0].completed_files, 0);
+    assert_eq!(progress_events[0].processed_bytes, 0);
+    assert_eq!(progress_events[0].current_name, "index.md");
+    assert_eq!(progress_events[0].total_bytes, f_top.size + f_doc.size);
+    assert_eq!(
+        progress_events.last().unwrap().processed_bytes,
+        summary.total_bytes
+    );
     assert_eq!(progress_events.last().unwrap().completed_files, 2);
     assert_eq!(progress_events.last().unwrap().total_files, 2);
 
@@ -2096,16 +2103,26 @@ async fn qa_recursive_folder_and_mixed_export_preserves_tree_skips_trash_and_blo
         .is_file());
 
     // 3. Mixed batch export deduplicates redundant nested folder/file selections cleanly
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let summary_mixed = vault
-        .export_items_to_dir(
+        .export_items_to_dir_with_progress(
             &[f_root.id.clone(), f_doc.id.clone(), f_top.id.clone()],
             &[project.id.clone(), docs.id.clone()],
             export_tmp.path().to_path_buf(),
+            move |p| tx.send(p).unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(summary_mixed.files_exported, 3); // readme.md + Project/index.md + Project/Docs/spec.txt (no duplicates!)
     assert_eq!(summary_mixed.folders_created, 3);
+    let mut last_bytes = 0;
+    while let Ok(progress) = rx.try_recv() {
+        assert_eq!(progress.total_bytes, f_root.size + f_doc.size + f_top.size);
+        assert_eq!(progress.total_files, 3);
+        assert!(progress.processed_bytes >= last_bytes);
+        last_bytes = progress.processed_bytes;
+    }
+    assert_eq!(last_bytes, summary_mixed.total_bytes);
     assert_eq!(
         std::path::PathBuf::from(&summary_mixed.target_path),
         export_tmp.path().to_path_buf()
@@ -2669,6 +2686,45 @@ async fn rv004_rv005_failed_index_write_rolls_back_ram_and_detects_cross_instanc
 }
 
 #[tokio::test]
+async fn export_progress_reports_partial_writes_and_committed_files() {
+    let dir = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let vault = init_fast_vault(dir.path(), "ExportProgress#2026").await;
+    for size in [0, 700_000] {
+        let payload = vec![42; size];
+        let name = format!("test-{size}.bin");
+        let file = vault
+            .import_from_reader(Cursor::new(payload.clone()), &name, None, None)
+            .await
+            .unwrap();
+        let dest = out.path().join(&name);
+        let path = dest.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let written = vault
+            .export_file_to_path_with_progress(&file.id, dest.clone(), move |p| {
+                assert_eq!(path.exists(), p.completed_files == 1);
+                tx.send(p).unwrap();
+            })
+            .await
+            .unwrap();
+        assert_eq!(written, size as u64);
+        let mut updates = Vec::new();
+        while let Ok(p) = rx.try_recv() {
+            assert_eq!(p.total_files, 1);
+            assert_eq!(p.current_name, name);
+            assert_eq!(p.total_bytes, written);
+            updates.push((p.completed_files, p.processed_bytes));
+        }
+        assert_eq!(updates[0], (0, 0));
+        if size > 0 {
+            assert!(updates.iter().any(|&(n, b)| n == 0 && b > 0 && b < written));
+        }
+        assert_eq!(updates.last(), Some(&(1, written)));
+        assert_eq!(std::fs::read(dest).unwrap(), payload);
+    }
+}
+
+#[tokio::test]
 async fn rv006_rv013_atomic_export_preserves_target_and_deep_aead_catches_equal_length_tamper() {
     let dir = TempDir::new().unwrap();
     let out_dir = TempDir::new().unwrap();
@@ -2711,7 +2767,10 @@ async fn rv006_rv013_atomic_export_preserves_target_and_deep_aead_catches_equal_
     std::fs::write(&dest_file, b"ORIGINAL-TARGET-DATA").unwrap();
     assert!(
         vault
-            .export_file_to_path(&entry.id, dest_file.clone())
+            .export_file_to_path_with_progress(&entry.id, dest_file.clone(), |p| {
+                assert_eq!(p.completed_files, 0);
+                assert!(p.processed_bytes < p.total_bytes);
+            })
             .await
             .is_err(),
         "export of tampered blob must fail"

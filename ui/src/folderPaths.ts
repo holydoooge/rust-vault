@@ -1,6 +1,28 @@
 import { naturalCompare } from "./sorting";
 import type { FileEntry, FolderEntry } from "./types";
 
+export interface MoveItems {
+  files: FileEntry[];
+  folders: FolderEntry[];
+}
+
+/** The chooser and mouse drops must reject the same subtrees, even in search results. */
+export function blockedMoveTargets(allFolders: readonly FolderEntry[], selected: readonly FolderEntry[]) {
+  const blocked = new Set(selected.map(folder => folder.id));
+  if (!blocked.size) return blocked;
+  const children = new Map<string, string[]>();
+  for (const folder of allFolders) {
+    if (folder.deleted_at || !folder.parent_id) continue;
+    const list = children.get(folder.parent_id) ?? [];
+    list.push(folder.id);
+    children.set(folder.parent_id, list);
+  }
+  for (const id of blocked) {
+    for (const child of children.get(id) ?? []) blocked.add(child);
+  }
+  return blocked;
+}
+
 export interface FolderMoveOption {
   folder: FolderEntry;
   /** Leaf folder name */

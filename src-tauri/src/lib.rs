@@ -17,11 +17,11 @@ use tauri::{Emitter, Manager, State, Theme, WebviewUrl, WebviewWindowBuilder, Wi
 use vault_core::import_rules::ImportSettings;
 use vault_core::models::{
     AudioPlaybackMeta, DuplicateCleanup, DuplicateProgress, DuplicateReport, DuplicateReview,
-    DuplicateReviewRequest, ExportSummary, FileDetailsResponse, FileEntry, FileKind,
-    FilesImportSummary, FolderEntry, FolderImportSummary, GeneratedRecoveryKey, LanServerStatus,
-    ListingResponse, PagedListingQuery, PagedListingResponse, PathsImportSummary, RenameChange,
-    RenameIssue, SearchFilters, SpaceUsage, TagUpdate, TextReadResponse, TrashListingResponse,
-    VaultConfig, VaultHealthReport, VaultStatus, VideoQualitiesResponse,
+    DuplicateReviewRequest, ExportProgress, ExportSummary, FileDetailsResponse, FileEntry,
+    FileKind, FilesImportSummary, FolderEntry, FolderImportSummary, GeneratedRecoveryKey,
+    LanServerStatus, ListingResponse, PagedListingQuery, PagedListingResponse, PathsImportSummary,
+    RenameChange, RenameIssue, SearchFilters, SpaceUsage, TagUpdate, TextReadResponse,
+    TrashListingResponse, VaultConfig, VaultHealthReport, VaultStatus, VideoQualitiesResponse,
 };
 use vault_core::server::{LanServerController, LocalMediaServer};
 use vault_core::tls::ensure_rustls_provider;
@@ -932,21 +932,20 @@ async fn export_files_to_dir(
     state: State<'_, AppState>,
     file_ids: Vec<String>,
     dest_dir: String,
+    on_progress: tauri::ipc::Channel<ExportProgress>,
 ) -> Result<usize, String> {
-    state
-        .vault
-        .export_files_to_dir(&file_ids, PathBuf::from(dest_dir))
+    export_items_to_dir(state, file_ids, vec![], dest_dir, on_progress)
         .await
-        .map_err(err_str)
+        .map(|summary| summary.files_exported)
 }
 
 #[tauri::command]
 async fn export_items_to_dir(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     file_ids: Vec<String>,
     folder_ids: Vec<String>,
     dest_dir: String,
+    on_progress: tauri::ipc::Channel<ExportProgress>,
 ) -> Result<ExportSummary, String> {
     state
         .vault
@@ -955,7 +954,7 @@ async fn export_items_to_dir(
             &folder_ids,
             PathBuf::from(dest_dir),
             move |p| {
-                let _ = app.emit("export-progress", p);
+                let _ = on_progress.send(p);
             },
         )
         .await
@@ -967,10 +966,13 @@ async fn export_file(
     state: State<'_, AppState>,
     file_id: String,
     dest_path: String,
+    on_progress: tauri::ipc::Channel<ExportProgress>,
 ) -> Result<u64, String> {
     state
         .vault
-        .export_file_to_path(&file_id, PathBuf::from(dest_path))
+        .export_file_to_path_with_progress(&file_id, PathBuf::from(dest_path), move |p| {
+            let _ = on_progress.send(p);
+        })
         .await
         .map_err(err_str)
 }

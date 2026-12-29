@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -538,10 +538,6 @@ export const vaultApi = {
     return listen<ImportProgress>("import-progress", (ev) => cb(ev.payload));
   },
 
-  async onExportProgress(cb: (p: ExportProgress) => void): Promise<UnlistenFn> {
-    return listen<ExportProgress>("export-progress", (ev) => cb(ev.payload));
-  },
-
   async onDesktopDragDrop(cb: (ev: DragDropEvent) => void): Promise<UnlistenFn> {
     return getCurrentWebview().onDragDropEvent((ev) => cb(ev.payload));
   },
@@ -867,23 +863,25 @@ export const vaultApi = {
     return res.count;
   },
 
-  async exportFile(fileId: string, destPath: string): Promise<number> {
-    return invoke<number>("export_file", { fileId, destPath });
+  async exportFile(fileId: string, destPath: string, progress?: (p: ExportProgress) => void): Promise<number> {
+    return invoke<number>("export_file", { fileId, destPath, onProgress: new Channel(progress) });
   },
 
-  async exportFilesToDir(fileIds: string[], destDir: string): Promise<number> {
-    return invoke<number>("export_files_to_dir", { fileIds, destDir });
+  async exportFilesToDir(fileIds: string[], destDir: string, progress?: (p: ExportProgress) => void): Promise<number> {
+    return invoke<number>("export_files_to_dir", { fileIds, destDir, onProgress: new Channel(progress) });
   },
 
   async exportItemsToDir(
     fileIds: string[],
     folderIds: string[],
-    destDir: string
+    destDir: string,
+    progress?: (p: ExportProgress) => void,
   ): Promise<ExportSummary> {
     return invoke<ExportSummary>("export_items_to_dir", {
       fileIds,
       folderIds,
       destDir,
+      onProgress: new Channel(progress),
     });
   },
 

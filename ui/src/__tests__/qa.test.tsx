@@ -104,7 +104,6 @@ const mockVaultApi = vi.hoisted(() => ({
   importLocalFolder: vi.fn(),
   importLocalPaths: vi.fn(),
   onImportProgress: vi.fn(async (_cb: (p: any) => void) => () => {}),
-  onExportProgress: vi.fn(async (_cb: (p: any) => void) => () => {}),
   onDesktopDragDrop: vi.fn(async (_cb: (ev: any) => void) => () => {}),
   onWindowPauseMedia: vi.fn(async (_cb: (reason: string) => void) => () => {}),
   onDesktopLocked: vi.fn(async (_cb: () => void) => () => {}),
@@ -454,7 +453,6 @@ beforeEach(() => {
   mockVaultApi.setAppTheme.mockResolvedValue(undefined);
   mockVaultApi.onSystemThemeChanged.mockResolvedValue(() => {});
   mockVaultApi.onImportProgress.mockResolvedValue(() => {});
-  mockVaultApi.onExportProgress.mockResolvedValue(() => {});
 
   // Simulate tauri-plugin-dialog 2.9's infamous async window.confirm polyfill (returns a truthy Promise!)
   // If any production code accidentally calls window.confirm/prompt/alert, fail the test immediately!
@@ -1269,7 +1267,11 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
 
   describe("mouse marquee", () => {
     const originalMatchMedia = window.matchMedia;
+    const hitTest = vi.fn<(x: number, y: number) => Element | null>();
+    const originalHitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
     beforeEach(() => {
+      hitTest.mockReset().mockReturnValue(null);
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: hitTest });
       window.matchMedia = query => {
         const media = originalMatchMedia.call(window, query);
         if (query.includes("pointer: fine")) Object.defineProperty(media, "matches", { value: true });
@@ -1277,10 +1279,18 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
       };
     });
 
-    afterEach(() => { window.matchMedia = originalMatchMedia; });
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+      if (originalHitTest) Object.defineProperty(document, "elementFromPoint", originalHitTest);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    });
 
     async function renderGrid() {
-      mockVaultApi.list.mockResolvedValue({ ...makeListing(), files: [sampleActiveFile, secondActiveFile] });
+      const target = { ...sampleFolder, id: "dest", name: "Archive", pinned: true };
+      const child = { ...target, id: "child", name: "Nested", parent_id: sampleFolder.id };
+      mockVaultApi.list.mockResolvedValue({
+        ...makeListing(), files: [sampleActiveFile, secondActiveFile], all_folders: [sampleFolder, target, child],
+      });
       const { container } = renderWithDialog(<App />);
       await screen.findByTitle("notes.md");
       const pane = container.querySelector<HTMLElement>("[data-file-workspace]")!;
@@ -1328,14 +1338,67 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
       expect(screen.queryByLabelText("关闭预览")).toBeNull();
     });
 
-    it("ignores touch, right clicks and cards, and discards interrupted drags", async () => {
+    it("moves a mixed selection to the sidebar, rejecting cycles, no-ops and cancelled drops", async () => {
+      const { pane, items, pointer, selected } = await renderGrid();
+      const badge = document.querySelector(".rv-move-drag")!;
+      const pinned = document.querySelector('[data-move-target="dest"]')!;
+      const nested = document.querySelector('[data-move-target="child"]')!;
+      const root = document.querySelector('[data-move-target=""]')!;
+      mockVaultApi.batchMoveFiles.mockResolvedValue(2);
+      fireEvent.pointerDown(pane, pointer(5));
+      fireEvent.pointerMove(pane, pointer(195));
+      fireEvent.pointerUp(pane, pointer(195));
+      expect(selected()).toEqual([true, true, false]);
+      for (const target of [items[0], nested, root, pinned]) {
+        hitTest.mockReturnValue(target);
+        fireEvent.pointerDown(items[1], pointer(175));
+        fireEvent.pointerMove(pane, pointer(31));
+        await waitFor(() => expect(target).toHaveAttribute("data-move-hover", target === pinned ? "allowed" : "blocked"));
+        expect(badge).toHaveAttribute("data-count", "2");
+        if (target === pinned) fireEvent.keyDown(window, { key: "Escape" });
+        fireEvent.pointerUp(pane, pointer(31));
+        expect(target).not.toHaveAttribute("data-move-hover");
+        expect(badge).not.toHaveAttribute("data-active");
+        expect(selected()).toEqual([true, true, false]);
+      }
+      expect(mockVaultApi.batchMoveFiles).not.toHaveBeenCalled();
+      expect(mockVaultApi.moveFile).not.toHaveBeenCalled();
+      fireEvent.pointerDown(items[0], pointer(31));
+      fireEvent.pointerMove(pane, pointer(8));
+      fireEvent.pointerUp(pane, pointer(8));
+      expect(mockVaultApi.batchMoveFiles).toHaveBeenCalledExactlyOnceWith([sampleActiveFile.id], "dest", [sampleFolder.id]);
+      await waitFor(() => expect(selected()).toEqual([false, false, false]));
+      expect(screen.queryByLabelText("关闭预览")).toBeNull();
+    });
+
+    it("uses the release location for single-file moves and preserves selection on failure", async () => {
+      const { pane, items, pointer, selected } = await renderGrid();
+      fireEvent.click(items[1], { ctrlKey: true });
+      mockVaultApi.moveFile.mockRejectedValueOnce(new Error("Move failed, retry"));
+      hitTest.mockImplementation(x => x < 150 ? items[0] : null);
+      fireEvent.pointerDown(items[2], pointer(350));
+      fireEvent.pointerMove(pane, pointer(260));
+      fireEvent.pointerUp(pane, pointer(240));
+      expect(mockVaultApi.moveFile).not.toHaveBeenCalled();
+      fireEvent.pointerDown(items[2], pointer(350));
+      fireEvent.pointerMove(pane, pointer(260));
+      fireEvent.pointerUp(pane, pointer(65));
+      expect(mockVaultApi.moveFile).toHaveBeenCalledExactlyOnceWith(secondActiveFile.id, sampleFolder.id);
+      await screen.findByText("Move failed, retry");
+      expect(selected()).toEqual([false, true, false]);
+      expect(mockVaultApi.batchMoveFiles).not.toHaveBeenCalled();
+    });
+
+    it("ignores touch, pen, right clicks and modified card drags, and discards interrupted drags", async () => {
       const { pane, items, pointer, selected } = await renderGrid();
       for (const extras of [{ pointerType: "touch" }, { pointerType: "pen" }, { button: 2 }]) {
-        fireEvent.pointerDown(pane, pointer(5, extras));
-        fireEvent.pointerMove(pane, pointer(220, extras));
-        fireEvent.pointerUp(pane, pointer(220, extras));
+        for (const source of [pane, items[0]]) {
+          fireEvent.pointerDown(source, pointer(5, extras));
+          fireEvent.pointerMove(pane, pointer(220, extras));
+          fireEvent.pointerUp(pane, pointer(220, extras));
+        }
       }
-      fireEvent.pointerDown(items[0], pointer(31));
+      fireEvent.pointerDown(items[0], pointer(31, { ctrlKey: true }));
       fireEvent.pointerMove(pane, pointer(220));
       fireEvent.pointerUp(pane, pointer(220));
       expect(pane.setPointerCapture).not.toHaveBeenCalled();
@@ -1382,7 +1445,7 @@ describe("6. Multi-Select Batch Operations & Recycle Bin List View", () => {
       expect(mockVaultApi.exportItemsToDir).toHaveBeenCalledWith(
         expect.arrayContaining(["file-1", "file-2"]),
         [],
-        "C:\\Exported"
+        "C:\\Exported", expect.any(Function)
       );
     });
     const openDirBtn = await screen.findByRole("button", { name: "打开目录" });
@@ -2876,7 +2939,6 @@ describe("13. Per-Area Context Menus, Header Actions & Empty States", () => {
     mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus());
     mockVaultApi.getLanStatus.mockResolvedValue(defaultLanOff);
     mockVaultApi.onImportProgress.mockResolvedValue(() => {});
-    mockVaultApi.onExportProgress.mockResolvedValue(() => {});
     mockVaultApi.onDesktopDragDrop.mockResolvedValue(() => {});
     mockVaultApi.getAppTheme.mockResolvedValue("system");
     mockVaultApi.getThumbUrl.mockRejectedValue(new Error("no thumb"));
@@ -3036,7 +3098,6 @@ describe("14. Drag-and-Drop Import (Desktop Native & WebUI Recursive Folders)", 
     mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus());
     mockVaultApi.getLanStatus.mockResolvedValue(defaultLanOff);
     mockVaultApi.onImportProgress.mockResolvedValue(() => {});
-    mockVaultApi.onExportProgress.mockResolvedValue(() => {});
     mockVaultApi.onDesktopDragDrop.mockResolvedValue(() => {});
     mockVaultApi.getAppTheme.mockResolvedValue("system");
     mockVaultApi.getThumbUrl.mockRejectedValue(new Error("no thumb"));
@@ -3475,7 +3536,6 @@ describe("16. Uniform Grid Card Aspect Ratios & Empty / Filled / Collage Folders
     mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus());
     mockVaultApi.getLanStatus.mockResolvedValue(defaultLanOff);
     mockVaultApi.onImportProgress.mockResolvedValue(() => {});
-    mockVaultApi.onExportProgress.mockResolvedValue(() => {});
     mockVaultApi.onDesktopDragDrop.mockResolvedValue(() => {});
     mockVaultApi.onWindowPauseMedia.mockResolvedValue(() => {});
     mockVaultApi.getAppTheme.mockResolvedValue("system");
@@ -3672,6 +3732,61 @@ describe("18. Folder Export, Mixed Batch Export, Open-Folder Toast & In-Memory I
     size: 512,
   };
 
+  it("tracks a single export across preview close, blocks duplicate saves and ignores stale progress", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.readTextFileWithMeta.mockResolvedValueOnce({ content: "Draft", editable: true });
+    mockVaultApi.pickExportPath.mockResolvedValue("D:\\Out\\notes.md");
+    let finish!: () => void;
+    mockVaultApi.exportFile.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    renderWithDialog(<App />);
+    await user.click(await screen.findByTitle("notes.md"));
+    const button = await screen.findByTitle("将明文文件导出到外部文件夹");
+    await user.click(button);
+    await waitFor(() => expect(button).toBeDisabled());
+    const report = mockVaultApi.exportFile.mock.calls[0][2];
+    const update = { current_name: "notes.md", completed_files: 0, total_files: 1, processed_bytes: 128, total_bytes: 512 };
+    expect(await screen.findByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+    act(() => report(update));
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
+    expect(screen.getByText("128 B / 512 B")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("关闭预览"));
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
+    expect(screen.getByTitle("解密导出")).toBeDisabled();
+    await act(async () => finish());
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByTitle("解密导出")).toBeEnabled();
+
+    let fail!: (err: Error) => void;
+    mockVaultApi.exportFile.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    await user.click(screen.getByTitle("解密导出"));
+    await screen.findByRole("progressbar");
+    act(() => report({ ...update, completed_files: 1, processed_bytes: 512 }));
+    expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+    await act(async () => fail(new Error("Export write failed")));
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByText("Export write failed")).toBeInTheDocument();
+  });
+
+  it("uses byte progress for mixed sizes and file counts for a zero-byte batch", async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    mockVaultApi.exportItemsToDir.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ files_exported: 2, folders_created: 1, target_path: "D:\\Out" });
+    }));
+    renderWithDialog(<App />);
+    await user.click(await screen.findByTitle("解密导出文件夹"));
+    await screen.findByRole("progressbar");
+    const report = mockVaultApi.exportItemsToDir.mock.calls[0][3];
+    const update = { current_name: "clip.mp4", completed_files: 1, total_files: 2, processed_bytes: 90, total_bytes: 100 };
+    act(() => report(update));
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "90");
+    expect(screen.getByText("clip.mp4")).toBeInTheDocument();
+    act(() => report({ ...update, processed_bytes: 0, total_bytes: 0 }));
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
+    await act(async () => finish());
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
   it("exports a single folder via right-click menu and opens the exported folder from toast", async () => {
     const user = userEvent.setup();
     mockVaultApi.pickExportDirectory.mockResolvedValue("D:\\Out");
@@ -3691,7 +3806,7 @@ describe("18. Folder Export, Mixed Batch Export, Open-Folder Toast & In-Memory I
     await user.click(exportMenuItem);
 
     await waitFor(() => {
-      expect(mockVaultApi.exportItemsToDir).toHaveBeenCalledWith([], ["folder-1"], "D:\\Out");
+      expect(mockVaultApi.exportItemsToDir).toHaveBeenCalledWith([], ["folder-1"], "D:\\Out", expect.any(Function));
     });
 
     const toastEl = await screen.findByRole("status");
@@ -3729,7 +3844,7 @@ describe("18. Folder Export, Mixed Batch Export, Open-Folder Toast & In-Memory I
       expect(mockVaultApi.exportItemsToDir).toHaveBeenCalledWith(
         ["file-1"],
         ["folder-1"],
-        "D:\\BatchOut"
+        "D:\\BatchOut", expect.any(Function)
       );
     });
 
@@ -3867,7 +3982,6 @@ describe("19. Codex Audit Regressions (RV-001, RV-003, RV-010, RV-011, RV-012, R
       close_to_tray: false,
     });
     mockVaultApi.onImportProgress.mockResolvedValue(() => {});
-    mockVaultApi.onExportProgress.mockResolvedValue(() => {});
     mockVaultApi.onDesktopDragDrop.mockResolvedValue(() => {});
     mockVaultApi.onWindowPauseMedia.mockResolvedValue(() => {});
     mockVaultApi.getAppTheme.mockResolvedValue("system");
@@ -4131,7 +4245,6 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
       close_to_tray: false,
     });
     mockVaultApi.onImportProgress.mockResolvedValue(() => {});
-    mockVaultApi.onExportProgress.mockResolvedValue(() => {});
     mockVaultApi.onDesktopDragDrop.mockResolvedValue(() => {});
     mockVaultApi.onWindowPauseMedia.mockResolvedValue(() => {});
     mockVaultApi.getAppTheme.mockResolvedValue("system");

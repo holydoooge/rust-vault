@@ -25,6 +25,8 @@ import {
 } from "lucide-react";
 import type { AudioDesktopView, AudioPlayMode, FileEntry, VideoPlayMode, VideoQualitiesResponse } from "../types";
 import { vaultApi } from "../api";
+import type { ExportTask } from "../hooks/useVaultExport";
+import { ExportProgressStrip } from "./ExportProgressStrip";
 import { formatBytes, formatDate, isCopyableRasterImage } from "../utils";
 import { detectTextFormat } from "../textFormats";
 import { formatJsonLossless, validateStrictJson } from "../jsonFormat";
@@ -50,6 +52,8 @@ const LazyMusicPlayer = React.lazy(loadMusicPlayer);
 
 interface PreviewModalProps {
   file: FileEntry;
+  exportTask?: ExportTask | null;
+  onExport?: (file: FileEntry) => Promise<string | undefined>;
   siblings: FileEntry[];
   nextPagePending?: boolean;
   isDesktop: boolean;
@@ -79,6 +83,8 @@ type TextMode = "preview" | "split" | "edit";
 
 export const PreviewModal: React.FC<PreviewModalProps> = ({
   file,
+  exportTask,
+  onExport,
   siblings,
   nextPagePending,
   isDesktop,
@@ -629,25 +635,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
   }, []);
 
   const handleExport = async () => {
-    if (!isDesktop) return;
+    if (!isDesktop || exportTask || !onExport) return;
     setActionError(null);
-    try {
-      const dest = await vaultApi.pickExportPath(file.name);
-      if (!dest) return;
-      await vaultApi.exportFile(file.id, dest);
-      onNotify?.(t("toast.fileExportedTo", { dest }), "ok", {
-        label: t("common.openDirectory"),
-        onClick: () => {
-          void vaultApi.revealInExplorer(dest, true).catch((err) => {
-            onNotify?.(err instanceof Error ? err.message : String(err), "err");
-          });
-        },
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setActionError(msg);
-      onNotify?.(msg, "err");
-    }
+    const message = await onExport(file);
+    if (message) setActionError(message);
   };
 
   return (
@@ -951,7 +942,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               type="button"
               aria-label={t("common.export")}
               onClick={handleExport}
-              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs text-zinc-300 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition cursor-pointer"
+              disabled={!!exportTask}
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs text-zinc-300 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition cursor-pointer disabled:opacity-50"
               title={t("preview.exportTitle")}
             >
               <Download className="w-3.5 h-3.5" />
@@ -971,6 +963,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         </div>
       </div>
       )}
+
+      {exportTask && !webFullscreen && <ExportProgressStrip task={exportTask} />}
 
       {/* Read-only guard banner for non-UTF-8 / lossy text encodings */}
       {file.kind === "text" && textLossy && !loading && !error && (
@@ -1196,7 +1190,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               <button
                 type="button"
                 onClick={handleExport}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-sm font-medium cursor-pointer"
+                disabled={!!exportTask}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-sm font-medium cursor-pointer disabled:opacity-50"
               >
                 <Download className="w-4 h-4" />
                 {t("preview.exportToExternal")}

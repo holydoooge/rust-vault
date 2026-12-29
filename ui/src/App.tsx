@@ -48,7 +48,6 @@ import type {
   AudioDesktopView,
   AudioPlayMode,
   VideoPlayMode,
-  ExportProgress,
   FileEntry,
   FileKind,
   FolderEntry,
@@ -111,7 +110,7 @@ import {
 } from "./webRoute";
 import { tGlobal, useI18n } from "./i18n";
 import { MoveFilesModal } from "./components/MoveFilesModal";
-import { dedupeFilesById } from "./folderPaths";
+import { dedupeFilesById, type MoveItems } from "./folderPaths";
 import { renameSelection, splitFilename } from "./rename";
 import type { DuplicateSession } from "./components/organization/duplicateReview";
 import type { SortDirection, SortField } from "./sorting";
@@ -127,7 +126,9 @@ import { useFolderPath } from "./components/organization/panel";
 import { useVaultListing } from "./hooks/useVaultListing";
 import { usePaneMotion, useSlidingIndicator } from "./hooks/useNavigationMotion";
 import { useVaultSelection } from "./hooks/useVaultSelection";
-import { libraryScroller, useMarqueeSelection } from "./hooks/useMarqueeSelection";
+import { useVaultExport } from "./hooks/useVaultExport";
+import { ExportProgressStrip } from "./components/ExportProgressStrip";
+import { libraryScroller, useLibraryDrag } from "./hooks/useLibraryDrag";
 
 const loadPreviewModal = () =>
   import("./components/PreviewModal").then((m) => ({ default: m.PreviewModal }));
@@ -171,7 +172,7 @@ function formatShredOutcome(shred?: ShredReport | null): { suffix: string; hasIs
 type WorkspacePage = { kind: "tools" } | { kind: "settings"; tab: SettingsTab };
 type CurrentDropFolder = { id: string | null; path: string };
 type DestinationRequest =
-  | { type: "move"; files: FileEntry[]; folders: FolderEntry[] }
+  | ({ type: "move" } & MoveItems)
   | { type: "desktop"; paths: string[]; current?: CurrentDropFolder }
   | { type: "web"; drop: ExtractedDropResult; current?: CurrentDropFolder };
 
@@ -265,8 +266,6 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
   const [importProgress, setImportProgress] = useState<ImportProgress | null>(null);
   const checkingOriginals = importMode === "shred" && importProgress !== null
     && importProgress.completed_files === importProgress.total_files;
-  const [exporting, setExporting] = useState(false);
-  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [healthCheckState, setHealthCheckState] = useState<HealthCheckTaskState>({
     running: false,
     deep: false,
@@ -292,7 +291,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
   const moveFile = (file: FileEntry) => setDestination({ type: "move", files: [file], folders: [] });
   const moveFolder = (folder: FolderEntry) => setDestination({ type: "move", files: [], folders: [folder] });
   const [movingBusy, setMovingBusy] = useState(false);
-  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchActionBusy, setBatchBusy] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
@@ -357,6 +356,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     []
   );
 
+  const { task: exportTask, startExport, resetExport } = useVaultExport(isDesktop, showToast);
+  const exporting = exportTask !== null;
+  const batchBusy = batchActionBusy || movingBusy || exportTask?.kind === "batch";
   const { library, updateLibrary, libraryReady } = useLibraryPreferences(isDesktop, showToast);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const libraryOrigin = useRef<{ scope: string; page: number; top: number } | null>(null);
@@ -493,11 +495,28 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     t,
   });
 
-  const marquee = useMarqueeSelection({
+  function moveItemsFor(source?: string): MoveItems {
+    // Dragging an unselected item acts on that item alone.
+    if (source?.startsWith("folder:") && !selectedFolderIds.has(source.slice(7))) {
+      return { folders: sortedFolders.filter(f => f.id === source.slice(7)), files: [] };
+    }
+    if (source?.startsWith("file:") && !selectedFileIds.has(source.slice(5))) {
+      return { files: sortedFiles.filter(f => f.id === source.slice(5)), folders: [] };
+    }
+    return {
+      files: sortedFiles.filter(f => selectedFileIds.has(f.id)),
+      folders: sortedFolders.filter(f => selectedFolderIds.has(f.id)),
+    };
+  }
+
+  const libraryDrag = useLibraryDrag({
     enabled: isAuthenticated && !readOnly && !selectionShortcutsBlocked && !mobileNavOpen &&
-      !mobileCreateOpen && !batchBusy && !dragOverlay && !exporting && !importing,
+      !mobileCreateOpen && !batchBusy && !dragOverlay && !exporting && !importing && uploadProgress === null,
     scope: `${pageScope}:${page}:${viewMode}:${displayedSortKey}`,
     isSelecting, selectedFileIds, selectedFolderIds, clearSelection, applyMarquee,
+    move: !trashMode && listing ? {
+      folders: listing.all_folders, path: folderPath, items: moveItemsFor, commit: moveItemsTo,
+    } : undefined,
   });
 
   useEffect(() => {
@@ -600,8 +619,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     setDragOverlay(null);
     dragDepthRef.current = 0;
     setImportProgress(null);
-    setExporting(false);
-    setExportProgress(null);
+    resetExport();
+    setMovingBusy(false);
     healthCheckEpochRef.current += 1;
     setHealthCheckState({
       running: false,
@@ -635,7 +654,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         }
       }
     }
-  }, [clearSelection, dismissDialog, isDesktop, resetListingState, resetSearch]);
+  }, [clearSelection, dismissDialog, isDesktop, resetExport, resetListingState, resetSearch]);
 
   const closeSession = useCallback(() => {
     // A status request started before a desktop lock must not restore the old view.
@@ -1040,13 +1059,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
   useEffect(() => {
     if (!isDesktop) return;
     let unlistenImport: (() => void) | null = null;
-    let unlistenExport: (() => void) | null = null;
     let unlistenHealth: (() => void) | null = null;
     vaultApi.onImportProgress((p) => setImportProgress(p)).then((fn) => {
       unlistenImport = fn;
-    });
-    vaultApi.onExportProgress((p) => setExportProgress(p)).then((fn) => {
-      unlistenExport = fn;
     });
     vaultApi.onHealthCheckProgress?.((p) => {
       setHealthCheckState((prev) => (prev.running ? { ...prev, progress: p } : prev));
@@ -1055,7 +1070,6 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     });
     return () => {
       unlistenImport?.();
-      unlistenExport?.();
       unlistenHealth?.();
     };
   }, [isDesktop]);
@@ -1879,18 +1893,6 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     }
   };
 
-  const handleRevealInExplorer = useCallback(
-    async (path: string, select = true) => {
-      if (!isDesktop) return;
-      try {
-        await vaultApi.revealInExplorer(path, select);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), "err");
-      }
-    },
-    [isDesktop, showToast]
-  );
-
   const handleCopyImage = async (file: FileEntry) => {
     if (!isDesktop || !isCopyableRasterImage(file)) return;
     try {
@@ -1901,64 +1903,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     }
   };
 
-  const handleExportFile = async (file: FileEntry) => {
-    if (!isDesktop) return;
-    try {
-      const dest = await vaultApi.pickExportPath(file.name);
-      if (!dest) return;
-      await vaultApi.exportFile(file.id, dest);
-      showToast(t("toast.fileExported", { name: file.name }), "ok", {
-        label: t("common.openDirectory"),
-        onClick: () => {
-          void handleRevealInExplorer(dest, true);
-        },
-      });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
-    }
-  };
-
-  const handleExportFolder = async (folder: FolderEntry) => {
-    if (!isDesktop || exporting) return;
-    try {
-      const destDir = await vaultApi.pickExportDirectory(
-        t("toast.pickExportFolderPrompt", { name: folder.name })
-      );
-      if (!destDir) return;
-      setExporting(true);
-      setExportProgress(null);
-      const summary = await vaultApi.exportItemsToDir([], [folder.id], destDir);
-      const failedCount = summary.failed_files?.length ?? 0;
-      const msg =
-        failedCount > 0
-          ? t("toast.folderExportPartial", {
-              name: folder.name,
-              failed: failedCount,
-              ok: summary.files_exported,
-            })
-          : summary.files_exported === 0
-            ? t("toast.folderExportEmpty", {
-                name: folder.name,
-                folders: summary.folders_created,
-              })
-            : t("toast.folderExportSuccess", {
-                name: folder.name,
-                files: summary.files_exported,
-                folders: summary.folders_created,
-              });
-      showToast(msg, failedCount > 0 ? "err" : "ok", {
-        label: t("common.openDirectory"),
-        onClick: () => {
-          void handleRevealInExplorer(summary.target_path, true);
-        },
-      });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
-    } finally {
-      setExporting(false);
-      setExportProgress(null);
-    }
-  };
+  const handleExportFile = (file: FileEntry) => void startExport({ kind: "file", file });
+  const handleExportFolder = (folder: FolderEntry) => void startExport({ kind: "folder", folder });
 
   const handleMoveFiles = async (targetFolderId: string | null) => {
     if (!destination || movingBusy || readOnly) return;
@@ -1968,8 +1914,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
       else await handleWebDropUpload(destination.drop, targetFolderId);
       return;
     }
-    const uniqueFiles = dedupeFilesById(destination.files);
-    const folderIds = destination.folders.map((folder) => folder.id);
+    await moveItemsTo(destination, targetFolderId);
+  };
+
+  async function moveItemsTo(items: MoveItems, targetFolderId: string | null) {
+    if (readOnly || trashMode || batchBusy || sessionEpoch !== sessionEpochRef.current) return;
+    const uniqueFiles = dedupeFilesById(items.files);
+    const folderIds = items.folders.map((folder) => folder.id);
     const total = uniqueFiles.length + folderIds.length;
     if (total === 0) return;
 
@@ -1997,11 +1948,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
             : 0;
       }
     } catch (err) {
+      if (sessionEpoch !== sessionEpochRef.current) return;
       showToast(err instanceof Error ? err.message : String(err), "err");
       setMovingBusy(false);
       return;
     }
 
+    if (sessionEpoch !== sessionEpochRef.current) return;
     const skipped = Math.max(0, total - movedCount);
     const resultMsg =
       movedCount === 0
@@ -2016,6 +1969,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     clearSelection();
     try {
       const refreshRes = await refreshListing({ suppressErrorToast: true });
+      if (sessionEpoch !== sessionEpochRef.current) return;
       if (!refreshRes.ok) {
         showToast(
           t("toast.moveRefreshFailed", {
@@ -2028,17 +1982,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         showToast(resultMsg);
       }
     } finally {
-      setMovingBusy(false);
+      if (sessionEpoch === sessionEpochRef.current) setMovingBusy(false);
     }
-  };
+  }
 
   const handleBatchMoveOpen = () => {
-    if (!listing || !selectedCount || readOnly) return;
-    setDestination({
-      type: "move",
-      files: sortedFiles.filter((f) => selectedFileIds.has(f.id)),
-      folders: sortedFolders.filter((f) => selectedFolderIds.has(f.id)),
-    });
+    if (!listing || !selectedCount || readOnly || batchBusy) return;
+    setDestination({ type: "move", ...moveItemsFor() });
   };
 
   const editTags = (item: FileEntry | FolderEntry) => {
@@ -2173,50 +2123,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     }
   };
 
-  const handleBatchExport = async () => {
-    if (!isDesktop || selectedCount === 0 || batchBusy || exporting) return;
-    try {
-      const destDir = await vaultApi.pickExportDirectory(t("toast.pickBatchExportPrompt"));
-      if (!destDir) return;
-      setBatchBusy(true);
-      setExporting(true);
-      setExportProgress(null);
-      const fileIds = Array.from(selectedFileIds);
-      const folderIds = Array.from(selectedFolderIds);
-      const summary = await vaultApi.exportItemsToDir(fileIds, folderIds, destDir);
-      const parts: string[] = [];
-      if (summary.files_exported > 0) {
-        parts.push(t("common.fileCount", { count: summary.files_exported }));
-      }
-      if (summary.folders_created > 0) {
-        parts.push(t("common.folderCount", { count: summary.folders_created }));
-      }
-      const failedCount = summary.failed_files?.length ?? 0;
-      const singleFolderOnly = fileIds.length === 0 && folderIds.length === 1;
-      showToast(
-        failedCount > 0
-          ? t("toast.batchExportPartial", {
-              ok: summary.files_exported,
-              failed: failedCount,
-            })
-          : parts.length > 0
-            ? t("toast.batchExportSuccess", { parts: parts.join(t("common.listSeparator")) })
-            : t("toast.batchExportDone"),
-        failedCount > 0 ? "err" : "ok",
-        {
-          label: t("common.openDirectory"),
-          onClick: () => {
-            void handleRevealInExplorer(summary.target_path, singleFolderOnly);
-          },
-        }
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "err");
-    } finally {
-      setBatchBusy(false);
-      setExporting(false);
-      setExportProgress(null);
-    }
+  const handleBatchExport = () => {
+    if (selectedCount === 0 || batchBusy) return;
+    void startExport({ kind: "batch", fileIds: [...selectedFileIds], folderIds: [...selectedFolderIds] });
   };
 
   const handleBatchRestore = async () => {
@@ -2281,6 +2190,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     if (isDesktop && selectedCount > 0) {
       items.push({
         id: "batch-export",
+        disabled: batchBusy || exporting,
         label: t("menu.batchExport", { summary: selectedSummaryText }),
         icon: <Download className="w-3.5 h-3.5 text-emerald-400" />,
         onSelect: () => handleBatchExport(),
@@ -2417,6 +2327,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     if (isDesktop) {
       items.push({
         id: "export",
+        disabled: exporting,
         label: t("menu.exportExternalDots"),
         icon: <Download className="w-3.5 h-3.5" />,
         onSelect: () => handleExportFile(file),
@@ -2589,6 +2500,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     if (isDesktop) {
       items.push({
         id: "export-folder",
+        disabled: exporting,
         label: t("menu.exportFolderDots"),
         icon: <Download className="w-3.5 h-3.5 text-emerald-400" />,
         onSelect: () => void handleExportFolder(folder),
@@ -2963,6 +2875,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
               key={item.key}
               type="button"
               aria-current={active ? "page" : undefined}
+              data-move-target={item.key === "all" ? "" : undefined}
               onClick={() => openLibrary(item.kind, null, !!item.kind || !!kindFilter)}
               className="rv-nav-item justify-between"
             >
@@ -3087,6 +3000,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                     return (
                       <div
                         key={folder.id}
+                        data-move-target={folder.id}
                         className={`group flex items-center rounded-lg transition ${
                           active
                             ? "bg-zinc-800 text-zinc-100"
@@ -3245,30 +3159,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           )}
         </div>
       )}
-      {exporting && exportProgress && exportProgress.total_files > 0 && (
-        <div className="px-5 py-2 bg-sky-950/40 border-b border-sky-500/20 flex items-center justify-between gap-4 text-xs">
-          <div className="flex items-center gap-2 text-sky-200 min-w-0">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
-            <span className="truncate">
-              {t("banner.exportingProgress", {
-                done: exportProgress.completed_files,
-                total: exportProgress.total_files,
-              })}
-              {exportProgress.current_name ? `：${exportProgress.current_name}` : ""}
-            </span>
-          </div>
-          <div className="w-36 h-1.5 rounded-full bg-zinc-900 overflow-hidden shrink-0">
-            <div
-              className="h-full bg-sky-500 transition-all duration-150"
-              style={{
-                width: `${Math.round(
-                  (exportProgress.completed_files / exportProgress.total_files) * 100
-                )}%`,
-              }}
-            />
-          </div>
-        </div>
-      )}
+      {exportTask && !previewFile && <ExportProgressStrip task={exportTask} />}
       {isDesktop && settingsTab !== "security" && healthCheckState.running && (() => {
         const metrics = computeHealthCheckMetrics(
           healthCheckState.progress,
@@ -3461,6 +3352,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                       type="button"
                       aria-label={t("toolbar.backUpFolder")}
                       title={t("toolbar.backUpFolder")}
+                      data-move-target={breadcrumbs.at(-2)?.id ?? ""}
                       onClick={() => {
                         const parentId =
                           breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : null;
@@ -3473,6 +3365,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                   )}
                   <button
                     type="button"
+                    data-move-target={kindFilter ? undefined : ""}
                     onClick={() => openLibrary(null)}
                     className={`transition shrink-0 whitespace-nowrap cursor-pointer ${
                       !kindFilter && breadcrumbs.length === 0
@@ -3492,6 +3385,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                           <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" />
                           <button
                             type="button"
+                            data-move-target={b.id}
                             onClick={() => openLibrary(null, b.id)}
                             className={`truncate max-w-[180px] @min-[700px]:max-w-[260px] shrink-0 cursor-pointer transition ${
                               isLast
@@ -3843,8 +3737,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         {workspaceNotices}
         <div
           ref={workspaceRef}
-          onPointerDown={marquee.onPointerDown}
-          onClickCapture={marquee.onClickCapture}
+          onPointerDown={libraryDrag.onPointerDown}
+          onClickCapture={libraryDrag.onClickCapture}
           data-file-workspace=""
           className={`flex-1 min-h-0 p-3 sm:p-5 ${
             isListTableScroll ? "flex flex-col overflow-hidden" : "overflow-y-auto"
@@ -4417,6 +4311,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                     key={folder.id}
                     data-flip-key={`folder-${folder.id}`}
                     data-selection-key={`folder:${folder.id}`}
+                    data-move-target={folder.id}
                     onContextMenu={(e) => openFolderContextMenu(e, folder)}
                     onClick={(e) => {
                       if (!readOnly && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -4522,8 +4417,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                             {isDesktop && (
                               <button
                                 type="button"
-                                onClick={() => void handleExportFolder(folder)}
-                                className="p-1 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-emerald-300 cursor-pointer"
+                                disabled={exporting}
+                                onClick={() => handleExportFolder(folder)}
+                                className="p-1 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                 title={t("list.decryptExportFolder")}
                               >
                                 <Download className="w-3.5 h-3.5" />
@@ -4674,8 +4570,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                         {isDesktop && (
                           <button
                             type="button"
+                            disabled={exporting}
                             onClick={() => handleExportFile(file)}
-                            className="p-1 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-zinc-100 cursor-pointer"
+                            className="p-1 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-zinc-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             title={t("list.decryptExport")}
                           >
                             <Download className="w-3.5 h-3.5" />
@@ -4770,6 +4667,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                         <tr
                           key={folder.id}
                           data-selection-key={`folder:${folder.id}`}
+                          data-move-target={folder.id}
                           onContextMenu={(e) => openFolderContextMenu(e, folder)}
                           onClick={(e) => {
                             if (!readOnly && (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey)) {
@@ -4908,8 +4806,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                                   {isDesktop && (
                                     <button
                                       type="button"
-                                      onClick={() => void handleExportFolder(folder)}
-                                      className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-emerald-300 cursor-pointer"
+                                      disabled={exporting}
+                                      onClick={() => handleExportFolder(folder)}
+                                      className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                       title={t("list.decryptExportFolder")}
                                     >
                                       <Download className="w-3.5 h-3.5" />
@@ -5045,8 +4944,9 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                               {isDesktop && (
                                 <button
                                   type="button"
+                                  disabled={exporting}
                                   onClick={() => handleExportFile(file)}
-                                  className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                                  className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-zinc-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                   title={t("common.export")}
                                 >
                                   <Download className="w-3.5 h-3.5" />
@@ -5205,7 +5105,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           </div>
         )}
       </main>
-      {libraryOpen && !readOnly && <div ref={marquee.marqueeRef} aria-hidden="true" className="rv-marquee" />}
+      {libraryOpen && !readOnly && <>
+        <div ref={libraryDrag.marqueeRef} aria-hidden="true" className="rv-marquee" />
+        <div ref={libraryDrag.badgeRef} aria-hidden="true" className="rv-move-drag" />
+      </>}
 
       {/* Modals */}
       {previewFile && (listing || trashListing) && (
@@ -5239,6 +5142,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
               onWebFullscreenChange={setPreviewWebFs}
               exitWebFullscreenSignal={exitWebFsSignal}
               onDirtyChange={handlePreviewDirtyChange}
+              onExport={(file) => startExport({ kind: "file", file, preview: true })}
+              exportTask={exportTask}
               onClose={() => {
                 setPreviewFile(null);
                 setPreviewInfoOpen(false);

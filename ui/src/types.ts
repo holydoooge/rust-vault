@@ -334,6 +334,8 @@ export interface ExportProgress {
   current_name: string;
   completed_files: number;
   total_files: number;
+  processed_bytes: number;
+  total_bytes: number;
 }
 
 export interface ClipboardImageInfo {

@@ -3,7 +3,7 @@ import { Check, ChevronRight, Folder, FolderOpen, FolderTree, HardDrive, Import,
 import type { FileEntry, FolderEntry } from "../types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useI18n } from "../i18n";
-import { buildFolderMoveOptions, filterFolderMoveOptions, type FolderMoveOption } from "../folderPaths";
+import { blockedMoveTargets, buildFolderMoveOptions, filterFolderMoveOptions, type FolderMoveOption } from "../folderPaths";
 
 interface Props {
   files: FileEntry[];
@@ -22,20 +22,17 @@ const EMPTY: FolderEntry[] = [];
 function directoryTree(folders: FolderEntry[], excluded: FolderEntry[], missing: string) {
   const options = buildFolderMoveOptions(folders.filter((f) => !f.deleted_at), missing);
   const children = new Map<string | null, FolderMoveOption[]>();
-  const blocked = new Set(excluded.map((f) => f.id));
+  const blocked = blockedMoveTargets(folders, excluded);
   for (const option of options) {
+    if (blocked.has(option.folder.id)) continue;
     const parent = option.missingParent ? null : option.folder.parent_id;
     const list = children.get(parent) ?? [];
     list.push(option);
     children.set(parent, list);
   }
-  // Exclude the entire selection, even in filtered search results.
-  for (const id of blocked) {
-    for (const child of children.get(id) ?? []) blocked.add(child.folder.id);
-  }
   return {
     options: options.filter((o) => !blocked.has(o.folder.id)),
-    children: new Map([...children].map(([id, list]) => [id, list.filter((o) => !blocked.has(o.folder.id))])),
+    children,
   };
 }
 

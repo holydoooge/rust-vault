@@ -525,7 +525,16 @@ pub fn decrypt_all_to_vec(
 pub fn decrypt_to_writer<W: Write>(
     path: &Path,
     file_wrap_key: &[u8; 32],
-    mut writer: W,
+    writer: W,
+) -> VaultResult<u64> {
+    decrypt_to_writer_with_progress(path, file_wrap_key, writer, |_| {})
+}
+
+fn decrypt_to_writer_with_progress(
+    path: &Path,
+    file_wrap_key: &[u8; 32],
+    mut writer: impl Write,
+    mut on_written: impl FnMut(u64),
 ) -> VaultResult<u64> {
     let header = open_blob_header(path, file_wrap_key)?;
     if header.plaintext_len == 0 {
@@ -541,6 +550,7 @@ pub fn decrypt_to_writer<W: Write>(
     while let Some(chunk) = reader.next_bytes()? {
         writer.write_all(&chunk)?;
         written += chunk.len() as u64;
+        on_written(written);
     }
     Ok(written)
 }
@@ -554,6 +564,18 @@ pub fn decrypt_to_path_atomic(
     dest_path: &Path,
     fsync: bool,
 ) -> VaultResult<u64> {
+    decrypt_to_path_atomic_with_progress(blob_path, file_wrap_key, dest_path, fsync, |_| {})
+}
+
+/// Reports cumulative bytes written to the staging file. Only a successful
+/// return means the destination has been replaced.
+pub(crate) fn decrypt_to_path_atomic_with_progress(
+    blob_path: &Path,
+    file_wrap_key: &[u8; 32],
+    dest_path: &Path,
+    fsync: bool,
+    on_written: impl FnMut(u64),
+) -> VaultResult<u64> {
     let parent = dest_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -565,7 +587,7 @@ pub fn decrypt_to_path_atomic(
             .create_new(true)
             .write(true)
             .open(&tmp_path)?;
-        let n = decrypt_to_writer(blob_path, file_wrap_key, &mut out)?;
+        let n = decrypt_to_writer_with_progress(blob_path, file_wrap_key, &mut out, on_written)?;
         out.flush()?;
         if fsync {
             out.sync_all()?;

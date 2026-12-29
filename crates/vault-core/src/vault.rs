@@ -1,15 +1,17 @@
 mod access;
 mod duplicates;
+mod exports;
 mod imports;
 use crate::import_rules::{ImportFilter, ImportSkip, SkipReason};
 use access::ClientSession;
+use exports::{ExportFolderNode, ExportTotals, ExportWriter};
 #[cfg(test)]
 mod search_benchmark;
 mod space;
 use crate::blob::{
-    cleanup_staged_blob, decrypt_all_to_vec, decrypt_to_path_atomic,
-    encrypt_stream_to_staging_blob, final_blob_path, open_blob_header, promote_staged_blob,
-    staging_blob_path, verify_blob_full_aead_with_progress, BlobHeader, BlobRangeReader,
+    cleanup_staged_blob, decrypt_all_to_vec, encrypt_stream_to_staging_blob, final_blob_path,
+    open_blob_header, promote_staged_blob, staging_blob_path, verify_blob_full_aead_with_progress,
+    BlobHeader, BlobRangeReader,
 };
 use crate::crypto::{
     check_file_removable, decode_recovery_key, decrypt_index_bytes, derive_kek,
@@ -4634,7 +4636,7 @@ impl VaultManager {
         file_ids: &[String],
         folder_ids: &[String],
         dest_dir: PathBuf,
-        mut on_progress: F,
+        on_progress: F,
     ) -> VaultResult<ExportSummary>
     where
         F: FnMut(ExportProgress) + Send + 'static,
@@ -4655,20 +4657,8 @@ impl VaultManager {
         }
         self.reject_export_into_vault(&dest_dir)?;
 
-        #[derive(Clone)]
-        struct ExportFileTask {
-            name: String,
-            blob_path: PathBuf,
-        }
-
-        struct ExportFolderNode {
-            name: String,
-            subfolders: Vec<ExportFolderNode>,
-            files: Vec<ExportFileTask>,
-        }
-
         let blobs_dir = self.blobs_dir();
-        let (root_folders, standalone_files, total_files) = {
+        let (root_folders, standalone_files, totals) = {
             let st = self.read_state()?;
             let unlocked = match &*st {
                 VaultState::Unlocked { unlocked, .. } => unlocked,
@@ -4757,7 +4747,7 @@ impl VaultManager {
                 files_by_folder: &HashMap<&'a str, Vec<&'a FileEntry>>,
                 blobs_dir: &Path,
                 visited: &mut HashSet<&'a str>,
-                total_files: &mut usize,
+                totals: &mut ExportTotals,
             ) -> Option<ExportFolderNode> {
                 if !visited.insert(fid) {
                     return None;
@@ -4766,11 +4756,7 @@ impl VaultManager {
                 let mut files = Vec::new();
                 if let Some(flist) = files_by_folder.get(fid) {
                     for f in flist {
-                        files.push(ExportFileTask {
-                            name: f.name.clone(),
-                            blob_path: blobs_dir.join(format!("{}.vblob", f.blob_id)),
-                        });
-                        *total_files += 1;
+                        files.push(totals.include(f, blobs_dir));
                     }
                 }
                 let mut subfolders = Vec::new();
@@ -4783,7 +4769,7 @@ impl VaultManager {
                             files_by_folder,
                             blobs_dir,
                             visited,
-                            total_files,
+                            totals,
                         ) {
                             subfolders.push(node);
                         }
@@ -4797,7 +4783,7 @@ impl VaultManager {
             }
 
             let mut covered_folders: HashSet<&str> = HashSet::new();
-            let mut total_files = 0usize;
+            let mut totals = ExportTotals::default();
             let mut root_folders = Vec::with_capacity(top_folder_ids.len());
             for fid in top_folder_ids {
                 if let Some(node) = build_folder_tree(
@@ -4807,7 +4793,7 @@ impl VaultManager {
                     &files_by_folder,
                     &blobs_dir,
                     &mut covered_folders,
-                    &mut total_files,
+                    &mut totals,
                 ) {
                     root_folders.push(node);
                 }
@@ -4829,85 +4815,15 @@ impl VaultManager {
                         continue;
                     }
                 }
-                standalone_files.push(ExportFileTask {
-                    name: entry.name.clone(),
-                    blob_path: blobs_dir.join(format!("{}.vblob", entry.blob_id)),
-                });
-                total_files += 1;
+                standalone_files.push(totals.include(entry, &blobs_dir));
             }
 
-            (root_folders, standalone_files, total_files)
+            (root_folders, standalone_files, totals)
         };
 
         let file_wrap_key = self.copy_file_wrap_key()?;
-        let fsync_each = total_files <= 16;
-
         let summary = tokio::task::spawn_blocking(move || -> VaultResult<ExportSummary> {
-            struct ExportWriter<'a, F: FnMut(ExportProgress)> {
-                file_wrap_key: &'a [u8; 32],
-                fsync_each: bool,
-                total_files: usize,
-                files_exported: usize,
-                folders_created: usize,
-                total_bytes: u64,
-                on_progress: &'a mut F,
-            }
-
-            impl<'a, F: FnMut(ExportProgress)> ExportWriter<'a, F> {
-                fn write_file(
-                    &mut self,
-                    parent_dir: &Path,
-                    task: &ExportFileTask,
-                ) -> VaultResult<()> {
-                    let safe_name = sanitize_fs_component(&task.name, "exported_file");
-                    let candidate = unique_file_path(parent_dir, &safe_name);
-                    // Atomic staged export: writes to temporary staging file and renames ONLY on full AEAD success!
-                    let n = decrypt_to_path_atomic(
-                        &task.blob_path,
-                        self.file_wrap_key,
-                        &candidate,
-                        self.fsync_each,
-                    )?;
-                    self.files_exported += 1;
-                    self.total_bytes += n;
-                    (self.on_progress)(ExportProgress {
-                        current_name: task.name.clone(),
-                        completed_files: self.files_exported,
-                        total_files: self.total_files,
-                    });
-                    Ok(())
-                }
-
-                fn write_folder(
-                    &mut self,
-                    parent_dir: &Path,
-                    node: &ExportFolderNode,
-                ) -> VaultResult<PathBuf> {
-                    let safe_dir = sanitize_fs_component(&node.name, "exported_folder");
-                    let dir_path = unique_dir_path(parent_dir, &safe_dir);
-                    std::fs::create_dir_all(&dir_path)?;
-                    self.folders_created += 1;
-
-                    for task in &node.files {
-                        self.write_file(&dir_path, task)?;
-                    }
-                    for sub in &node.subfolders {
-                        self.write_folder(&dir_path, sub)?;
-                    }
-                    Ok(dir_path)
-                }
-            }
-
-            let mut writer = ExportWriter {
-                file_wrap_key: &file_wrap_key,
-                fsync_each,
-                total_files,
-                files_exported: 0,
-                folders_created: 0,
-                total_bytes: 0,
-                on_progress: &mut on_progress,
-            };
-
+            let mut writer = ExportWriter::new(&file_wrap_key, totals, on_progress);
             let mut single_created_root: Option<PathBuf> = None;
             let is_single_folder_only = standalone_files.is_empty() && root_folders.len() == 1;
 
@@ -5210,13 +5126,24 @@ impl VaultManager {
     }
 
     pub async fn export_file_to_path(&self, file_id: &str, dest_path: PathBuf) -> VaultResult<u64> {
+        self.export_file_to_path_with_progress(file_id, dest_path, |_| {})
+            .await
+    }
+
+    pub async fn export_file_to_path_with_progress(
+        &self,
+        file_id: &str,
+        dest_path: PathBuf,
+        on_progress: impl FnMut(ExportProgress) + Send + 'static,
+    ) -> VaultResult<u64> {
         self.reject_export_into_vault(&dest_path)?;
         let entry = self.get_file_entry(file_id)?;
         let file_wrap_key = self.copy_file_wrap_key()?;
-        let blob_path = self.blobs_dir().join(format!("{}.vblob", entry.blob_id));
+        let mut totals = ExportTotals::default();
+        let task = totals.include(&entry, &self.blobs_dir());
 
         let written = tokio::task::spawn_blocking(move || -> VaultResult<u64> {
-            decrypt_to_path_atomic(&blob_path, &file_wrap_key, &dest_path, true)
+            ExportWriter::new(&file_wrap_key, totals, on_progress).write_path(&task, &dest_path)
         })
         .await
         .map_err(|e| VaultError::Internal(e.to_string()))??;

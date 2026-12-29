@@ -634,8 +634,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     };
   }, []);
 
+  const canExport = isDesktop || (!readOnly && !file.deleted_at);
+  const exportLabel = t(isDesktop ? "common.export" : "common.download");
   const handleExport = async () => {
-    if (!isDesktop || exportTask || !onExport) return;
+    if (!canExport || exportTask || !onExport) return;
     setActionError(null);
     const message = await onExport(file);
     if (message) setActionError(message);
@@ -937,17 +939,17 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             </button>
           )}
 
-          {isDesktop && (
+          {canExport && (
             <button
               type="button"
-              aria-label={t("common.export")}
+              aria-label={exportLabel}
               onClick={handleExport}
               disabled={!!exportTask}
               className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs text-zinc-300 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition cursor-pointer disabled:opacity-50"
-              title={t("preview.exportTitle")}
+              title={t(isDesktop ? "preview.exportTitle" : "preview.downloadTitle")}
             >
               <Download className="w-3.5 h-3.5" />
-              <span className={actionLabel}>{t("common.export")}</span>
+              <span className={actionLabel}>{exportLabel}</span>
             </button>
           )}
 
@@ -964,7 +966,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       </div>
       )}
 
-      {exportTask && !webFullscreen && <ExportProgressStrip task={exportTask} />}
+      {isDesktop && exportTask && !webFullscreen && <ExportProgressStrip task={exportTask} />}
 
       {/* Read-only guard banner for non-UTF-8 / lossy text encodings */}
       {file.kind === "text" && textLossy && !loading && !error && (
@@ -1186,7 +1188,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             <p className="text-xs text-zinc-400 mb-5">
               {t("preview.unsupportedDesc", { mime: file.mime_type })}
             </p>
-            {isDesktop && (
+            {canExport && (
               <button
                 type="button"
                 onClick={handleExport}
@@ -1194,7 +1196,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-sm font-medium cursor-pointer disabled:opacity-50"
               >
                 <Download className="w-4 h-4" />
-                {t("preview.exportToExternal")}
+                {t(isDesktop ? "preview.exportToExternal" : "preview.downloadTitle")}
               </button>
             )}
           </div>

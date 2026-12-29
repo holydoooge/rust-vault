@@ -22,6 +22,7 @@ export const en: Record<TranslationKey, string> = {
   "common.rename": "Rename",
   "common.move": "Move",
   "common.export": "Export",
+  "common.download": "Download",
   "common.restore": "Restore",
   "common.deletePermanently": "Delete Permanently",
   "common.openDirectory": "Open Folder",
@@ -368,6 +369,7 @@ export const en: Record<TranslationKey, string> = {
   "list.copyImageTitle": "Copy image to clipboard (cleared on lock)",
   "list.decryptExport": "Decrypt & Export",
   "list.decryptExportFolder": "Decrypt & Export Folder",
+  "list.downloadFolder": "Download folder (ZIP)",
   "list.moveToTrash": "Move to Recycle Bin",
 
   // === Trash View ===
@@ -394,6 +396,7 @@ export const en: Record<TranslationKey, string> = {
   "batch.restore": "Restore Selected",
   "batch.purge": "Delete Permanently",
   "batch.export": "Export Selected",
+  "batch.download": "Download selected",
   "batch.trash": "Move to Bin",
   "batch.clearSelection": "Clear Selection",
 
@@ -513,6 +516,7 @@ export const en: Record<TranslationKey, string> = {
   "toast.trashEmptied": "Recycle Bin emptied and disk space reclaimed",
   "toast.imageCopied": "Image copied to clipboard ({width}×{height}; cleared on lock)",
   "toast.fileExported": "Exported \"{name}\" to external disk",
+  "toast.downloadRequested": "Your browser will save an unencrypted copy.",
   "toast.fileExportedTo": "Decrypted and exported to: {dest}",
   "toast.folderExportPartial": "Exported folder \"{name}\" with {failed} failure(s) ({ok} succeeded)",
   "toast.folderExportEmpty": "Exported empty folder \"{name}\" ({folders} folder(s))",
@@ -605,6 +609,7 @@ export const en: Record<TranslationKey, string> = {
   "preview.copyImage": "Copy Image",
   "preview.copyImageTitle": "Copy image to clipboard in RAM (Ctrl+C; auto-cleared on lock)",
   "preview.exportTitle": "Export decrypted file to external folder",
+  "preview.downloadTitle": "Download original to this device",
   "preview.closeAria": "Close preview",
   "preview.readOnlyBanner": "This file contains raw bytes that cannot be losslessly decoded as UTF-8 / UTF-16 (encoding: {encoding}). Opened read-only to prevent data corruption.",
   "preview.decrypting": "Streaming decryption in memory...",
@@ -990,7 +995,7 @@ export const en: Record<TranslationKey, string> = {
   "settings.lanAutoStartOn": "Enabled: LAN WebUI will auto-start on next launch",
   "settings.lanAutoStartOff": "Disabled LAN WebUI auto-start",
   "settings.lanReadOnlyTitle": "LAN Read-Only Mode",
-  "settings.lanReadOnlyDesc": "LAN devices can only browse and stream media; uploads, edits, renames, and deletions are blocked",
+  "settings.lanReadOnlyDesc": "LAN devices can browse and stream. WebUI downloads, uploads, edits, renames, and deletions are disabled.",
   "settings.lanRemoteUnlockTitle": "Allow Web Sign-In While the Desktop App Is Locked",
   "settings.lanRemoteUnlockDesc": "Off by default. Enable to sign in with your master password while the desktop app is locked. Signing in here leaves the desktop locked. Locking the desktop keeps existing web sessions active.",
   "settings.tlsFingerprint": "Self-Signed HTTPS Certificate SHA-256 Fingerprint",

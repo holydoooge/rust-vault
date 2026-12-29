@@ -16,6 +16,23 @@ describe("LAN WebUI In-Memory Bearer & File Ticket Fallback", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps credentials and selections out of download URLs and discards tickets after logout", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({ ticket: "temporary", name: "旅行.zip" }));
+    globalThis.fetch = fetchMock;
+    fetchMock.mockResolvedValueOnce(Response.json({ session_token: "session-secret" }));
+    await vaultApi.loginLan("sample");
+    const link = await vaultApi.prepareDownload(["id-1"], ["folder-1"]);
+    expect(link).toEqual({ url: "/api/downloads/temporary", name: "旅行.zip" });
+    const [path, request] = fetchMock.mock.calls[1];
+    expect(path).toBe("/api/downloads");
+    expect(new Headers(request?.headers).get("Authorization")).toBe("Bearer session-secret");
+    expect(JSON.parse(String(request?.body))).toEqual({ file_ids: ["id-1"], folder_ids: ["folder-1"] });
+    const stale = vaultApi.prepareDownload(["id-2"], []);
+    vaultApi.clearLanSessionMemory();
+    expect(await stale).toBeUndefined();
+  });
+
   it("attaches in-memory Bearer token and uses ?ticket fallback when cookies are blocked, with zero web storage persistence", async () => {
     const seenHeaders: Array<{ url: string; auth: string | null }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

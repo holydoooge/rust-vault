@@ -103,19 +103,29 @@ impl VaultManager {
     /// Check an outstanding media or clipboard operation against the session
     /// that started it. A new unlock never reauthorizes an old operation.
     pub fn session_guard(&self) -> impl Fn() -> bool + Clone + Send + Sync + 'static {
+        self.stream_guard(false)
+    }
+
+    #[cfg(feature = "http-server")]
+    pub(crate) fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.client, &other.client)
+    }
+
+    pub(crate) fn stream_guard(
+        &self,
+        download: bool,
+    ) -> impl Fn() -> bool + Clone + Send + Sync + 'static {
         let client = self.client.clone();
         let epoch = self.current_session_epoch();
         let granted = self.has_access();
         let shared = Arc::clone(&self.shared);
         move || {
-            let timeout = Duration::from_secs(
-                shared
-                    .config
-                    .read()
-                    .unwrap()
-                    .idle_lock_minutes
-                    .saturating_mul(60),
-            );
+            let config = shared.config.read().unwrap();
+            if download && config.lan_read_only {
+                return false;
+            }
+            let timeout = Duration::from_secs(config.idle_lock_minutes.saturating_mul(60));
+            drop(config);
             granted && client.active(timeout) && client.epoch.load(Ordering::SeqCst) == epoch
         }
     }

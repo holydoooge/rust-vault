@@ -50,10 +50,32 @@ export function useVaultExport(isDesktop: boolean, notify: Notify) {
   }
 
   async function startExport(request: Request): Promise<string | undefined> {
-    if (!isDesktop || active.current) return;
+    if (active.current) return;
     const job = new ExportTask(request.kind);
     active.current = job;
     try {
+      if (!isDesktop) {
+        setTask(job);
+        const download = await vaultApi.prepareDownload(
+          request.kind === "batch" ? request.fileIds : request.kind === "file" ? [request.file.id] : [],
+          request.kind === "batch" ? request.folderIds : request.kind === "folder" ? [request.folder.id] : [],
+        );
+        if (!download || active.current !== job) return;
+        // Stream to the device's download manager. Never buffer entire files in a Blob.
+        const link = document.createElement("a");
+        link.href = download.url;
+        link.download = download.name;
+        link.referrerPolicy = "no-referrer";
+        link.hidden = true;
+        document.body.append(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+        }
+        notify(t("toast.downloadRequested"), "ok");
+        return;
+      }
       const dest = request.kind === "file"
         ? await vaultApi.pickExportPath(request.file.name)
         : await vaultApi.pickExportDirectory(request.kind === "folder"

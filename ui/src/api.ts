@@ -871,6 +871,16 @@ export const vaultApi = {
     return invoke<number>("export_files_to_dir", { fileIds, destDir, onProgress: new Channel(progress) });
   },
 
+  async prepareDownload(fileIds: string[], folderIds: string[]) {
+    const epoch = lanAuthEpoch;
+    const { ticket, name } = await fetchJson<{ ticket: string; name: string }>("/api/downloads", {
+      method: "POST",
+      body: JSON.stringify({ file_ids: fileIds, folder_ids: folderIds }),
+    });
+    if (epoch !== lanAuthEpoch) return;
+    return { url: `/api/downloads/${encodeURIComponent(ticket)}`, name };
+  },
+
   async exportItemsToDir(
     fileIds: string[],
     folderIds: string[],

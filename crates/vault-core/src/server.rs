@@ -1,3 +1,4 @@
+mod downloads;
 mod uploads;
 use crate::blob::BlobRangeReader;
 use crate::error::{VaultError, VaultResult};
@@ -102,24 +103,32 @@ async fn stream_decrypted_file(
     file_id: &str,
     method: &Method,
     headers: &HeaderMap,
+    attachment: bool,
 ) -> VaultResult<Response> {
-    let authorized = vault.session_guard();
+    let authorized = vault.stream_guard(attachment);
     let (entry, blob_path, blob_header) = vault.open_file_for_stream(file_id).await?;
+    if attachment && entry.deleted_at.is_some() {
+        return Err(VaultError::NotFound(file_id.to_owned()));
+    }
     if !authorized() {
         return Err(VaultError::Locked);
     }
     let total_len = blob_header.plaintext_len;
 
-    let mut resp_builder = Response::builder()
-        .header(ACCEPT_RANGES, "bytes")
-        .header(CONTENT_TYPE, entry.mime_type.as_str())
-        .header(CONTENT_DISPOSITION, "inline")
-        .header(
-            CACHE_CONTROL,
-            "no-store, no-cache, must-revalidate, max-age=0, private",
-        )
-        .header(PRAGMA, "no-cache")
-        .header(EXPIRES, "0");
+    let mut resp_builder = if attachment {
+        downloads::attachment(&entry.name, "application/octet-stream")
+    } else {
+        Response::builder()
+            .header(CONTENT_TYPE, entry.mime_type.as_str())
+            .header(CONTENT_DISPOSITION, "inline")
+    }
+    .header(ACCEPT_RANGES, "bytes")
+    .header(
+        CACHE_CONTROL,
+        "no-store, no-cache, must-revalidate, max-age=0, private",
+    )
+    .header(PRAGMA, "no-cache")
+    .header(EXPIRES, "0");
 
     if total_len == 0 {
         return resp_builder
@@ -257,7 +266,7 @@ async fn local_stream_handler(
     if !vault.validate_stream_ticket(&q.ticket, &file_id) {
         return Err(VaultError::Unauthorized);
     }
-    stream_decrypted_file(&vault, &file_id, &method, &headers).await
+    stream_decrypted_file(&vault, &file_id, &method, &headers, false).await
 }
 
 async fn local_thumb_handler(
@@ -940,7 +949,7 @@ async fn api_stream_file(
     Query(q): Query<OptionalTicketQuery>,
 ) -> VaultResult<Response> {
     let vault = require_lan_media_auth(&vault, &headers, &id, q.ticket.as_deref())?;
-    stream_decrypted_file(&vault, &id, &method, &headers).await
+    stream_decrypted_file(&vault, &id, &method, &headers, false).await
 }
 
 async fn api_video_qualities(
@@ -1103,7 +1112,7 @@ struct BatchMoveReq {
     folder_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct BatchItemsReq {
     #[serde(default)]
     file_ids: Vec<String>,
@@ -1366,6 +1375,7 @@ pub fn build_lan_router(vault: Arc<VaultManager>) -> Router {
         .route("/api/trash/batch/purge", post(api_batch_purge))
         .merge(text_routes)
         .merge(organization_routes)
+        .merge(downloads::routes())
         .merge(upload_route)
         .fallback(serve_embedded_ui)
         .layer(middleware::from_fn(security_headers_middleware))

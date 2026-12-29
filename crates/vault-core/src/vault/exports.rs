@@ -1,3 +1,6 @@
+#[cfg(feature = "http-server")]
+mod archive;
+
 use super::{sanitize_fs_component, unique_dir_path, unique_file_path};
 use crate::blob::decrypt_to_path_atomic_with_progress;
 use crate::error::VaultResult;
@@ -5,7 +8,15 @@ use crate::models::{ExportProgress, FileEntry};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub(super) struct ExportPlan {
+    pub root_folders: Vec<ExportFolderNode>,
+    pub standalone_files: Vec<ExportFileTask>,
+    pub totals: ExportTotals,
+}
+
 pub(super) struct ExportFileTask {
+    #[cfg(feature = "http-server")]
+    size: u64,
     name: String,
     blob_path: PathBuf,
 }
@@ -28,6 +39,8 @@ impl ExportTotals {
         self.files += 1;
         self.bytes = self.bytes.saturating_add(entry.size);
         ExportFileTask {
+            #[cfg(feature = "http-server")]
+            size: entry.size,
             name: entry.name.clone(),
             blob_path: blobs_dir.join(format!("{}.vblob", entry.blob_id)),
         }

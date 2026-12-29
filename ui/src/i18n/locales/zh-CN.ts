@@ -20,6 +20,7 @@ export const zhCN = {
   "common.rename": "重命名",
   "common.move": "移动",
   "common.export": "导出",
+  "common.download": "下载",
   "common.restore": "还原",
   "common.deletePermanently": "彻底删除",
   "common.openDirectory": "打开目录",
@@ -366,6 +367,7 @@ export const zhCN = {
   "list.copyImageTitle": "复制图片到剪贴板（锁定时自动清空）",
   "list.decryptExport": "解密导出",
   "list.decryptExportFolder": "解密导出文件夹",
+  "list.downloadFolder": "下载文件夹（ZIP）",
   "list.moveToTrash": "移入回收站",
 
   // === Trash View ===
@@ -392,6 +394,7 @@ export const zhCN = {
   "batch.restore": "批量还原",
   "batch.purge": "批量彻底删除",
   "batch.export": "批量导出",
+  "batch.download": "下载所选",
   "batch.trash": "批量移入回收站",
   "batch.clearSelection": "取消选择",
 
@@ -511,6 +514,7 @@ export const zhCN = {
   "toast.trashEmptied": "回收站已清空，磁盘空间已释放",
   "toast.imageCopied": "已复制图片到剪贴板（{width}×{height}，锁定时将自动清空）",
   "toast.fileExported": "已导出「{name}」到外部磁盘",
+  "toast.downloadRequested": "已请求下载，浏览器将保存明文副本",
   "toast.fileExportedTo": "已解密导出到：{dest}",
   "toast.folderExportPartial": "文件夹「{name}」导出完成但有 {failed} 个文件失败（已成功 {ok} 个）",
   "toast.folderExportEmpty": "已导出空文件夹「{name}」（共 {folders} 个目录）",
@@ -603,6 +607,7 @@ export const zhCN = {
   "preview.copyImage": "复制图片",
   "preview.copyImageTitle": "纯内存复制图片到剪贴板（Ctrl+C，锁定时自动清空）",
   "preview.exportTitle": "将明文文件导出到外部文件夹",
+  "preview.downloadTitle": "下载原文件到本设备",
   "preview.closeAria": "关闭预览",
   "preview.readOnlyBanner": "当前文件包含无法按 UTF-8 / UTF-16 无损解码的原始字节（编码：{encoding}），已自动锁定为只读查看以防止覆盖损坏原始文件。",
   "preview.decrypting": "正在内存中流式解密...",
@@ -988,7 +993,7 @@ export const zhCN = {
   "settings.lanAutoStartOn": "已开启：下次启动软件时自动开启内网 WebUI 服务",
   "settings.lanAutoStartOff": "已关闭内网 WebUI 自启动",
   "settings.lanReadOnlyTitle": "内网只读预览模式",
-  "settings.lanReadOnlyDesc": "开启后，局域网设备仅能浏览与流式播放，禁止上传、编辑、重命名或删除文件",
+  "settings.lanReadOnlyDesc": "开启后，局域网设备仅可浏览和播放。WebUI 将停用下载、上传、编辑、重命名和删除。",
   "settings.lanRemoteUnlockTitle": "允许客户端锁定时登录 WebUI",
   "settings.lanRemoteUnlockDesc": "默认关闭。开启后，桌面客户端锁定时也能用主密码登录网页。网页登录不会解锁客户端，锁定客户端也不会让已登录的网页退出。",
   "settings.tlsFingerprint": "自签名 HTTPS 证书 SHA-256 指纹",

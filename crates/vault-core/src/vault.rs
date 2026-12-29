@@ -4,7 +4,7 @@ mod exports;
 mod imports;
 use crate::import_rules::{ImportFilter, ImportSkip, SkipReason};
 use access::ClientSession;
-use exports::{ExportFolderNode, ExportTotals, ExportWriter};
+use exports::{ExportFolderNode, ExportPlan, ExportTotals, ExportWriter};
 #[cfg(test)]
 mod search_benchmark;
 mod space;
@@ -4657,20 +4657,59 @@ impl VaultManager {
         }
         self.reject_export_into_vault(&dest_dir)?;
 
-        let blobs_dir = self.blobs_dir();
-        let (root_folders, standalone_files, totals) = {
-            let st = self.read_state()?;
-            let unlocked = match &*st {
-                VaultState::Unlocked { unlocked, .. } => unlocked,
-                VaultState::Locked(_) | VaultState::HeaderMissing => {
-                    return Err(VaultError::Locked)
-                }
-                VaultState::Uninitialized => return Err(VaultError::Uninitialized),
-            };
+        let ExportPlan {
+            root_folders,
+            standalone_files,
+            totals,
+        } = self.plan_export(file_ids, folder_ids)?;
+        let file_wrap_key = self.copy_file_wrap_key()?;
+        let summary = tokio::task::spawn_blocking(move || -> VaultResult<ExportSummary> {
+            let mut writer = ExportWriter::new(&file_wrap_key, totals, on_progress);
+            let mut single_created_root: Option<PathBuf> = None;
+            let is_single_folder_only = standalone_files.is_empty() && root_folders.len() == 1;
 
+            for node in &root_folders {
+                let created = writer.write_folder(&dest_dir, node)?;
+                if is_single_folder_only {
+                    single_created_root = Some(created);
+                }
+            }
+
+            for task in &standalone_files {
+                writer.write_file(&dest_dir, task)?;
+            }
+
+            let files_exported = writer.files_exported;
+            let folders_created = writer.folders_created;
+            let total_bytes = writer.total_bytes;
+
+            let target_path = single_created_root
+                .unwrap_or(dest_dir)
+                .to_string_lossy()
+                .to_string();
+
+            Ok(ExportSummary {
+                files_exported,
+                folders_created,
+                total_bytes,
+                target_path,
+                failed_files: Vec::new(),
+            })
+        })
+        .await
+        .map_err(|e| VaultError::Internal(e.to_string()))??;
+
+        self.touch_activity();
+        Ok(summary)
+    }
+
+    // Desktop exports and browser ZIPs must agree on trash, overlapping selections
+    // and the directory hierarchy. Release the index lock before any blob I/O.
+    fn plan_export(&self, file_ids: &[String], folder_ids: &[String]) -> VaultResult<ExportPlan> {
+        let blobs_dir = self.blobs_dir();
+        self.read_index(|index| {
             // Index active (non-trashed) folders and files
-            let active_folders: HashMap<&str, &FolderEntry> = unlocked
-                .index
+            let active_folders: HashMap<&str, &FolderEntry> = index
                 .folders
                 .iter()
                 .filter(|f| f.deleted_at.is_none())
@@ -4694,12 +4733,7 @@ impl VaultManager {
 
             let mut files_by_folder: HashMap<&str, Vec<&FileEntry>> = HashMap::new();
             let mut active_files: HashMap<&str, &FileEntry> = HashMap::new();
-            for file in unlocked
-                .index
-                .files
-                .iter()
-                .filter(|f| f.deleted_at.is_none())
-            {
+            for file in index.files.iter().filter(|f| f.deleted_at.is_none()) {
                 active_files.insert(file.id.as_str(), file);
                 if let Some(ref fid) = file.folder_id {
                     files_by_folder.entry(fid.as_str()).or_default().push(file);
@@ -4818,48 +4852,12 @@ impl VaultManager {
                 standalone_files.push(totals.include(entry, &blobs_dir));
             }
 
-            (root_folders, standalone_files, totals)
-        };
-
-        let file_wrap_key = self.copy_file_wrap_key()?;
-        let summary = tokio::task::spawn_blocking(move || -> VaultResult<ExportSummary> {
-            let mut writer = ExportWriter::new(&file_wrap_key, totals, on_progress);
-            let mut single_created_root: Option<PathBuf> = None;
-            let is_single_folder_only = standalone_files.is_empty() && root_folders.len() == 1;
-
-            for node in &root_folders {
-                let created = writer.write_folder(&dest_dir, node)?;
-                if is_single_folder_only {
-                    single_created_root = Some(created);
-                }
-            }
-
-            for task in &standalone_files {
-                writer.write_file(&dest_dir, task)?;
-            }
-
-            let files_exported = writer.files_exported;
-            let folders_created = writer.folders_created;
-            let total_bytes = writer.total_bytes;
-
-            let target_path = single_created_root
-                .unwrap_or(dest_dir)
-                .to_string_lossy()
-                .to_string();
-
-            Ok(ExportSummary {
-                files_exported,
-                folders_created,
-                total_bytes,
-                target_path,
-                failed_files: Vec::new(),
+            Ok(ExportPlan {
+                root_folders,
+                standalone_files,
+                totals,
             })
-        })
-        .await
-        .map_err(|e| VaultError::Internal(e.to_string()))??;
-
-        self.touch_activity();
-        Ok(summary)
+        })?
     }
 
     /// Decrypts a raster image strictly in RAM (zero temp files on disk), applies EXIF orientation,
@@ -5660,7 +5658,7 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> VaultResult<()> {
     Ok(())
 }
 
-fn sanitize_fs_component(raw: &str, fallback: &str) -> String {
+pub(crate) fn sanitize_fs_component(raw: &str, fallback: &str) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| match c {

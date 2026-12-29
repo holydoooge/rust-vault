@@ -108,6 +108,7 @@ const mockVaultApi = vi.hoisted(() => ({
   onWindowPauseMedia: vi.fn(async (_cb: (reason: string) => void) => () => {}),
   onDesktopLocked: vi.fn(async (_cb: () => void) => () => {}),
   exportFile: vi.fn(),
+  prepareDownload: vi.fn(),
   exportFilesToDir: vi.fn(),
   exportItemsToDir: vi.fn(),
   revealInExplorer: vi.fn(),
@@ -3731,6 +3732,61 @@ describe("18. Folder Export, Mixed Batch Export, Open-Folder Toast & In-Memory I
     kind: "image",
     size: 512,
   };
+
+  it("downloads originals, folders and mixed selections to the WebUI device without desktop dialogs", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.isDesktop.mockReturnValue(false);
+    mockVaultApi.getLanAuthStatus.mockResolvedValue({ authenticated: true, unlocked: true, read_only: false });
+    mockVaultApi.readTextFileWithMeta.mockResolvedValue({ content: "Draft", editable: true });
+    mockVaultApi.prepareDownload
+      .mockResolvedValueOnce({ url: "/api/downloads/one", name: "notes.md" })
+      .mockResolvedValueOnce({ url: "/api/downloads/two", name: "WorkDocs.zip" })
+      .mockResolvedValueOnce({ url: "/api/downloads/three", name: "RustVault.zip" });
+    const downloads: string[][] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push([this.pathname, this.download]);
+    });
+    try {
+      renderWithDialog(<App />);
+      await user.click(await screen.findByTitle("notes.md"));
+      await user.click(await screen.findByTitle("下载原文件到本设备"));
+      await user.click(screen.getByLabelText("关闭预览"));
+      fireEvent.contextMenu(screen.getByTitle("WorkDocs"));
+      await user.click(await screen.findByText("下载文件夹（ZIP）"));
+      await enterSelection(user);
+      await user.click(screen.getByRole("checkbox", { name: "选择 WorkDocs" }));
+      await user.click(screen.getByRole("checkbox", { name: "选择 notes.md" }));
+      await user.click(screen.getByRole("button", { name: "下载所选" }));
+      expect(mockVaultApi.prepareDownload.mock.calls).toEqual([
+        [["file-1"], []], [[], ["folder-1"]], [["file-1"], ["folder-1"]],
+      ]);
+      expect(downloads).toEqual([
+        ["/api/downloads/one", "notes.md"], ["/api/downloads/two", "WorkDocs.zip"],
+        ["/api/downloads/three", "RustVault.zip"],
+      ]);
+      expect(document.querySelector("a[download]")).toBeNull();
+      expect(mockVaultApi.pickExportPath).not.toHaveBeenCalled();
+      expect(mockVaultApi.pickExportDirectory).not.toHaveBeenCalled();
+    } finally {
+      click.mockRestore();
+    }
+  });
+
+  it("keeps downloads out of read-only WebUI menus and previews", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.isDesktop.mockReturnValue(false);
+    mockVaultApi.getLanAuthStatus.mockResolvedValue({ authenticated: true, unlocked: true, read_only: true });
+    mockVaultApi.readTextFileWithMeta.mockResolvedValueOnce({ content: "Notes", editable: true });
+    renderWithDialog(<App />);
+    const note = await screen.findByTitle("notes.md");
+    fireEvent.contextMenu(note);
+    expect(screen.queryByRole("button", { name: /^下载/ })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await user.click(note);
+    await screen.findByLabelText("关闭预览");
+    expect(screen.queryByTitle("下载原文件到本设备")).toBeNull();
+    expect(mockVaultApi.prepareDownload).not.toHaveBeenCalled();
+  });
 
   it("tracks a single export across preview close, blocks duplicate saves and ignores stale progress", async () => {
     const user = userEvent.setup();

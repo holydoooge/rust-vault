@@ -176,6 +176,8 @@ Exported files are unencrypted. Manage them separately, along with any originals
 3. The server uses a self-signed certificate. Before entering your master password, compare the certificate’s SHA-256 fingerprint in the browser with the one in the desktop app. Sign in only if you can verify they match.
 4. In the desktop app, you can review connected devices, end individual sessions, or stop the server. Use this feature only on a trusted local network and keep the port off the public internet.
 
+**Download to your phone or another device** by choosing **Download** from the file menu or preview toolbar. Your browser saves the decrypted original on the device you are using. A folder or multiple items download as one ZIP with the folder structure intact. Use the browser to track or cancel the transfer. LAN Read-Only Mode disables WebUI downloads. Only save unencrypted copies on trusted devices.
+
 **To use your phone while away from your PC**, enable **Allow Web Sign-In While the Desktop App Is Locked** in **Settings → LAN WebUI**. Start the server, choose **Lock Now** on the desktop, and leave RustVault running. Entering the master password on your phone signs in only that browser. The option is off by default, so new web sessions normally require an unlocked desktop.
 
 The desktop and each browser session have separate idle timers. Locking the desktop leaves active browsers signed in. Signing out ends only the current browser session, including tabs that share its login cookie. To disconnect all browsers, revoke all LAN sessions or stop the server. Quitting the app or switching vaults ends all sessions. The server holds the vault keys in memory while any session is active and releases them when the last session ends.

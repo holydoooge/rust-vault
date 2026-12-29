@@ -22,6 +22,7 @@ export const ja: Record<TranslationKey, string> = {
   "common.rename": "名前変更",
   "common.move": "移動",
   "common.export": "書き出し",
+  "common.download": "ダウンロード",
   "common.restore": "復元",
   "common.deletePermanently": "完全に削除",
   "common.openDirectory": "フォルダを開く",
@@ -368,6 +369,7 @@ export const ja: Record<TranslationKey, string> = {
   "list.copyImageTitle": "画像をクリップボードにコピー（ロック時に自動消去）",
   "list.decryptExport": "復号して書き出し",
   "list.decryptExportFolder": "フォルダを復号書き出し",
+  "list.downloadFolder": "フォルダをダウンロード（ZIP）",
   "list.moveToTrash": "ゴミ箱へ移動",
 
   // === Trash View ===
@@ -394,6 +396,7 @@ export const ja: Record<TranslationKey, string> = {
   "batch.restore": "一括復元",
   "batch.purge": "一括完全削除",
   "batch.export": "一括書き出し",
+  "batch.download": "選択項目をダウンロード",
   "batch.trash": "一括でゴミ箱へ",
   "batch.clearSelection": "選択解除",
 
@@ -513,6 +516,7 @@ export const ja: Record<TranslationKey, string> = {
   "toast.trashEmptied": "ゴミ箱を空にし、ディスク容量を解放しました",
   "toast.imageCopied": "画像をクリップボードにコピーしました（{width}×{height}・ロック時に自動消去）",
   "toast.fileExported": "「{name}」を外部ディスクへ書き出しました",
+  "toast.downloadRequested": "この端末に暗号化せずに保存します。",
   "toast.fileExportedTo": "復号書き出し先：{dest}",
   "toast.folderExportPartial": "フォルダ「{name}」の書き出し完了（{ok} 件成功・{failed} 件失敗）",
   "toast.folderExportEmpty": "空フォルダ「{name}」を書き出しました（{folders} フォルダ）",
@@ -605,6 +609,7 @@ export const ja: Record<TranslationKey, string> = {
   "preview.copyImage": "画像コピー",
   "preview.copyImageTitle": "メモリから画像をクリップボードへコピー（Ctrl+C・ロック時消去）",
   "preview.exportTitle": "復号ファイルを外部フォルダへ書き出し",
+  "preview.downloadTitle": "元のファイルをこの端末にダウンロード",
   "preview.closeAria": "プレビューを閉じる",
   "preview.readOnlyBanner": "UTF-8 / UTF-16 で可逆デコードできないバイト列が含まれるため（推定：{encoding}）、元データ破損防止のため読み取り専用で開きました。",
   "preview.decrypting": "メモリ内でストリーミング復号中...",
@@ -990,7 +995,7 @@ export const ja: Record<TranslationKey, string> = {
   "settings.lanAutoStartOn": "オンにしました：次回起動時に LAN WebUI が自動開始されます",
   "settings.lanAutoStartOff": "LAN WebUI の自動開始をオフにしました",
   "settings.lanReadOnlyTitle": "LAN 閲覧専用モード",
-  "settings.lanReadOnlyDesc": "オンにすると LAN 端末は閲覧とストリーミング再生のみ可能となり、アップロード・編集・削除を禁止します",
+  "settings.lanReadOnlyDesc": "LAN 端末では閲覧と再生のみ可能です。WebUI でのダウンロード、アップロード、編集、名前変更、削除は無効になります。",
   "settings.lanRemoteUnlockTitle": "デスクトップ版のロック中も Web ログインを許可",
   "settings.lanRemoteUnlockDesc": "既定ではオフです。オンにすると PC のロック中もマスターパスワードで Web にログインできます。Web にログインしてもデスクトップ版のロックは解除されません。PC でロックしても既存の Web セッションは継続します。",
   "settings.tlsFingerprint": "自己署名 HTTPS 証明書 SHA-256 フィンガープリント",

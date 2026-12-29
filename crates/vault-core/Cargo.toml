@@ -10,9 +10,11 @@ http-server = [
     "dep:axum",
     "dep:axum-server",
     "dep:local-ip-address",
+    "dep:percent-encoding",
     "dep:rcgen",
     "dep:rustls",
     "dep:tower-http",
+    "dep:zip",
 ]
 embedded-ui = ["http-server", "dep:rust-embed"]
 ffmpeg-transcode = ["dep:ffmpeg-sys-next"]
@@ -33,6 +35,7 @@ hkdf = "0.12"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 local-ip-address = { version = "0.6", optional = true }
 mime_guess = "2"
+percent-encoding = { version = "2", optional = true }
 rand = "0.8"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"], optional = true }
 rust-embed = { version = "8", features = ["interpolate-folder-path"], optional = true }
@@ -48,6 +51,7 @@ tower-http = { version = "0.6", features = ["cors", "limit", "trace"], optional 
 tracing = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1.8", features = ["derive"] }
+zip = { version = "8.6", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

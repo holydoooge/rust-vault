@@ -367,6 +367,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     : Boolean(lanAuth?.unlocked && lanAuth?.authenticated);
 
   const readOnly = !isDesktop && Boolean(lanAuth?.read_only);
+  const canExport = isDesktop || (!readOnly && !trashMode);
   useEffect(() => {
     if (readOnly) setTagTargets(null);
   }, [readOnly]);
@@ -2187,11 +2188,11 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         onSelect: handleBatchTagsOpen,
       });
     }
-    if (isDesktop && selectedCount > 0) {
+    if (canExport && selectedCount > 0) {
       items.push({
         id: "batch-export",
         disabled: batchBusy || exporting,
-        label: t("menu.batchExport", { summary: selectedSummaryText }),
+        label: isDesktop ? t("menu.batchExport", { summary: selectedSummaryText }) : t("batch.download"),
         icon: <Download className="w-3.5 h-3.5 text-emerald-400" />,
         onSelect: () => handleBatchExport(),
       });
@@ -2324,11 +2325,11 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         onSelect: () => void handleCopyImage(file),
       });
     }
-    if (isDesktop) {
+    if (canExport) {
       items.push({
         id: "export",
         disabled: exporting,
-        label: t("menu.exportExternalDots"),
+        label: t(isDesktop ? "menu.exportExternalDots" : "common.download"),
         icon: <Download className="w-3.5 h-3.5" />,
         onSelect: () => handleExportFile(file),
       });
@@ -2497,11 +2498,11 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         }
       );
     }
-    if (isDesktop) {
+    if (canExport) {
       items.push({
         id: "export-folder",
         disabled: exporting,
-        label: t("menu.exportFolderDots"),
+        label: t(isDesktop ? "menu.exportFolderDots" : "list.downloadFolder"),
         icon: <Download className="w-3.5 h-3.5 text-emerald-400" />,
         onSelect: () => void handleExportFolder(folder),
       });
@@ -3159,7 +3160,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           )}
         </div>
       )}
-      {exportTask && !previewFile && <ExportProgressStrip task={exportTask} />}
+      {isDesktop && exportTask && !previewFile && <ExportProgressStrip task={exportTask} />}
       {isDesktop && settingsTab !== "security" && healthCheckState.running && (() => {
         const metrics = computeHealthCheckMetrics(
           healthCheckState.progress,
@@ -4359,7 +4360,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                       {folder.pinned && (
                         <span
                           title={t("nav.pinnedTitle")}
-                          className={`pointer-events-none absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded-lg bg-zinc-950/80 backdrop-blur-sm border border-emerald-500/40 text-emerald-400 hidden md:flex items-center justify-center shadow transition ${
+                          className={`pointer-events-none absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded-lg bg-zinc-950/80 backdrop-blur-sm border border-emerald-500/40 text-emerald-400 hidden md:pointer-fine:flex items-center justify-center shadow transition ${
                             !readOnly ? "group-hover:opacity-0" : ""
                           }`}
                         >
@@ -4372,13 +4373,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                             type="button"
                             aria-label={t("common.moreActionsTarget", { name: folder.name })}
                             onClick={(e) => openMenuAtButton(e, (ev) => openFolderContextMenu(ev, folder))}
-                            className="md:hidden absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg bg-zinc-950/75 backdrop-blur-sm border border-zinc-700/70 text-zinc-200 flex items-center justify-center shadow cursor-pointer"
+                            className="md:pointer-fine:hidden absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg bg-zinc-950/75 backdrop-blur-sm border border-zinc-700/70 text-zinc-200 flex items-center justify-center shadow cursor-pointer"
                             title={t("common.moreActions")}
                           >
                             <MoreVertical className="w-3.5 h-3.5" />
                           </button>
                           <div
-                            className="hidden md:flex opacity-0 group-hover:opacity-100 absolute top-1.5 right-1.5 items-center gap-0.5 rounded-lg bg-zinc-950/85 backdrop-blur-md border border-zinc-800/90 p-0.5 transition shadow-lg"
+                            className="hidden md:pointer-fine:flex opacity-0 group-hover:opacity-100 absolute top-1.5 right-1.5 items-center gap-0.5 rounded-lg bg-zinc-950/85 backdrop-blur-md border border-zinc-800/90 p-0.5 transition shadow-lg"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
@@ -4414,13 +4415,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
-                            {isDesktop && (
+                            {canExport && (
                               <button
                                 type="button"
                                 disabled={exporting}
                                 onClick={() => handleExportFolder(folder)}
                                 className="p-1 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                title={t("list.decryptExportFolder")}
+                                title={t(isDesktop ? "list.decryptExportFolder" : "list.downloadFolder")}
                               >
                                 <Download className="w-3.5 h-3.5" />
                               </button>
@@ -4527,13 +4528,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                         type="button"
                         aria-label={t("common.moreActionsTarget", { name: file.name })}
                         onClick={(e) => openMenuAtButton(e, (ev) => openFileContextMenu(ev, file))}
-                        className="md:hidden absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg bg-zinc-950/75 backdrop-blur-sm border border-zinc-700/70 text-zinc-200 flex items-center justify-center shadow cursor-pointer"
+                        className="md:pointer-fine:hidden absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg bg-zinc-950/75 backdrop-blur-sm border border-zinc-700/70 text-zinc-200 flex items-center justify-center shadow cursor-pointer"
                         title={t("common.moreActions")}
                       >
                         <MoreVertical className="w-3.5 h-3.5" />
                       </button>
                       <div
-                        className="hidden md:flex opacity-0 group-hover:opacity-100 absolute top-1.5 right-1.5 items-center gap-0.5 rounded-lg bg-zinc-950/85 backdrop-blur-md border border-zinc-800/90 p-0.5 transition shadow-lg"
+                        className="hidden md:pointer-fine:flex opacity-0 group-hover:opacity-100 absolute top-1.5 right-1.5 items-center gap-0.5 rounded-lg bg-zinc-950/85 backdrop-blur-md border border-zinc-800/90 p-0.5 transition shadow-lg"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {!readOnly && (
@@ -4567,13 +4568,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                             <Copy className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {isDesktop && (
+                        {canExport && (
                           <button
                             type="button"
                             disabled={exporting}
                             onClick={() => handleExportFile(file)}
                             className="p-1 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-zinc-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                            title={t("list.decryptExport")}
+                            title={t(isDesktop ? "list.decryptExport" : "common.download")}
                           >
                             <Download className="w-3.5 h-3.5" />
                           </button>
@@ -4803,13 +4804,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
-                                  {isDesktop && (
+                                  {canExport && (
                                     <button
                                       type="button"
                                       disabled={exporting}
                                       onClick={() => handleExportFolder(folder)}
                                       className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                      title={t("list.decryptExportFolder")}
+                                      title={t(isDesktop ? "list.decryptExportFolder" : "list.downloadFolder")}
                                     >
                                       <Download className="w-3.5 h-3.5" />
                                     </button>
@@ -4941,13 +4942,13 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                                   <Copy className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              {isDesktop && (
+                              {canExport && (
                                 <button
                                   type="button"
                                   disabled={exporting}
                                   onClick={() => handleExportFile(file)}
                                   className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-zinc-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                  title={t("common.export")}
+                                  title={t(isDesktop ? "common.export" : "common.download")}
                                 >
                                   <Download className="w-3.5 h-3.5" />
                                 </button>
@@ -5039,8 +5040,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                           disabled={batchBusy} onClick={handleBatchRenameOpen} />
                       </>
                     )}
-                    {isDesktop && (
-                      <BatchAction icon={Download} label={t("batch.export")}
+                    {canExport && (
+                      <BatchAction icon={Download} label={t(isDesktop ? "batch.export" : "batch.download")}
                         disabled={batchBusy || exporting} onClick={handleBatchExport} />
                     )}
                     {!readOnly && (

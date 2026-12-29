@@ -1,10 +1,11 @@
 import React, { useLayoutEffect, useRef } from "react";
+import type { SortDirection, SortField } from "../sorting";
 
 interface AnimatedGridProps {
   /** Unrelated folders/views must never fly into each other. */
   scopeKey: string;
   /** Sort order of the cards currently on screen, not a pending request. */
-  layoutTrigger: string;
+  sort: { field: SortField; dir: SortDirection };
   className?: string;
   children: React.ReactNode;
 }
@@ -14,11 +15,14 @@ interface Slot {
   left: number;
   top: number;
   width: number;
+  height: number;
+  column: number;
 }
 
 interface Layout {
   scope: string;
-  sort: string;
+  field: SortField;
+  dir: SortDirection;
   columns: number;
   slots: Map<string, Slot>;
 }
@@ -34,7 +38,7 @@ const MAX_ANIMATED_CARDS = 72;
 const DURATION_MS = 240;
 const EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
-function measure(grid: HTMLElement, scope: string, sort: string): Layout {
+function measure(grid: HTMLElement, scope: string, field: SortField, dir: SortDirection): Layout {
   const template = getComputedStyle(grid).gridTemplateColumns;
   const columns = template && template !== "none" ? template.trim().split(/\s+/).length : 0;
   const slots = new Map<string, Slot>();
@@ -49,11 +53,13 @@ function measure(grid: HTMLElement, scope: string, sort: string): Layout {
     if (!key) continue;
     const top = element.offsetTop;
     if (gridTop + top > bottom) break; // Both grids flow in row order.
-    if (gridTop + top + element.offsetHeight < -280) continue;
-    slots.set(key, { element, left: element.offsetLeft, top, width: element.offsetWidth });
+    const height = element.offsetHeight;
+    if (gridTop + top + height < -280) continue;
+    const column = columns > 1 ? slots.size % columns : 0;
+    slots.set(key, { element, left: element.offsetLeft, top, width: element.offsetWidth, height, column });
     if (slots.size >= MAX_ANIMATED_CARDS * 2) break;
   }
-  return { scope, sort, columns, slots };
+  return { scope, field, dir, columns, slots };
 }
 
 function stopMoves(moves: Map<string, Move>, previous?: Layout) {
@@ -73,23 +79,28 @@ function stopMoves(moves: Map<string, Move>, previous?: Layout) {
 }
 
 function animateLayout(previous: Layout, next: Layout, moves: Map<string, Move>) {
-  const sorted = previous.sort !== next.sort;
+  const sorted = previous.field !== next.field || previous.dir !== next.dir;
   const resized = previous.columns > 0 && next.columns > 0 && previous.columns !== next.columns;
   if (!sorted && !resized) return;
 
   stopMoves(moves, previous);
   if (!previous.slots.size) return;
-  for (const [key, { element, left, top, width }] of next.slots) {
+  for (const [key, { element, left, top, width, height, column }] of next.slots) {
     const old = previous.slots.get(key);
     if (!old && !sorted) continue;
 
-    // A reversed page can contain entirely different files. Bring those
-    // into place briefly rather than pretending they came from other cards.
+    // Large sorts can replace the entire viewport. Keep real moves for shared
+    // cards and bring new ones in from part of a row away, in sort direction.
     const dx = old ? old.left - left : 0;
-    const dy = old ? old.top - top : 7;
+    const dy = old ? old.top - top
+      : (next.dir === "asc" ? 1 : -1) * Math.min(132, Math.max(48, Math.round(height * 0.6)));
     const scale = old && width > 1 && old.width > 1 ? old.width / width : 1;
     if (Math.abs(dx) < 1.5 && Math.abs(dy) < 1.5 && Math.abs(scale - 1) <= 0.03) continue;
 
+    // Keep the sweep short even on a very wide grid. Backwards fill applies
+    // the initial transform immediately so delayed cards never flash in place.
+    const order = next.dir === "asc" ? column : next.columns - 1 - column;
+    const delay = old || next.columns < 2 ? 0 : order * Math.min(16, 48 / (next.columns - 1));
     const animation = element.animate([
       {
         transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`,
@@ -97,7 +108,7 @@ function animateLayout(previous: Layout, next: Layout, moves: Map<string, Move>)
         ...(!old && { opacity: 0.48 }),
       },
       { transform: "translate3d(0, 0, 0) scale(1)", transformOrigin: "top left" },
-    ], { duration: DURATION_MS, easing: EASING });
+    ], { duration: DURATION_MS, easing: EASING, delay, fill: "backwards" });
     moves.set(key, { animation, dx, dy, scale });
     animation.onfinish = () => {
       if (moves.get(key)?.animation === animation) moves.delete(key);
@@ -107,7 +118,7 @@ function animateLayout(previous: Layout, next: Layout, moves: Map<string, Move>)
 }
 
 export const AnimatedGrid: React.FC<AnimatedGridProps> = ({
-  scopeKey, layoutTrigger, className = "", children,
+  scopeKey, sort: { field, dir }, className = "", children,
 }) => {
   const gridRef = useRef<HTMLDivElement>(null);
   const layout = useRef<Layout | null>(null);
@@ -123,7 +134,7 @@ export const AnimatedGrid: React.FC<AnimatedGridProps> = ({
         layout.current = null;
         return;
       }
-      const next = measure(grid, scopeKey, layoutTrigger);
+      const next = measure(grid, scopeKey, field, dir);
       const previous = layout.current;
       layout.current = next;
       if (previous?.scope === scopeKey) animateLayout(previous, next, active);
@@ -141,7 +152,7 @@ export const AnimatedGrid: React.FC<AnimatedGridProps> = ({
       cards.disconnect();
       size?.disconnect();
     };
-  }, [scopeKey, layoutTrigger]);
+  }, [scopeKey, field, dir]);
 
   useLayoutEffect(() => () => stopMoves(moves.current), []);
 

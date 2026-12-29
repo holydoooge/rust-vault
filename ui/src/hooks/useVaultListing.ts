@@ -643,9 +643,8 @@ export function useVaultListing({
 
   // Apply the folder order and trigger the grid transition in the same render
   // as the sorted files. Local listings and trash need no server round trip.
-  const displayedSort = !trashMode && pagedMeta.serverSort;
-  const displayedField = displayedSort ? displayedSort.field : effectiveSortField;
-  const displayedDir = displayedSort ? displayedSort.dir : sortDir;
+  const displayedSort = (!trashMode && pagedMeta.serverSort) || { field: effectiveSortField, dir: sortDir };
+  const { field: displayedField, dir: displayedDir } = displayedSort;
   const sortedFolders = useMemo(
     () =>
       listing
@@ -781,7 +780,7 @@ export function useVaultListing({
     visibleLimit,
     loadMoreRef,
     effectiveSortField,
-    displayedSortKey: `${displayedField}-${displayedDir}`,
+    displayedSort,
     breadcrumbs,
     page,
     pages,

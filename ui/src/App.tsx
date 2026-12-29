@@ -398,7 +398,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     visibleLimit,
     loadMoreRef,
     effectiveSortField,
-    displayedSortKey,
+    displayedSort,
     breadcrumbs,
     sortedFolders,
     sortedFiles,
@@ -512,7 +512,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
   const libraryDrag = useLibraryDrag({
     enabled: isAuthenticated && !readOnly && !selectionShortcutsBlocked && !mobileNavOpen &&
       !mobileCreateOpen && !batchBusy && !dragOverlay && !exporting && !importing && uploadProgress === null,
-    scope: `${pageScope}:${page}:${viewMode}:${displayedSortKey}`,
+    scope: `${pageScope}:${page}:${viewMode}:${displayedSort.field}:${displayedSort.dir}`,
     isSelecting, selectedFileIds, selectedFolderIds, clearSelection, applyMarquee,
     move: !trashMode && listing ? {
       folders: listing.all_folders, path: folderPath, items: moveItemsFor, commit: moveItemsTo,
@@ -3827,7 +3827,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
                 {viewMode === "grid" ? (
                   <AnimatedGrid
                     scopeKey={`trash-${trashFolderId ?? "root"}`}
-                    layoutTrigger={displayedSortKey}
+                    sort={displayedSort}
                     className="grid grid-cols-1 @min-[460px]:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3"
                   >
                     {sortedTrashFolders.map((info) => {
@@ -4287,7 +4287,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           ) : listing && viewMode === "grid" ? (
             <AnimatedGrid
               scopeKey={`main-${currentFolderId ?? "root"}-${kindFilter ?? "all"}`}
-              layoutTrigger={displayedSortKey}
+              sort={displayedSort}
               className="grid grid-cols-2 @min-[480px]:grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2.5 sm:gap-3.5"
             >
               {/* Folders */}

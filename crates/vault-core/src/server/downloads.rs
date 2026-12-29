@@ -15,6 +15,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use bytes::Bytes;
+use chrono::{Local, NaiveDateTime};
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
@@ -31,6 +32,7 @@ type Pending = Arc<Mutex<VecDeque<Download>>>;
 struct Download {
     ticket: String,
     issued: Instant,
+    requested_at: NaiveDateTime,
     client: Arc<VaultManager>,
     via_cookie: bool,
     items: BatchItemsReq,
@@ -64,9 +66,12 @@ async fn prepare(
     Json(items): Json<BatchItemsReq>,
 ) -> VaultResult<Json<serde_json::Value>> {
     require_lan_writable(&auth.client)?;
+    // Freeze the local time for the suggested name and all subsequent HEAD/GET
+    // responses. Ticket expiry still uses the monotonic clock.
+    let requested_at = Local::now().naive_local();
     let name = auth
         .client
-        .download_name(&items.file_ids, &items.folder_ids)?;
+        .download_name(&items.file_ids, &items.folder_ids, requested_at)?;
     let ticket = random_token_hex(32);
     let mut queue = queue.lock().unwrap();
     queue.retain(|d| d.issued.elapsed() < LIFETIME);
@@ -76,6 +81,7 @@ async fn prepare(
     queue.push_back(Download {
         ticket: ticket.clone(),
         issued: Instant::now(),
+        requested_at,
         client: auth.client,
         via_cookie: auth.via_cookie,
         items,
@@ -91,7 +97,7 @@ async fn transfer(
     headers: HeaderMap,
 ) -> VaultResult<Response> {
     let auth = authenticate_lan_headers(&vault, &headers, false);
-    let (client, items) = {
+    let (client, items, requested_at) = {
         let mut queue = queue.lock().unwrap();
         let index = queue
             .iter()
@@ -112,16 +118,20 @@ async fn transfer(
         // request. Only the same authenticated session can repeat these GETs.
         let original = pending.items.file_ids.len() == 1 && pending.items.folder_ids.is_empty();
         if method == Method::HEAD || (pending.via_cookie && original) {
-            (pending.client.clone(), pending.items.clone())
+            (
+                pending.client.clone(),
+                pending.items.clone(),
+                pending.requested_at,
+            )
         } else {
             let entry = queue.remove(index).unwrap();
-            (entry.client, entry.items)
+            (entry.client, entry.items, entry.requested_at)
         }
     };
     if let ([id], []) = (items.file_ids.as_slice(), items.folder_ids.as_slice()) {
         return stream_decrypted_file(&client, id, &method, &headers, true).await;
     }
-    let name = client.download_name(&items.file_ids, &items.folder_ids)?;
+    let name = client.download_name(&items.file_ids, &items.folder_ids, requested_at)?;
     let builder = attachment(&name, "application/zip");
     let body = if method == Method::HEAD {
         Body::empty()

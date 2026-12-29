@@ -17,6 +17,7 @@ impl VaultManager {
         &self,
         files: &[String],
         folders: &[String],
+        requested_at: chrono::NaiveDateTime,
     ) -> VaultResult<String> {
         match (files, folders) {
             ([], []) => Err(VaultError::InvalidInput(
@@ -53,7 +54,9 @@ impl VaultManager {
                 if !wanted_files.is_empty() || !wanted_folders.is_empty() {
                     return Err(VaultError::NotFound("部分文件或文件夹已不存在".into()));
                 }
-                Ok("RustVault.zip".to_string())
+                Ok(requested_at
+                    .format("RustVault_%Y-%m-%d_%H-%M-%S.zip")
+                    .to_string())
             })?,
         }
     }

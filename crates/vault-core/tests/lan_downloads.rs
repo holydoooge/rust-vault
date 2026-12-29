@@ -58,16 +58,35 @@ impl Web {
         self.send(req, Body::from(selection.to_string())).await
     }
 
-    async fn ready(&self, selection: Value, bearer: bool, name: &str) -> String {
+    async fn prepared_link(&self, selection: Value, bearer: bool) -> (String, String) {
         let res = self.prepare(selection, bearer).await;
         assert_eq!(res.status(), StatusCode::OK);
         let body = to_bytes(res.into_body(), 4096).await.unwrap();
         let data: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(data["name"], name);
         let ticket = data["ticket"].as_str().unwrap();
         assert_eq!(ticket.len(), 64);
         assert_ne!(ticket, self.token);
-        format!("/api/downloads/{ticket}")
+        (
+            format!("/api/downloads/{ticket}"),
+            data["name"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    async fn ready(&self, selection: Value, bearer: bool, name: &str) -> String {
+        let (url, actual) = self.prepared_link(selection, bearer).await;
+        assert_eq!(actual, name);
+        url
+    }
+
+    async fn batch_link(&self, selection: Value) -> (String, String) {
+        let before = chrono::Local::now().naive_local();
+        let (url, name) = self.prepared_link(selection, false).await;
+        let after = chrono::Local::now().naive_local();
+        let pattern = "RustVault_%Y-%m-%d_%H-%M-%S.zip";
+        let timestamp = chrono::NaiveDateTime::parse_from_str(&name, pattern).unwrap();
+        assert_eq!(timestamp.format(pattern).to_string(), name);
+        assert!(timestamp <= after && timestamp + chrono::Duration::seconds(1) > before);
+        (url, name)
     }
 
     fn get(&self, url: &str) -> axum::http::request::Builder {
@@ -145,6 +164,27 @@ async fn download_raw_bytes_unicode_filename_empty_head_and_range() {
 }
 
 #[tokio::test]
+async fn multiple_folders_use_the_same_local_timestamp_for_prepare_head_and_get() {
+    let web = Web::new().await;
+    let one = web.vault.create_folder("one", None).await.unwrap();
+    let two = web.vault.create_folder("two", None).await.unwrap();
+    let (url, name) = web.batch_link(json!({"folder_ids":[one.id, two.id]})).await;
+    for method in [Method::HEAD, Method::GET] {
+        let response = web.send(web.get(&url).method(method), Body::empty()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let disposition = response.headers()["content-disposition"].to_str().unwrap();
+        assert!(disposition.contains(&format!("filename=\"{name}\"")));
+        let encoded = disposition.split_once("filename*=UTF-8''").unwrap().1;
+        assert_eq!(
+            percent_encoding::percent_decode_str(encoded)
+                .decode_utf8()
+                .unwrap(),
+            name
+        );
+    }
+}
+
+#[tokio::test]
 async fn zip_retains_directories_deduplicates_selection_and_excludes_trash() {
     let web = Web::new().await;
     let vault = &web.vault;
@@ -190,15 +230,11 @@ async fn zip_retains_directories_deduplicates_selection_and_excludes_trash() {
         .send(web.get(&url).method(Method::HEAD), Body::empty())
         .await;
     assert_eq!(res.headers()["content-type"], "application/zip");
-    let url = web
-        .ready(
-            json!({
-                "file_ids":[note.id, blank.id, a.id, a.id, b.id],
-                "folder_ids":[child.id, parent.id, parent.id],
-            }),
-            false,
-            "RustVault.zip",
-        )
+    let (url, _) = web
+        .batch_link(json!({
+            "file_ids":[note.id, blank.id, a.id, a.id, b.id],
+            "folder_ids":[child.id, parent.id, parent.id],
+        }))
         .await;
     let res = web.send(web.get(&url), Body::empty()).await;
     assert_eq!(res.headers()["content-type"], "application/zip");

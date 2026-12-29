@@ -3741,7 +3741,7 @@ describe("18. Folder Export, Mixed Batch Export, Open-Folder Toast & In-Memory I
     mockVaultApi.prepareDownload
       .mockResolvedValueOnce({ url: "/api/downloads/one", name: "notes.md" })
       .mockResolvedValueOnce({ url: "/api/downloads/two", name: "WorkDocs.zip" })
-      .mockResolvedValueOnce({ url: "/api/downloads/three", name: "RustVault.zip" });
+      .mockResolvedValueOnce({ url: "/api/downloads/three", name: "RustVault_2026-12-30_02-31-54.zip" });
     const downloads: string[][] = [];
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
       downloads.push([this.pathname, this.download]);
@@ -3762,7 +3762,7 @@ describe("18. Folder Export, Mixed Batch Export, Open-Folder Toast & In-Memory I
       ]);
       expect(downloads).toEqual([
         ["/api/downloads/one", "notes.md"], ["/api/downloads/two", "WorkDocs.zip"],
-        ["/api/downloads/three", "RustVault.zip"],
+        ["/api/downloads/three", "RustVault_2026-12-30_02-31-54.zip"],
       ]);
       expect(document.querySelector("a[download]")).toBeNull();
       expect(mockVaultApi.pickExportPath).not.toHaveBeenCalled();

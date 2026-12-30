@@ -96,6 +96,11 @@ const ImageFrame = memo(function ImageFrame({ file, phase, limit, animateView, v
   }, [file, phase, status, loading, onResolved]);
 
   const { zoom, rotation, pan, dragging } = selected ? view : phase === "preload" ? defaultView : lastView.current;
+  // Chromium can leave a thin strip of a scaled, rounded image at each old
+  // edge. Keep the pannable image composited across drags, but not preloads.
+  const translation = zoom > 1
+    ? `translate3d(${pan.x}px, ${pan.y}px, 0)`
+    : "translate(0px, 0px)";
   const swapAxes = rotation % 180 !== 0;
   // Size the element to the actual photo. Rounding a letterboxed object-contain
   // box would only round the empty space around a portrait or panoramic image.
@@ -118,7 +123,7 @@ const ImageFrame = memo(function ImageFrame({ file, phase, limit, animateView, v
             height: swapAxes ? "100cqw" : "100%",
             maxWidth: ratio ? `calc(${swapAxes ? "100cqw" : "100cqh"} * ${ratio})` : undefined,
             maxHeight: ratio ? `calc(${swapAxes ? "100cqh" : "100cqw"} / ${ratio})` : undefined,
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotation}deg)`,
+            transform: `${translation} scale(${zoom}) rotate(${rotation}deg)`,
           }}
           className={`max-w-none shrink-0 rounded-xl object-contain select-none ${
             dragging || !animateView ? "" : "motion-safe:transition-transform motion-safe:duration-[120ms] ease-out"

@@ -152,7 +152,7 @@ describe("Image preview", () => {
     fireEvent.click(first);
     advance();
     controls(true);
-    expect(first.style.transform).toContain("translate(40px, 5px)");
+    expect(first.style.transform).toContain("translate3d(40px, 5px, 0px)");
     fireEvent.click(container.querySelector(".rv-image-step")!);
     expect(onStep).toHaveBeenCalledWith(-1);
     advance();
@@ -201,6 +201,31 @@ describe("Photo preloading", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("keeps a zoomed portrait composited across drags without promoting preloads or the reset view", async () => {
+    const file = photo("tall");
+    const { rerender } = render(preview(file));
+    const image = img("tall");
+    await complete(image, 2560, 31573);
+    await settle();
+    const next = stream("next");
+    expect(image.style.transform).not.toContain("translate3d");
+    rerender(preview(file, 5));
+    expect(image.style.transform).toContain("translate3d(0px, 0px, 0px)");
+    expect(next.style.transform).not.toContain("translate3d");
+    for (const [x, offset] of [[110, 10], [50, -40], [130, -10]]) {
+      fireEvent.mouseDown(image, { clientX: 100, clientY: 90 });
+      fireEvent.mouseMove(image, { clientX: x, clientY: 90 });
+      const moved = image.style.transform;
+      expect(moved).toContain(`translate3d(${offset}px, 0px, 0px) scale(5)`);
+      fireEvent.mouseUp(image);
+      expect(image.style.transform).toBe(moved);
+    }
+    rerender(preview(file));
+    expect(img("tall")).toBe(image);
+    expect(image.style.transform).not.toContain("translate3d");
+    expect(requests()).toEqual(["tall", "next"]);
   });
 
   it("starts both neighbours as soon as the current frame decodes, then reuses them on reversal", async () => {

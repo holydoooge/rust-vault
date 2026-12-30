@@ -1180,6 +1180,33 @@ describe("5. Lock Privacy Scrubbing", () => {
     expect(mockVaultApi.logoutLan).not.toHaveBeenCalled();
   });
 
+  it("hides LAN content immediately and retries an offline logout before restoring a browser session", async () => {
+    const user = userEvent.setup();
+    const authenticated = { can_login: true, unlocked: true, authenticated: true,
+      allow_lan_unlock: false, read_only: false, idle_remaining_secs: null, state: "unlocked" };
+    mockVaultApi.isDesktop.mockReturnValue(false);
+    mockVaultApi.getLanAuthStatus.mockResolvedValue(authenticated);
+    mockVaultApi.logoutLan.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+    const page = renderWithDialog(<App />);
+    await screen.findByText("notes.md");
+    await user.click(screen.getByRole("button", { name: "退出登录" }));
+    expect(screen.queryByText("notes.md")).not.toBeInTheDocument();
+    const calls = mockVaultApi.getLanAuthStatus.mock.calls.length;
+    await screen.findByText("正在等待确认退出");
+    page.unmount();
+    renderWithDialog(<App />);
+    await screen.findByText("正在等待确认退出");
+    expect(mockVaultApi.getLanAuthStatus).toHaveBeenCalledTimes(calls);
+    expect(screen.queryByText("notes.md")).not.toBeInTheDocument();
+    mockVaultApi.logoutLan.mockImplementationOnce(async () => {
+      mockVaultApi.getLanAuthStatus.mockResolvedValue({ ...authenticated, authenticated: false });
+    });
+    await user.click(screen.getByRole("button", { name: "刷新状态" }));
+    await screen.findByPlaceholderText("输入保险箱主密码...");
+    expect(mockVaultApi.logoutLan).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText("notes.md")).not.toBeInTheDocument();
+  });
+
   it("distinguishes permission to sign in from an authenticated browser", async () => {
     const user = userEvent.setup();
     mockVaultApi.isDesktop.mockReturnValue(false);

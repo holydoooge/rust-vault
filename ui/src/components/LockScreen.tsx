@@ -27,6 +27,7 @@ interface LockScreenProps {
   isDesktop: boolean;
   desktopStatus: VaultStatus | null;
   lanStatus: LanAuthStatus | null;
+  logoutPending?: boolean;
   themeMode: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
   onUnlocked: () => Promise<boolean | void>;
@@ -37,6 +38,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   isDesktop,
   desktopStatus,
   lanStatus,
+  logoutPending = false,
   themeMode,
   onThemeChange,
   onUnlocked,
@@ -78,7 +80,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     }
 
     if (isInitMode) {
-      if (password.length < 6) {
+      if (Array.from(password).length < 6) {
         setError(t("lock.errPasswordMinLen"));
         return;
       }
@@ -121,7 +123,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       setError(t("lock.errRecoveryRequired"));
       return;
     }
-    if (password.length < 6) {
+    if (Array.from(password).length < 6) {
       setError(t("lock.errNewPasswordMinLen"));
       return;
     }
@@ -427,15 +429,15 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 </button>
               )}
             </form>
-          ) : lanLockedNoRemote ? (
+          ) : logoutPending || lanLockedNoRemote ? (
             <div className="space-y-4">
               <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-sm text-amber-200 leading-relaxed">
                 <div className="font-medium flex items-center gap-2 mb-1">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  {t("lock.hostLockedTitle")}
+                  {t(logoutPending ? "lock.logoutPendingTitle" : "lock.hostLockedTitle")}
                 </div>
                 <p className="text-xs text-amber-200/80">
-                  {t("lock.hostLockedDesc")}
+                  {t(logoutPending ? "lock.logoutPendingDesc" : "lock.hostLockedDesc")}
                 </p>
               </div>
               <button

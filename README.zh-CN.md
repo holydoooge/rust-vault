@@ -64,7 +64,7 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 - 默认跳过 `.DS_Store`、`Thumbs.db`、`desktop.ini`、`ehthumbs.db` 和 `ehthumbs_vista.db`。可以关闭这个选项，或另行开启 macOS 附加元数据、点号开头的文件和目录过滤。默认保留 `.env` 和 `.git`。
 - 自定义规则每行写一个文件名或目录名，例如 `*.tmp`、`backup-??.log` 或 `node_modules`。匹配不区分大小写，`*` 代表任意长度，`?` 代表一个字符。命中目录时跳过整棵子树，明细只列一次该目录。WebUI 先把相对路径发给保险箱主机以匹配规则，跳过项的内容不会随文件上传。
 - 导入完成后点**查看详情**，或在侧栏打开**最近导入明细**，按名称或路径查看跳过原因及原件清理情况。当前窗口只在内存中保留本次解锁期间最近一份有跳过或清理异常的明细，可随时清除。
-- 勾选粉碎后，桌面端会逐个回读保险箱副本、核对原件，校验通过后才覆写并删除。大文件需要额外的校验时间。跳过的文件、导入后被替换或修改的文件、有其他硬链接的文件及非空目录会保留。
+- 勾选粉碎后，桌面端会先核对保险箱头、索引和各自的最新备份。核对失败会暂停清理，保留剩余原件。随后逐个回读保险箱副本、核对原件，校验通过后才覆写并删除。大文件需要额外的校验时间。跳过的文件、导入后被替换或修改的文件、有其他硬链接的文件及非空目录会保留。
 
 ### 搜索与标签
 
@@ -182,6 +182,8 @@ RustVault 使用 Argon2id 从主密码派生密钥，使用 XChaCha20-Poly1305 �
 
 桌面客户端和每个浏览器会话分别计时。锁定客户端不会退出已登录的网页，网页退出也只结束当前会话。同一浏览器中共享登录 Cookie 的标签页属于同一会话。要断开所有网页，请在桌面端结束全部内网会话或停止服务。退出程序或切换保险箱会结束所有会话。只要仍有会话在使用，服务进程就需要在内存中保留解密所需的密钥，最后一个会话结束时释放。
 
+**断网时退出登录**，当前标签页会立即隐藏保险箱，只在标签页中记录退出请求待确认的状态。恢复连接后会自动重试。在服务器确认退出前，其他标签页可能仍能访问文件。如需在电脑上结束会话，请到内网 WebUI 设置中断开对应设备。
+
 ## 开发与测试
 
 ### 核心库
@@ -190,7 +192,7 @@ RustVault 使用 Argon2id 从主密码派生密钥，使用 XChaCha20-Poly1305 �
 
 ```powershell
 .\scripts\check-toolchain.cmd --headless
-cargo test --locked -p vault-core --no-default-features --lib --test listing_regressions --test organization --test search_tags
+cargo test --locked -p vault-core --no-default-features --lib --test listing_regressions --test organization --test search_tags --test storage_consistency --test operation_lifecycle --test import_rules
 ```
 
 ### 前端

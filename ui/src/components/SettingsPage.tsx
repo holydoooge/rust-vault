@@ -756,7 +756,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     e.preventDefault();
     setError(null);
     setMsg(null);
-    if (newPwd.length < 6) {
+    if (Array.from(newPwd).length < 6) {
       setError(t("settings.errNewPwdLen"));
       return;
     }

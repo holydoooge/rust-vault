@@ -69,7 +69,7 @@ export function SearchBox({ search, blocked }: { search: LibrarySearch; blocked:
 
   return (
     <div data-library-search="">
-      <div className={`relative h-8 w-8 @min-[720px]:w-44 @min-[900px]:w-56 rounded-xl border overflow-hidden transition-colors focus-within:border-emerald-500/60 ${
+      <div className={`relative h-8 w-8 @min-[720px]:w-44 @min-[900px]:w-56 rv-search-pill rounded-xl border overflow-hidden focus-within:border-emerald-500/60 ${
         active ? "bg-emerald-500/10 border-emerald-500/40" : "bg-zinc-900 border-zinc-800"
       }`}>
         <Search className={`size-3.5 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none ${active ? "text-emerald-400" : "text-zinc-400"}`} />

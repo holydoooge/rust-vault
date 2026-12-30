@@ -190,6 +190,8 @@ export const en: Record<TranslationKey, string> = {
   "lock.recoverSubmitSalvage": "Rebuild Vault Header & Unlock",
   "lock.recoverSubmitReset": "Reset Master Password & Unlock",
   "lock.backToUnlock": "Back to Password Unlock",
+  "lock.logoutPendingTitle": "Waiting for sign-out confirmation",
+  "lock.logoutPendingDesc": "Your files are hidden on this page. We’ll retry when you reconnect. You can also refresh the status manually.",
   "lock.hostLockedTitle": "Desktop App Locked",
   "lock.hostLockedDesc": "Web sign-in while the desktop app is locked is disabled. Unlock RustVault on the PC, then sign in here with your master password.",
   "lock.refreshStatus": "Refresh Status",

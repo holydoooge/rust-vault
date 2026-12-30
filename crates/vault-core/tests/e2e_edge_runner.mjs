@@ -536,6 +536,13 @@ try {
     `() => document.querySelectorAll('table tbody tr').length === 20`,
     "20 rows rendered in Main List View"
   );
+  // List view animates the workspace in from 7px below. Measure selection
+  // independently, after the view switch finishes, with no timing tolerance.
+  await cdp.eval(`(async () => {
+    await document.fonts.ready;
+    const pane = document.querySelector('[data-file-workspace]');
+    await Promise.allSettled(pane.getAnimations().map(animation => animation.finished));
+  })()`);
   const uiGeom = await cdp.eval(`(() => {
     const sortBtn = document.querySelector('button[title*="当前："]');
     const sortPill = sortBtn.parentElement;
@@ -1162,7 +1169,7 @@ try {
   // 7. Logout & verify session revoked (401 on /api/list)
   console.log("[E2E] 7. Verifying logout & immediate session revocation...");
   await cdp.eval(`(() => {
-    const logoutBtn = [...document.querySelectorAll('button')].find(b => b.textContent.includes('退出登录'));
+    const logoutBtn = [...document.querySelectorAll('button')].find(b => ['退出登录', 'Sign Out', 'サインアウト'].includes(b.textContent.trim()));
     logoutBtn.click();
   })()`);
   await cdp.waitFor(

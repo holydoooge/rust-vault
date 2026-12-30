@@ -33,6 +33,60 @@ describe("LAN WebUI In-Memory Bearer & File Ticket Fallback", () => {
     expect(await stale).toBeUndefined();
   });
 
+  it("ignores an older status response that arrives after a newer successful poll", async () => {
+    let resolveOld!: (response: Response) => void;
+    const delayed = new Promise<Response>(resolve => { resolveOld = resolve; });
+    globalThis.fetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ session_token: "current" }))
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(Response.json({ authenticated: true, unlocked: true, cookie_authenticated: true }));
+    await vaultApi.loginLan("sample");
+    const old = vaultApi.getLanAuthStatus();
+    await vaultApi.getLanAuthStatus(true);
+    resolveOld(Response.json({ unlocked: false, authenticated: false }));
+    await old;
+    expect(vaultApi.getLanAuthorizationHeader()).toBe("Bearer current");
+  });
+
+  it("does not return a late media ticket after a logout", async () => {
+    globalThis.fetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ session_token: "active" }))
+      .mockResolvedValueOnce(Response.json({ authenticated: true, unlocked: true, cookie_authenticated: false }))
+      .mockResolvedValueOnce(Response.json({ ticket: "obsolete" }));
+    await vaultApi.loginLan("sample");
+    await vaultApi.getLanAuthStatus();
+    const stream = vaultApi.getStreamUrl("file");
+    vaultApi.clearLanSessionMemory();
+    await expect(stream).rejects.toThrow();
+  });
+
+  it.each(["logout", "read-only", "expired"])("aborts an ongoing upload on %s", async reason => {
+    let request!: XMLHttpRequest;
+    const send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (this: XMLHttpRequest) {
+      request = this;
+    });
+    const abort = vi.spyOn(XMLHttpRequest.prototype, "abort").mockImplementation(function (this: XMLHttpRequest) {
+      this.dispatchEvent(new ProgressEvent("abort"));
+      this.dispatchEvent(new ProgressEvent("loadend"));
+    });
+    globalThis.fetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ session_token: "active" }))
+      .mockResolvedValueOnce(Response.json({ excluded: [], show_skipped: false }))
+      .mockResolvedValueOnce(Response.json({ authenticated: reason !== "expired", unlocked: reason !== "expired", read_only: reason === "read-only" }));
+    await vaultApi.loginLan("sample");
+    const progress = vi.fn();
+    const upload = vaultApi.uploadWebFiles([{
+      files: [{ file: new File(["example"], "demo.txt"), relativePath: null }], emptyDirs: [],
+    }], null, progress).catch(error => error);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    if (reason === "logout") await vaultApi.logoutLan();
+    else await vaultApi.getLanAuthStatus();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(await upload).toBeInstanceOf(Error);
+    request.upload.dispatchEvent(new ProgressEvent("progress", { lengthComputable: true, loaded: 5, total: 10 }));
+    expect(progress).not.toHaveBeenCalled();
+  });
+
   it("attaches in-memory Bearer token and uses ?ticket fallback when cookies are blocked, with zero web storage persistence", async () => {
     const seenHeaders: Array<{ url: string; auth: string | null }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

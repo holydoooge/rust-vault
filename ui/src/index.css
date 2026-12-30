@@ -139,6 +139,14 @@
     transition-timing-function: var(--rv-theme-easing);
   }
 
+  .rv-search-pill {
+    transition: width 180ms ease-out, border-color 150ms, background-color 150ms;
+  }
+
+  :root[data-theme-motion] .rv-search-pill {
+    transition-property: width;
+  }
+
   /* Give the eyes a little more time when brightening the whole window. */
   :root[data-theme-motion="smooth"][data-theme="light"] {
     --rv-theme-duration: 520ms;

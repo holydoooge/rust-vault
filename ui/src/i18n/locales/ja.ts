@@ -190,6 +190,8 @@ export const ja: Record<TranslationKey, string> = {
   "lock.recoverSubmitSalvage": "ヘッダを再構築してロック解除",
   "lock.recoverSubmitReset": "パスワードを再設定してロック解除",
   "lock.backToUnlock": "パスワード解除に戻る",
+  "lock.logoutPendingTitle": "サインアウトの確認待ち",
+  "lock.logoutPendingDesc": "このページのファイルは非表示になっています。再接続すると自動で再試行します。手動で状態を更新することもできます。",
   "lock.hostLockedTitle": "デスクトップ版はロック中です",
   "lock.hostLockedDesc": "デスクトップ版のロック中は新しい Web ログインが許可されていません。PC でロックを解除してから、このブラウザーでマスターパスワードを入力してください。",
   "lock.refreshStatus": "状態を更新",

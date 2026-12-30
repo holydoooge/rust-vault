@@ -56,10 +56,19 @@ export function isTauriDesktop(): boolean {
 let lanSessionToken: string | null = null;
 let lanNeedsStreamTicket = false;
 let lanAuthEpoch = 0;
+let lanStatusRequest = 0;
+let lanUploads = new AbortController();
 const lanFileTicketCache = new Map<string, { ticket: string; expiresAt: number }>();
+
+function cancelLanUploads(): void {
+  const previous = lanUploads;
+  lanUploads = new AbortController();
+  previous.abort();
+}
 
 function resetLanSessionMemory(): void {
   lanAuthEpoch += 1;
+  cancelLanUploads();
   lanSessionToken = null;
   lanNeedsStreamTicket = false;
   lanFileTicketCache.clear();
@@ -82,7 +91,10 @@ async function getLanFileTicket(fileId: string): Promise<string> {
     `/api/files/${encodeURIComponent(fileId)}/ticket`,
     { method: "POST" }
   );
-  if (epochBefore === lanAuthEpoch && res.ticket) {
+  if (epochBefore !== lanAuthEpoch || !lanNeedsStreamTicket) {
+    throw new Error(tGlobal("api.requestFailed", { status: 401 }));
+  }
+  if (res.ticket) {
     if (lanFileTicketCache.size > 512) {
       for (const [k, v] of lanFileTicketCache.entries()) {
         if (v.expiresAt <= now) lanFileTicketCache.delete(k);
@@ -174,10 +186,12 @@ export const vaultApi = {
 
   async getLanAuthStatus(activity = false): Promise<LanAuthStatus> {
     const epochBefore = lanAuthEpoch;
+    const request = ++lanStatusRequest;
     const st = await fetchJson<LanAuthStatus>("/api/auth/status", {
       headers: activity ? { "X-RustVault-Activity": "1" } : {},
     });
-    if (epochBefore === lanAuthEpoch) {
+    if (epochBefore === lanAuthEpoch && request === lanStatusRequest) {
+      if (!st.unlocked || !st.authenticated || st.read_only) cancelLanUploads();
       if (st.unlocked && st.authenticated) {
         lanNeedsStreamTicket = st.cookie_authenticated === false;
       } else {
@@ -269,29 +283,25 @@ export const vaultApi = {
         body: JSON.stringify({ password }),
       }
     );
-    lanAuthEpoch += 1;
+    resetLanSessionMemory();
     lanSessionToken = res.session_token ?? null;
-    lanNeedsStreamTicket = false;
-    lanFileTicketCache.clear();
   },
 
   async logoutLan(): Promise<void> {
-    try {
-      await fetchJson("/api/auth/logout", { method: "POST" });
-    } finally {
-      resetLanSessionMemory();
-    }
+    // Capture the current credentials for logout, then retire the session
+    // immediately so a delayed response cannot clear a later login.
+    const logout = fetchJson("/api/auth/logout", { method: "POST" });
+    resetLanSessionMemory();
+    await logout;
   },
 
   async lockVault(): Promise<void> {
     if (isTauriDesktop()) {
       await invoke("lock_vault");
     } else {
-      try {
-        await fetchJson("/api/lock", { method: "POST" });
-      } finally {
-        resetLanSessionMemory();
-      }
+      const lock = fetchJson("/api/lock", { method: "POST" });
+      resetLanSessionMemory();
+      await lock;
     }
   },
 
@@ -555,12 +565,15 @@ export const vaultApi = {
     folderId: string | null,
     onProgress?: (percent: number) => void
   ): Promise<WebImportSummary> {
-    const epoch = lanAuthEpoch;
+    const { signal } = lanUploads;
+    const interrupted = () => new Error(tGlobal("api.uploadNetworkError"));
     const { form, summary } = await prepareWebImport(files, async items => {
-      const plan = await fetchJson<UploadPlan>("/api/files/upload-plan", { method: "POST", body: JSON.stringify(items) });
-      if (epoch !== lanAuthEpoch) throw new Error(tGlobal("api.uploadNetworkError"));
-      return plan;
+      if (signal.aborted) throw interrupted();
+      return fetchJson<UploadPlan>("/api/files/upload-plan", {
+        method: "POST", body: JSON.stringify(items), signal,
+      });
     });
+    if (signal.aborted) throw interrupted();
     if (!form) return summary;
     return new Promise((resolve, reject) => {
       const qs = new URLSearchParams({ detailed: "true" });
@@ -574,7 +587,7 @@ export const vaultApi = {
       }
 
       xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable && onProgress) {
+        if (!signal.aborted && ev.lengthComputable && ev.total > 0 && onProgress) {
           onProgress(Math.round((ev.loaded / ev.total) * 100));
         }
       };
@@ -599,8 +612,16 @@ export const vaultApi = {
         }
       };
 
-      xhr.onerror = () => reject(new Error(tGlobal("api.uploadNetworkError")));
-      xhr.send(form);
+      const cancel = () => xhr.abort();
+      xhr.onerror = xhr.onabort = () => reject(interrupted());
+      xhr.onloadend = () => signal.removeEventListener("abort", cancel);
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        xhr.send(form);
+      } catch (error) {
+        signal.removeEventListener("abort", cancel);
+        reject(error);
+      }
     });
   },
 

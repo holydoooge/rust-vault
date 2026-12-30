@@ -106,16 +106,19 @@ export async function checkOrganization(cdp) {
   })()`), workspace.from);
 
   await click(button("aside button", "文件工具"));
-  await click(dialogButton("重名修复"));
-  await wait(`document.body.innerText.includes("未发现同目录下的重名项")`);
-  await click(dialogButton("重复文件"));
-  await click(dialogButton("开始扫描"));
-  await wait(`document.querySelectorAll('[role="dialog"] input[type=checkbox]').length === 2`);
-  await click(by('[role="dialog"] input[aria-label="/Organization/Series-002.txt"]'));
-  assert.equal(await cdp.eval(`document.querySelector('input[aria-label="/Organization/Series-001.txt"]').disabled`), true);
-  await click(dialogButton("移入回收站"));
+  const toolTab = label => button('main [role="tab"]', label);
+  const panelButton = label => button('main [role="tabpanel"] button', label);
+  await click(toolTab("重名修复"));
+  await wait('document.querySelector(\'main [role="tabpanel"]\')?.innerText.includes("未发现同目录下的重名项")');
+  await click(toolTab("重复文件"));
+  await click(panelButton("开始扫描"));
+  await wait(`document.querySelectorAll('main [role="tabpanel"] input[type=checkbox]').length === 2`);
+  await click(by('main [role="tabpanel"] input[aria-label="/Organization/Series-002.txt"]'));
+  await wait(`document.querySelector('input[aria-label="/Organization/Series-001.txt"]')?.disabled`, "one duplicate must be retained");
+  await click(panelButton("移入回收站"));
   await click(button('[aria-labelledby="app-confirm-title"] button', "移入回收站"));
-  await wait(`!document.querySelector('[role="dialog"]')`, "soft deleted the chosen copy");
+  await wait(`!document.querySelector('[aria-labelledby="app-confirm-title"]') &&
+    !document.querySelector('input[aria-label="/Organization/Series-002.txt"]')`, "soft deleted the chosen copy");
   const removed = await cdp.eval(`(async () => {
     const bin = await (await fetch("/api/trash")).json();
     return bin.files.find(f => f.name === "Series-002.txt");
@@ -124,6 +127,9 @@ export async function checkOrganization(cdp) {
   assert.equal(await cdp.eval(`(async () => (await fetch("/api/trash/files/${removed.id}/restore", {method:"POST"})).ok)()`), true);
   console.log("[E2E]    ✓ Indexed pages, rename, tree move, duplicate selection and restoration on a real temporary vault");
 
+  await click(by('header button[aria-label="返回之前的文件列表"]'));
+  await wait(named("Into"), "file tools returns to the previous folder");
+
   // Check control geometry in all three locales with a four-character date label.
   const failures = [];
   for (const language of ["en", "ja", "zh-CN"]) {
@@ -131,9 +137,9 @@ export async function checkOrganization(cdp) {
     await delay(200);
     await click(by('[data-testid="sidebar-language-selector"]'));
     await click(by(`[data-testid="lang-opt-${language}"]`));
-    await delay(120);
+    await wait(`!document.querySelector('[data-testid="sidebar-language-selector"][aria-expanded="true"]')`);
     await click(by("header [role=combobox]"));
-    await click('document.querySelectorAll("[role=listbox] [role=option]")[4]');
+    await click('document.querySelectorAll("[role=listbox] [role=option]:not(:disabled)")[4]');
     await wait('document.querySelector("thead th[aria-sort=descending]")');
     for (const width of [320, 360, 390, 412, 480, 530, 640, 740, 768, 1024, 1260]) {
       await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -171,10 +177,10 @@ export async function checkOrganization(cdp) {
       if (width === 360) {
         // In narrow mode users can change the visible detail field without going back to the toolbar.
         await click('[...document.querySelectorAll("th [role=combobox]")].find(b => b.offsetWidth > 0)');
-        await click('document.querySelectorAll("[role=listbox] [role=option]")[0]');
+        await click('document.querySelectorAll("[role=listbox] [role=option]:not(:disabled)")[0]');
         await wait('document.querySelector("thead th[aria-sort=descending]")?.innerText.trim() === document.querySelector("header [role=combobox]").innerText.trim()');
         await click(by("header [role=combobox]"));
-        await click('document.querySelectorAll("[role=listbox] [role=option]")[4]');
+        await click('document.querySelectorAll("[role=listbox] [role=option]:not(:disabled)")[4]');
         await delay(100);
       }
     }

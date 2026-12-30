@@ -27,9 +27,11 @@ export function useSessionPolling(authenticated: boolean, refresh: (activity?: b
     };
     const timer = window.setInterval(poll, 10_000);
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onVisibility);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onVisibility);
       for (const type of events) document.removeEventListener(type, record, true);
     };
   }, [authenticated, refresh]);

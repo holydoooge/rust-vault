@@ -119,6 +119,7 @@ import { BatchAction, TrashItemActions } from "./components/ListingActions";
 import { PageBar, thumbnailStyle } from "./components/BrowsingPreferences";
 import { useLibraryPreferences } from "./hooks/useLibraryPreferences";
 import { useSessionPolling } from "./hooks/useSessionPolling";
+import { useLanLogout } from "./hooks/useLanLogout";
 import { useLibrarySearch } from "./hooks/useLibrarySearch";
 import { EntryMetadata, SearchBar, SearchBox } from "./components/LibrarySearch";
 import { TagEditor, type TagTargets } from "./components/TagEditor";
@@ -214,6 +215,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     return () => { link.href = previous; };
   }, [isPortable]);
   const [lanAuth, setLanAuth] = useState<LanAuthStatus | null>(null);
+  const { pending: logoutPending, begin: beginLogout, finish: finishLogout } = useLanLogout(isDesktop);
   const [lanServer, setLanServer] = useState<LanServerStatus | null>(null);
 
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
@@ -620,6 +622,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     setDragOverlay(null);
     dragDepthRef.current = 0;
     setImportProgress(null);
+    setUploadProgress(null);
+    setBatchBusy(false);
     resetExport();
     setMovingBusy(false);
     healthCheckEpochRef.current += 1;
@@ -689,6 +693,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         }).catch(() => {});
         return true;
       } else {
+        const logout = finishLogout();
+        if (logout && (!await logout || reqSeq !== statusReqSeqRef.current)) return false;
         const epochBefore = vaultApi.getLanAuthEpoch?.() ?? 0;
         const st = await vaultApi.getLanAuthStatus(activity);
         const epochAfter = vaultApi.getLanAuthEpoch?.() ?? 0;
@@ -710,7 +716,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         setBootLoading(false);
       }
     }
-  }, [isDesktop, scrubAllSessionState]);
+  }, [finishLogout, isDesktop, scrubAllSessionState]);
   refreshStatusRef.current = refreshStatus;
 
   useEffect(() => {
@@ -1059,19 +1065,18 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
 
   useEffect(() => {
     if (!isDesktop) return;
-    let unlistenImport: (() => void) | null = null;
-    let unlistenHealth: (() => void) | null = null;
-    vaultApi.onImportProgress((p) => setImportProgress(p)).then((fn) => {
-      unlistenImport = fn;
+    let disposed = false;
+    const imports = vaultApi.onImportProgress((p) => {
+      if (!disposed) setImportProgress(p);
     });
-    vaultApi.onHealthCheckProgress?.((p) => {
-      setHealthCheckState((prev) => (prev.running ? { ...prev, progress: p } : prev));
-    })?.then((fn) => {
-      unlistenHealth = fn;
+    const health = vaultApi.onHealthCheckProgress?.((p) => {
+      if (!disposed) setHealthCheckState((prev) => (prev.running ? { ...prev, progress: p } : prev));
     });
     return () => {
-      unlistenImport?.();
-      unlistenHealth?.();
+      disposed = true;
+      // Registration can finish after unmount (including Strict Mode remount).
+      void imports.then(stop => stop()).catch(() => {});
+      void health?.then(stop => stop()).catch(() => {});
     };
   }, [isDesktop]);
 
@@ -1323,7 +1328,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
   const handleLock = async () => {
     try {
       if (isDesktop) await vaultApi.lockVault();
-      else await vaultApi.logoutLan();
+      else beginLogout();
       closeSession();
       await refreshStatus();
     } catch (err) {
@@ -1425,8 +1430,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     } catch (err) {
       if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
     } finally {
-      setImportMode(null);
-      setImportProgress(null);
+      if (sessionEpoch === sessionEpochRef.current) {
+        setImportMode(null);
+        setImportProgress(null);
+      }
     }
   };
 
@@ -1456,23 +1463,31 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     } catch (err) {
       if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
     } finally {
-      setImportMode(null);
-      setImportProgress(null);
+      if (sessionEpoch === sessionEpochRef.current) {
+        setImportMode(null);
+        setImportProgress(null);
+      }
     }
   };
 
+  const reportUpload = useCallback((percent: number | null) => {
+    if (sessionEpoch === sessionEpochRef.current) setUploadProgress(percent);
+  }, [sessionEpoch]);
+
   const handleWebUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || sessionEpoch !== sessionEpochRef.current) return;
     setUploadProgress(0);
     try {
-      const result = await vaultApi.uploadWebFiles(files, currentFolderId, setUploadProgress);
+      const result = await vaultApi.uploadWebFiles(files, currentFolderId, reportUpload);
       await finishImport(result, t("toast.uploadStreamSuccess", { count: result.files_imported }));
     } catch (err) {
       if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
     } finally {
-      setUploadProgress(null);
-      if (webFileInputRef.current) webFileInputRef.current.value = "";
-      if (webFolderInputRef.current) webFolderInputRef.current.value = "";
+      if (sessionEpoch === sessionEpochRef.current) {
+        setUploadProgress(null);
+        if (webFileInputRef.current) webFileInputRef.current.value = "";
+        if (webFolderInputRef.current) webFolderInputRef.current.value = "";
+      }
     }
   };
 
@@ -1492,8 +1507,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
       } catch (err) {
         if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
       } finally {
-        setImportMode(null);
-        setImportProgress(null);
+        if (sessionEpoch === sessionEpochRef.current) {
+          setImportMode(null);
+          setImportProgress(null);
+        }
       }
     },
     [finishImport, showToast, sessionEpoch]
@@ -1501,9 +1518,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
 
   const handleWebDropUpload = useCallback(
     async (result: ExtractedDropResult, targetFolderId: string | null) => {
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setUploadProgress(0);
       try {
-        const uploaded = await vaultApi.uploadWebFiles(result.groups, targetFolderId, setUploadProgress);
+        const uploaded = await vaultApi.uploadWebFiles(result.groups, targetFolderId, reportUpload);
         const files = uploaded.files_imported;
         const folders = uploaded.folders_created;
         const message = files && folders ? tGlobal("toast.dropUploadWithFolders", { files, folders })
@@ -1517,10 +1535,10 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
       } catch (err) {
         if (sessionEpoch === sessionEpochRef.current) showToast(err instanceof Error ? err.message : String(err), "err");
       } finally {
-        setUploadProgress(null);
+        reportUpload(null);
       }
     },
-    [finishImport, showToast, sessionEpoch]
+    [finishImport, showToast, sessionEpoch, reportUpload]
   );
 
   const currentFolderDisplayName =
@@ -2734,6 +2752,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
           isDesktop={isDesktop}
           desktopStatus={desktopStatus}
           lanStatus={lanAuth}
+          logoutPending={logoutPending}
           themeMode={themeMode}
           onThemeChange={setThemeMode}
           onUnlocked={refreshStatus}

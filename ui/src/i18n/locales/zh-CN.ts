@@ -188,6 +188,8 @@ export const zhCN = {
   "lock.recoverSubmitSalvage": "重建保险箱头并解锁",
   "lock.recoverSubmitReset": "重置主密码并立即解锁",
   "lock.backToUnlock": "返回密码解锁",
+  "lock.logoutPendingTitle": "正在等待确认退出",
+  "lock.logoutPendingDesc": "此页面已隐藏文件。浏览器还没收到退出确认，恢复连接后会自动重试，也可以手动刷新状态。",
   "lock.hostLockedTitle": "桌面客户端已锁定",
   "lock.hostLockedDesc": "当前未开启“允许客户端锁定时登录 WebUI”。请先在电脑上解锁客户端，再用主密码登录此浏览器。",
   "lock.refreshStatus": "刷新状态",

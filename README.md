@@ -64,7 +64,7 @@ These screenshots use a separate demo vault and the English interface. The lands
 - By default RustVault skips `.DS_Store`, `Thumbs.db`, `desktop.ini`, `ehthumbs.db` and `ehthumbs_vista.db`. You can turn this off. Additional macOS metadata and names starting with a dot have separate switches, so `.env` and `.git` are included by default.
 - Enter one file or folder name per line, such as `*.tmp`, `backup-??.log` or `node_modules`. Matches ignore case. Use `*` for any number of characters and `?` for one. A matching folder and its contents are skipped together and reported once. WebUI sends relative paths to the vault host for filtering before uploading file contents. Excluded contents stay on the browser's device.
 - Select **View Details** after import or **Last import report** in the sidebar. Search by name or path to see skipped items, reasons and any cleanup issues. Each window keeps only the latest report with skips or cleanup issues in memory for the unlocked session. You can clear it at any time.
-- If you select shredding, the desktop app reads each vault copy back and checks the original before overwriting and deleting it. Large files take longer to verify. Skipped files, changed or replaced originals, files with additional hard links and nonempty folders remain in place.
+- If you select shredding, the desktop app first checks the vault header, the index and their latest backups. If a check fails, cleanup pauses and the remaining originals stay in place. Before deleting an original, RustVault reads back the vault copy and verifies both files. Large files take longer to verify. Skipped files, changed or replaced originals, files with additional hard links and nonempty folders remain in place.
 
 ### Search and tags
 
@@ -182,6 +182,8 @@ Exported files are unencrypted. Manage them separately, along with any originals
 
 The desktop and each browser session have separate idle timers. Locking the desktop leaves active browsers signed in. Signing out ends only the current browser session, including tabs that share its login cookie. To disconnect all browsers, revoke all LAN sessions or stop the server. Quitting the app or switching vaults ends all sessions. The server holds the vault keys in memory while any session is active and releases them when the last session ends.
 
+**If you sign out while offline**, the current tab hides the vault immediately. It remembers only that sign-out is pending and retries when the connection returns. Until the server confirms sign-out, other tabs may still have access. To end the session from the PC, revoke it in LAN WebUI settings.
+
 ## Development and testing
 
 ### Core library
@@ -190,7 +192,7 @@ From the repository root, run the following commands with Rust and the platform 
 
 ```powershell
 .\scripts\check-toolchain.cmd --headless
-cargo test --locked -p vault-core --no-default-features --lib --test listing_regressions --test organization --test search_tags
+cargo test --locked -p vault-core --no-default-features --lib --test listing_regressions --test organization --test search_tags --test storage_consistency --test operation_lifecycle --test import_rules
 ```
 
 ### Frontend

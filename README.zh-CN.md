@@ -27,7 +27,7 @@ RustVault 把文件保存在你选择的本地目录。导入后，可以直接�
 
 **Windows x64** · 前往[最新发布页](https://github.com/holydoooge/rust-vault/releases/latest)下载。安装版沿用当前 Windows 用户的设置。使用[独立便携版](#独立便携版)时，请完整解压到可写目录，运行 `RustVault-Portable.exe`，其图标的盾牌内有一枚羽翼。两种方式都需要 Microsoft Edge WebView2。发布页还提供校验值、源码和第三方许可说明。
 
-[RustVault 0.1.10](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.10) 支持将文件和文件夹拖到网格、列表、左侧目录或顶部路径栏中的目标文件夹。桌面端导出时可以查看写入进度，视频和图片较多时，网格排序动画也更清晰了。
+[RustVault 0.1.11](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.11) 支持通过[局域网 WebUI](#局域网访问)下载单个文件、文件夹或多选内容，同时改进了备份恢复，并修复了在 Edge 和 Chrome 中拖动放大图片时留下竖线的问题。
 
 ## 界面截图
 

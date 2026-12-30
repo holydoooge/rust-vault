@@ -27,7 +27,7 @@ The Windows app uses Rust and Tauri 2. The desktop and web interfaces share a Re
 
 **Windows x64** · Get the [latest release](https://github.com/holydoooge/rust-vault/releases/latest). The installer uses your Windows profile. For the [portable edition](#portable-edition), extract the portable ZIP to a writable folder and run `RustVault-Portable.exe`, identified by the wing inside its shield. Both editions require Microsoft Edge WebView2. Releases include checksums, source code and third-party notices.
 
-[RustVault 0.1.10](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.10) lets you drag files and folders to a destination in the grid, list, sidebar or breadcrumb trail. Desktop exports show progress as each file is written, and sorting large media collections has a clearer transition.
+[RustVault 0.1.11](https://github.com/holydoooge/rust-vault/releases/tag/v0.1.11) lets you download a file, a folder or a selection from the [LAN WebUI](#local-network-access). This release also improves backup recovery and fixes vertical streaks when dragging zoomed photos in Edge and Chrome.
 
 ## Screenshots
 

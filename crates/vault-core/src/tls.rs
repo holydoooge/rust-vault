@@ -304,6 +304,16 @@ fn pem_to_first_der(pem: &str) -> VaultResult<Vec<u8>> {
         .map_err(|e| VaultError::Crypto(format!("证书 PEM 解码失败: {e}")))
 }
 
+/// Showing the status of a stopped server must not generate key material.
+pub(crate) fn existing_fingerprint(tls_dir: &Path) -> Option<String> {
+    if !tls_dir.join("key.pem").is_file() {
+        return None;
+    }
+    let pem = std::fs::read_to_string(tls_dir.join("cert.pem")).ok()?;
+    let der = pem_to_first_der(&pem).ok()?;
+    (!der.is_empty()).then(|| format_sha256_fingerprint(&der))
+}
+
 pub fn ensure_tls_certificate(tls_dir: &Path, force_regenerate: bool) -> VaultResult<TlsCertInfo> {
     std::fs::create_dir_all(tls_dir)?;
     let cert_path = tls_dir.join("cert.pem");

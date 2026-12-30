@@ -1603,17 +1603,42 @@ struct RunningLanServer {
     _task: tokio::task::JoinHandle<()>,
 }
 
+impl Drop for RunningLanServer {
+    fn drop(&mut self) {
+        self.handle.shutdown();
+    }
+}
+
+#[derive(Default)]
+struct ServerState {
+    generation: u64,
+    running: Option<RunningLanServer>,
+}
+
 pub struct LanServerController {
     vault: Arc<VaultManager>,
-    running: RwLock<Option<RunningLanServer>>,
+    lifecycle: RwLock<ServerState>,
+    tls_setup: tokio::sync::Mutex<()>,
+    bind_ip: std::net::Ipv4Addr,
 }
 
 impl LanServerController {
     pub fn new(vault: Arc<VaultManager>) -> Arc<Self> {
+        Self::with_bind_ip(vault, std::net::Ipv4Addr::UNSPECIFIED)
+    }
+
+    /// Keep integration tests and their temporary vaults on this computer.
+    pub fn loopback(vault: Arc<VaultManager>) -> Arc<Self> {
+        Self::with_bind_ip(vault, std::net::Ipv4Addr::LOCALHOST)
+    }
+
+    fn with_bind_ip(vault: Arc<VaultManager>, bind_ip: std::net::Ipv4Addr) -> Arc<Self> {
         ensure_rustls_provider();
         Arc::new(Self {
             vault,
-            running: RwLock::new(None),
+            bind_ip,
+            lifecycle: RwLock::default(),
+            tls_setup: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -1621,11 +1646,15 @@ impl LanServerController {
         let cfg = self.vault.config();
         let sessions = self.vault.list_lan_sessions();
         let active_sessions = sessions.len();
-        let guard = self.running.read().unwrap();
+        let guard = self.lifecycle.read().unwrap();
 
-        match &*guard {
+        match &guard.running {
             Some(r) => {
-                let endpoints = detect_lan_endpoints(r.port);
+                let endpoints = if self.bind_ip.is_loopback() {
+                    crate::tls::build_lan_endpoints_from_ifaces(Vec::new(), r.port, None)
+                } else {
+                    detect_lan_endpoints(r.port)
+                };
                 let urls = endpoints.iter().map(|e| e.url.clone()).collect();
                 LanServerStatus {
                     running: true,
@@ -1640,10 +1669,7 @@ impl LanServerController {
                 }
             }
             None => {
-                // Check if cert already exists to show fingerprint even when stopped
-                let fp = ensure_tls_certificate(&self.vault.tls_dir(), false)
-                    .ok()
-                    .map(|c| c.fingerprint_sha256);
+                let fp = crate::tls::existing_fingerprint(&self.vault.tls_dir());
                 LanServerStatus {
                     running: false,
                     port: cfg.lan_port,
@@ -1660,28 +1686,59 @@ impl LanServerController {
     }
 
     pub async fn start(&self, port_override: Option<u16>) -> VaultResult<LanServerStatus> {
-        // Stop existing instance if already running
-        self.stop();
-
         let port = port_override.unwrap_or_else(|| self.vault.config().lan_port);
-        if port < 1024 {
+        if port < 1024 && !(port == 0 && self.bind_ip.is_loopback()) {
             return Err(VaultError::InvalidInput(
                 "建议使用 1024~65535 之间的端口".to_string(),
             ));
         }
 
+        let (generation, _) = self.begin_transition();
+        self.configure(generation, Some(port), false).await
+    }
+
+    // Stop is synchronous, so it can supersede a start or certificate change
+    // even while TLS files are being prepared on the blocking pool.
+    fn begin_transition(&self) -> (u64, Option<u16>) {
+        let mut state = self.lifecycle.write().unwrap();
+        state.generation = state.generation.wrapping_add(1);
+        let port = state.running.take().map(|r| r.port);
+        self.vault.revoke_all_lan_sessions();
+        (state.generation, port)
+    }
+
+    async fn configure(
+        &self,
+        generation: u64,
+        port: Option<u16>,
+        regenerate: bool,
+    ) -> VaultResult<LanServerStatus> {
+        let cancelled = || VaultError::Cancelled("内网服务设置已变更".into());
         let tls_dir = self.vault.tls_dir();
+        let _setup = self.tls_setup.lock().await;
+        if self.lifecycle.read().unwrap().generation != generation {
+            return Err(cancelled());
+        }
         let cert_info =
-            tokio::task::spawn_blocking(move || ensure_tls_certificate(&tls_dir, false))
+            tokio::task::spawn_blocking(move || ensure_tls_certificate(&tls_dir, regenerate))
                 .await
                 .map_err(|e| VaultError::Internal(e.to_string()))??;
+        let Some(port) = port else {
+            return Ok(self.status());
+        };
         let rustls_config = build_rustls_config(&cert_info).await?;
 
-        let addr = SocketAddr::from(([0, 0, 0, 0], port));
+        let mut state = self.lifecycle.write().unwrap();
+        if state.generation != generation {
+            return Err(cancelled());
+        }
+
+        let addr = SocketAddr::from((self.bind_ip, port));
         // Pre-bind TcpListener to fail fast if port is already occupied!
         let std_listener = std::net::TcpListener::bind(addr).map_err(|e| {
             VaultError::Internal(format!("无法监听端口 {port}（可能已被占用）: {e}"))
         })?;
+        let port = std_listener.local_addr()?.port();
         std_listener.set_nonblocking(true)?;
 
         let handle = Handle::new();
@@ -1704,41 +1761,24 @@ impl LanServerController {
             }
         });
 
-        *self.running.write().unwrap() = Some(RunningLanServer {
+        state.running = Some(RunningLanServer {
             port,
             fingerprint: cert_info.fingerprint_sha256,
             handle,
             _task: task,
         });
 
+        drop(state);
         Ok(self.status())
     }
 
     pub fn stop(&self) -> LanServerStatus {
-        let prev = self.running.write().unwrap().take();
-        if let Some(r) = prev {
-            r.handle.shutdown();
-        }
-        self.vault.revoke_all_lan_sessions();
+        self.begin_transition();
         self.status()
     }
 
     pub async fn regenerate_cert(&self) -> VaultResult<LanServerStatus> {
-        let was_running = self.running.read().unwrap().is_some();
-        let running_port = self.running.read().unwrap().as_ref().map(|r| r.port);
-        if was_running {
-            self.stop();
-        }
-
-        let tls_dir = self.vault.tls_dir();
-        tokio::task::spawn_blocking(move || ensure_tls_certificate(&tls_dir, true))
-            .await
-            .map_err(|e| VaultError::Internal(e.to_string()))??;
-
-        if was_running {
-            self.start(running_port).await
-        } else {
-            Ok(self.status())
-        }
+        let (generation, port) = self.begin_transition();
+        self.configure(generation, port, true).await
     }
 }

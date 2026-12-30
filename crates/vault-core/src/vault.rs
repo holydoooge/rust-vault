@@ -2,9 +2,10 @@ mod access;
 mod duplicates;
 mod exports;
 mod imports;
+mod persistence;
 use crate::import_rules::{ImportFilter, ImportSkip, SkipReason};
 use access::ClientSession;
-use exports::{ExportFolderNode, ExportPlan, ExportTotals, ExportWriter};
+use exports::{ExportFolderNode, ExportPlan, ExportSession, ExportTotals, ExportWriter};
 #[cfg(test)]
 mod search_benchmark;
 mod space;
@@ -321,216 +322,117 @@ impl VaultManager {
         self.vault_dir().join("tls")
     }
 
-    fn meta_path(dir: &Path) -> PathBuf {
-        dir.join("vault.meta.json")
-    }
-
-    fn index_path(dir: &Path) -> PathBuf {
-        dir.join("index.enc")
-    }
-
-    fn backups_dir(dir: &Path) -> PathBuf {
-        dir.join(".meta_backups")
-    }
-
-    fn meta_backup_paths(dir: &Path) -> [PathBuf; 2] {
-        let b = Self::backups_dir(dir);
-        [
-            b.join("vault.meta.bak1.json"),
-            b.join("vault.meta.bak2.json"),
-        ]
-    }
-
-    fn index_backup_paths(dir: &Path) -> [PathBuf; 3] {
-        let b = Self::backups_dir(dir);
-        [
-            b.join("index.enc.bak1"),
-            b.join("index.enc.bak2"),
-            b.join("index.enc.bak3"),
-        ]
-    }
-
-    fn config_path(dir: &Path) -> PathBuf {
-        dir.join("vault.config.json")
-    }
-
-    /// Persists `vault.meta.json` atomically FIRST, then rotates & updates `.meta_backups/`.
-    /// Returns `Ok(Some(warning))` if primary write succeeded but backup write failed (degraded mode).
-    fn persist_meta_with_backups(dir: &Path, meta: &VaultMeta) -> VaultResult<Option<String>> {
-        let json =
-            serde_json::to_string_pretty(meta).map_err(|e| VaultError::Internal(e.to_string()))?;
-        let bytes = json.as_bytes();
-
-        // Always persist primary file first so a failed primary write never pollutes backups!
-        atomic_write_bytes(&Self::meta_path(dir), bytes)?;
-
-        let bdir = Self::backups_dir(dir);
-        if let Err(e) = std::fs::create_dir_all(&bdir) {
-            return Ok(Some(format!("无法创建元数据备份目录 .meta_backups: {e}")));
-        }
-        let [bak1, bak2] = Self::meta_backup_paths(dir);
-
-        if bak1.exists() {
-            let _ = std::fs::copy(&bak1, &bak2);
-        }
-        if let Err(e) = atomic_write_bytes(&bak1, bytes) {
-            return Ok(Some(format!("写入 vault.meta.json 备份失败: {e}")));
-        }
-        Ok(None)
-    }
-
-    /// Persists `index.enc` atomically FIRST, then rotates & updates `.meta_backups/index.enc.bak1..3`.
-    /// Returns `Ok(Some(warning))` if primary write succeeded but latest backup failed to update.
-    fn persist_index_bytes_with_backups(
-        dir: &Path,
-        enc_bytes: &[u8],
-    ) -> VaultResult<Option<String>> {
-        // Primary index write FIRST so failed writes never taint existing healthy backups!
-        atomic_write_bytes(&Self::index_path(dir), enc_bytes)?;
-
-        let bdir = Self::backups_dir(dir);
-        if let Err(e) = std::fs::create_dir_all(&bdir) {
-            return Ok(Some(format!("无法创建索引备份目录 .meta_backups: {e}")));
-        }
-        let [bak1, bak2, bak3] = Self::index_backup_paths(dir);
-
-        if bak2.exists() {
-            let _ = std::fs::copy(&bak2, &bak3);
-        }
-        if bak1.exists() {
-            let _ = std::fs::copy(&bak1, &bak2);
-        }
-        if let Err(e) = atomic_write_bytes(&bak1, enc_bytes) {
-            return Ok(Some(format!("更新最新索引备份 index.enc.bak1 失败: {e}")));
-        }
-        Ok(None)
-    }
-
-    fn has_existing_encrypted_data(dir: &Path) -> bool {
-        if Self::index_path(dir).exists() {
-            return true;
-        }
-        for p in Self::index_backup_paths(dir) {
-            if p.exists() {
-                return true;
-            }
-        }
-        let blobs = dir.join("blobs");
-        if let Ok(entries) = std::fs::read_dir(&blobs) {
-            for e in entries.flatten() {
-                if e.path().extension().and_then(|s| s.to_str()) == Some("vblob") {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    fn try_load_meta_file(path: &Path) -> Option<VaultMeta> {
-        let raw = std::fs::read_to_string(path).ok()?;
-        let meta: VaultMeta = serde_json::from_str(&raw).ok()?;
-        if meta.vault_id.is_empty() || meta.mk_ciphertext_b64.is_empty() {
-            return None;
-        }
-        Some(meta)
-    }
-
     fn decrypt_index_with_failover(
         dir: &Path,
-        index_key: &[u8; 32],
+        keys: &MasterKeys,
     ) -> VaultResult<(VaultIndex, [u8; 32], Option<String>)> {
+        let index_key = &*keys.index_key;
         let primary = Self::index_path(dir);
-        if let Ok(enc) = std::fs::read(&primary) {
-            if let Ok(pt) = decrypt_index_bytes(index_key, &enc) {
-                if let Ok(idx) = serde_json::from_slice::<VaultIndex>(&pt) {
-                    return Ok((idx, sha256_bytes(&enc), None));
+        let parse_index = |pt: &[u8]| {
+            serde_json::from_slice::<VaultIndex>(pt).map_err(|_| {
+                VaultError::InvalidInput("无法识别索引格式，请检查保险箱版本。原索引已保留".into())
+            })
+        };
+        match std::fs::read(&primary) {
+            Ok(enc) => {
+                if let Ok(pt) = decrypt_index_bytes(index_key, &enc) {
+                    // A readable authenticated index in an unknown format must
+                    // never be replaced with an older snapshot.
+                    return Ok((parse_index(&pt)?, sha256_bytes(&enc), None));
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
 
         // Primary index.enc is missing or damaged -> try rolling encrypted backups!
         let blobs_dir = dir.join("blobs");
         for (i, bak) in Self::index_backup_paths(dir).iter().enumerate() {
-            if let Ok(enc) = std::fs::read(bak) {
-                if let Ok(pt) = decrypt_index_bytes(index_key, &enc) {
-                    if let Ok(idx) = serde_json::from_slice::<VaultIndex>(&pt) {
-                        let writeback_res = atomic_write_bytes(&primary, &enc);
-                        let writeback_ok = writeback_res.is_ok();
-                        let disk_sha = if writeback_ok {
-                            sha256_bytes(&enc)
-                        } else if let Ok(raw_existing) = std::fs::read(&primary) {
-                            sha256_bytes(&raw_existing)
-                        } else {
-                            [0u8; 32]
-                        };
+            let enc = match std::fs::read(bak) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if let Ok(pt) = decrypt_index_bytes(index_key, &enc) {
+                let idx = parse_index(&pt)?;
+                let writeback_res = atomic_write_bytes(&primary, &enc);
+                let writeback_ok = writeback_res.is_ok();
+                let disk_sha = if writeback_ok {
+                    sha256_bytes(&enc)
+                } else if let Ok(raw_existing) = std::fs::read(&primary) {
+                    sha256_bytes(&raw_existing)
+                } else {
+                    [0u8; 32]
+                };
 
-                        // Check whether any indexed files referenced by this backup are missing on disk
-                        let missing_names: Vec<String> = idx
-                            .files
-                            .iter()
-                            .filter(|f| !blobs_dir.join(format!("{}.vblob", f.blob_id)).is_file())
-                            .map(|f| f.name.clone())
-                            .collect();
+                // Check whether any indexed files referenced by this backup are missing on disk
+                let missing_names: Vec<String> = idx
+                    .files
+                    .iter()
+                    .filter(|f| !blobs_dir.join(format!("{}.vblob", f.blob_id)).is_file())
+                    .map(|f| f.name.clone())
+                    .collect();
 
-                        let gen_num = i + 1;
-                        let notice = if i == 0 && writeback_ok && missing_names.is_empty() {
-                            "检测到主索引 index.enc 缺失或损坏，已自动从最新加密备份恢复！建议在「设置 → 安全与恢复」运行一次完整性体检确认状态。".to_string()
-                        } else {
-                            let mut parts = Vec::new();
-                            if i == 0 {
-                                parts.push(
-                                    "检测到主索引 index.enc 缺失或损坏，已从第 1 份备份加载"
-                                        .to_string(),
-                                );
-                            } else {
-                                parts.push(format!(
+                let gen_num = i + 1;
+                let notice = if i == 0 && writeback_ok && missing_names.is_empty() {
+                    "检测到主索引 index.enc 缺失或损坏，已自动从最新加密备份恢复！建议在「设置 → 安全与恢复」运行一次完整性体检确认状态。".to_string()
+                } else {
+                    let mut parts = Vec::new();
+                    if i == 0 {
+                        parts.push(
+                            "检测到主索引 index.enc 缺失或损坏，已从第 1 份备份加载".to_string(),
+                        );
+                    } else {
+                        parts.push(format!(
                                     "检测到主索引 index.enc 缺失或损坏，已回退至第 {gen_num} 代历史索引备份（非最新版本，无法保证包含近期改动）"
                                 ));
-                            }
-                            if !writeback_ok {
-                                parts.push(format!(
-                                    "主索引写回磁盘失败（{}），当前处于临时加载状态，请修复目录权限后重试",
-                                    writeback_res.unwrap_err()
-                                ));
-                            }
-                            if !missing_names.is_empty() {
-                                let preview: Vec<&str> =
-                                    missing_names.iter().take(5).map(|s| s.as_str()).collect();
-                                let extra = if missing_names.len() > 5 {
-                                    format!(" 等共 {} 个条目", missing_names.len())
-                                } else {
-                                    String::new()
-                                };
-                                parts.push(format!(
-                                    "存在 {} 个条目对应的密文文件缺失（无法读取）：{}{}",
-                                    missing_names.len(),
-                                    preview.join("、"),
-                                    extra
-                                ));
-                            }
-                            parts.join("；")
-                        };
-
-                        return Ok((idx, disk_sha, Some(notice)));
                     }
-                }
+                    if !writeback_ok {
+                        parts.push(format!(
+                            "主索引写回磁盘失败（{}），当前处于临时加载状态，请修复目录权限后重试",
+                            writeback_res.unwrap_err()
+                        ));
+                    }
+                    if !missing_names.is_empty() {
+                        let preview: Vec<&str> =
+                            missing_names.iter().take(5).map(|s| s.as_str()).collect();
+                        let extra = if missing_names.len() > 5 {
+                            format!(" 等共 {} 个条目", missing_names.len())
+                        } else {
+                            String::new()
+                        };
+                        parts.push(format!(
+                            "存在 {} 个条目对应的密文文件缺失（无法读取）：{}{}",
+                            missing_names.len(),
+                            preview.join("、"),
+                            extra
+                        ));
+                    }
+                    parts.join("；")
+                };
+
+                return Ok((idx, disk_sha, Some(notice)));
             }
         }
 
-        // Even if ALL index copies are gone, allow unlocking into an empty index if blobs exist
-        // so the user can immediately run "密文找回" to recover every `.vblob`!
-        let has_blobs = std::fs::read_dir(&blobs_dir)
-            .ok()
-            .map(|mut it| {
-                it.any(|e| {
-                    e.ok()
-                        .and_then(|en| en.path().extension().map(|x| x == "vblob"))
-                        .unwrap_or(false)
-                })
-            })
-            .unwrap_or(false);
-
-        if has_blobs {
+        // A self-contained recovery file can be valid for another vault.
+        // Without an authenticated index, require a matching file header
+        // before writing any replacement metadata to the selected directory.
+        let mut matching_blob = false;
+        if blobs_dir.try_exists()? {
+            for entry in std::fs::read_dir(&blobs_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_file()
+                    && path.extension().is_some_and(|e| e == "vblob")
+                    && open_blob_header(&path, &keys.file_wrap_key).is_ok()
+                {
+                    matching_blob = true;
+                    break;
+                }
+            }
+        }
+        if matching_blob {
             let empty = VaultIndex::default();
             let json =
                 serde_json::to_vec(&empty).map_err(|e| VaultError::Internal(e.to_string()))?;
@@ -556,7 +458,8 @@ impl VaultManager {
         }
 
         Err(VaultError::Crypto(
-            "索引文件 index.enc 缺失或已损坏，且无可用备份".to_string(),
+            "无法确认索引、备份或文件与此保险箱匹配，已保留原始数据。请核对目录与恢复文件"
+                .to_string(),
         ))
     }
 
@@ -564,14 +467,7 @@ impl VaultManager {
         self.lock();
         std::fs::create_dir_all(&dir)?;
 
-        let cfg_path = Self::config_path(&dir);
-        let config = if cfg_path.exists() {
-            let raw = std::fs::read_to_string(&cfg_path)?;
-            serde_json::from_str::<VaultConfig>(&raw).unwrap_or_default()
-        } else {
-            VaultConfig::default()
-        };
-
+        let (config, config_notice) = Self::load_config(&dir)?;
         let mut notice: Option<String> = None;
         let meta_path = Self::meta_path(&dir);
 
@@ -579,7 +475,7 @@ impl VaultManager {
             // Ensure local backup exists for legacy vaults upgrading seamlessly
             let [bak1, _] = Self::meta_backup_paths(&dir);
             if !bak1.exists() {
-                let _ = Self::persist_meta_with_backups(&dir, &meta);
+                let _ = Self::update_header(&dir, &meta, &meta);
             }
             VaultState::Locked(Box::new(meta))
         } else {
@@ -593,7 +489,7 @@ impl VaultManager {
             }
 
             if let Some(meta) = healed {
-                let wb = Self::persist_meta_with_backups(&dir, &meta);
+                let wb = Self::update_header(&dir, &meta, &meta);
                 notice = Some(match wb {
                     Ok(None) => {
                         "检测到 vault.meta.json 缺失或损坏，已自动从本地加密备份恢复！".to_string()
@@ -618,7 +514,10 @@ impl VaultManager {
         self.close_all_locked(&mut st);
         *self.shared.vault_dir.write().unwrap() = dir;
         *self.shared.config.write().unwrap() = config;
-        *self.shared.recovery_notice.write().unwrap() = notice;
+        *self.shared.recovery_notice.write().unwrap() = match (notice, config_notice) {
+            (Some(header), Some(settings)) => Some(format!("{header} {settings}")),
+            (header, settings) => header.or(settings),
+        };
         *self.shared.backup_warning.write().unwrap() = None;
         *st = new_state;
         Ok(())
@@ -632,8 +531,17 @@ impl VaultManager {
         // Extending the idle limit must not revive a session whose old
         // deadline passed between watchdog ticks.
         self.check_and_enforce_idle_lock();
+        // Order settings changes against all commits, including in-flight LAN
+        // uploads, and keep the current directory stable until publication.
+        let _state = self.shared.state.write().unwrap();
         let dir = self.vault_dir();
-        std::fs::create_dir_all(&dir)?;
+        let _dir_lock = VaultDirLock::acquire(&dir)?;
+        let (current, _) = Self::load_config(&dir)?;
+        if current != self.config() {
+            return Err(VaultError::Conflict(
+                "设置已被另一个实例更改，请重新打开保险箱后再试".into(),
+            ));
+        }
         let json = serde_json::to_string_pretty(&new_cfg)
             .map_err(|e| VaultError::Internal(e.to_string()))?;
         atomic_write_bytes(&Self::config_path(&dir), json.as_bytes())?;
@@ -764,6 +672,7 @@ impl VaultManager {
                 std::fs::create_dir_all(dir.join("blobs"))?;
                 std::fs::create_dir_all(dir.join("tls"))?;
                 let _dir_lock = VaultDirLock::acquire(&dir)?;
+                Self::require_uninitialized(&dir)?;
 
                 let salt = random_bytes::<32>();
                 let kek = derive_kek(&pwd, &salt, &kdf)?;
@@ -788,9 +697,7 @@ impl VaultManager {
                     serde_json::to_vec(&index).map_err(|e| VaultError::Internal(e.to_string()))?;
                 let enc_index = encrypt_index_bytes(&keys.index_key, &index_json)?;
 
-                let idx_warn = Self::persist_index_bytes_with_backups(&dir, &enc_index)?;
-                let meta_warn = Self::persist_meta_with_backups(&dir, &meta)?;
-                let combined_warn = meta_warn.or(idx_warn);
+                let combined_warn = Self::write_initial_store(&dir, &meta, &enc_index)?;
 
                 Ok((meta, keys, index, sha256_bytes(&enc_index), combined_warn))
             })
@@ -831,6 +738,7 @@ impl VaultManager {
         let (keys, index, disk_sha, index_notice, backup_warn) =
             tokio::task::spawn_blocking(move || -> VaultResult<_> {
                 let _dir_lock = VaultDirLock::acquire(&dir)?;
+                Self::require_current_header(&dir, Some(&meta_clone))?;
                 let salt = B64
                     .decode(&meta_clone.salt_b64)
                     .map_err(|_| VaultError::Crypto("盐值编码损坏".to_string()))?;
@@ -851,7 +759,7 @@ impl VaultManager {
                 let keys = MasterKeys::from_master_key(master_key)?;
 
                 let (mut index, mut disk_sha, notice) =
-                    Self::decrypt_index_with_failover(&dir, &keys.index_key)?;
+                    Self::decrypt_index_with_failover(&dir, &keys)?;
 
                 let mut backup_warn: Option<String> = None;
 
@@ -930,7 +838,9 @@ impl VaultManager {
         };
 
         let pwd = password.to_string();
+        let dir = self.vault_dir();
         tokio::task::spawn_blocking(move || -> VaultResult<bool> {
+            Self::require_current_header(&dir, Some(&meta))?;
             let salt = B64
                 .decode(&meta.salt_b64)
                 .map_err(|_| VaultError::Crypto("盐值编码损坏".to_string()))?;
@@ -990,18 +900,18 @@ impl VaultManager {
         let new_pwd = new_password.to_string();
         let kdf = meta_old.kdf.clone();
 
-        let new_meta = tokio::task::spawn_blocking(move || -> VaultResult<VaultMeta> {
+        let (new_meta, backup_warning) = tokio::task::spawn_blocking(move || -> VaultResult<_> {
             let salt = random_bytes::<32>();
             let new_kek = derive_kek(&new_pwd, &salt, &kdf)?;
             let (mk_nonce, mk_ct) = wrap_master_key(&new_kek, &mk_copy)?;
 
-            let mut updated = meta_old;
+            let mut updated = meta_old.clone();
             updated.salt_b64 = B64.encode(salt);
             updated.mk_nonce_b64 = B64.encode(mk_nonce);
             updated.mk_ciphertext_b64 = B64.encode(mk_ct);
 
-            Self::persist_meta_with_backups(&dir, &updated)?;
-            Ok(updated)
+            let warning = Self::update_header(&dir, &meta_old, &updated)?;
+            Ok((updated, warning))
         })
         .await
         .map_err(|e| VaultError::Internal(e.to_string()))??;
@@ -1012,6 +922,9 @@ impl VaultManager {
         }
         if let VaultState::Unlocked { meta, .. } | VaultState::Locked(meta) = &mut *st {
             **meta = new_meta;
+        }
+        if let Some(warning) = backup_warning {
+            *self.shared.backup_warning.write().unwrap() = Some(warning);
         }
         self.invalidate_lan_locked();
         self.release_if_unused(&mut st);
@@ -1034,7 +947,7 @@ impl VaultManager {
 
         let mut next_meta = meta.as_ref().clone();
         next_meta.password_hint = clean_hint;
-        let warn = Self::persist_meta_with_backups(&dir, &next_meta)?;
+        let warn = Self::update_header(&dir, meta, &next_meta)?;
         **meta = next_meta;
         drop(st);
         if let Some(w) = warn {
@@ -1114,7 +1027,9 @@ impl VaultManager {
 
         let mut st = self.write_state()?;
         if let VaultState::Unlocked { meta, .. } = &mut *st {
-            Self::persist_meta_with_backups(&self.vault_dir(), &updated_meta)?;
+            if let Some(warning) = Self::update_header(&self.vault_dir(), meta, &updated_meta)? {
+                *self.shared.backup_warning.write().unwrap() = Some(warning);
+            }
             **meta = updated_meta;
         }
         drop(st);
@@ -1133,7 +1048,7 @@ impl VaultManager {
         };
         let mut next_meta = meta.as_ref().clone();
         next_meta.recovery_slot = None;
-        let warn = Self::persist_meta_with_backups(&dir, &next_meta)?;
+        let warn = Self::update_header(&dir, meta, &next_meta)?;
         **meta = next_meta;
         drop(st);
         if let Some(w) = warn {
@@ -1207,6 +1122,8 @@ impl VaultManager {
 
         let (new_meta, keys, index, disk_sha, index_notice, backup_warn) =
             tokio::task::spawn_blocking(move || -> VaultResult<_> {
+                let _dir_lock = VaultDirLock::acquire(&dir)?;
+                Self::require_current_header(&dir, (!was_header_missing).then_some(&meta_old))?;
                 let nonce_vec = B64
                     .decode(&slot.mk_nonce_b64)
                     .map_err(|_| VaultError::Crypto("恢复槽 nonce 编码损坏".to_string()))?;
@@ -1234,8 +1151,7 @@ impl VaultManager {
                 let keys = MasterKeys::from_master_key(master_key)?;
 
                 // Decrypt index (with automatic failover to encrypted backups or emergency salvage!)
-                let (index, disk_sha, idx_notice) =
-                    Self::decrypt_index_with_failover(&dir, &keys.index_key)?;
+                let (index, disk_sha, idx_notice) = Self::decrypt_index_with_failover(&dir, &keys)?;
 
                 let mut backup_warn: Option<String> = None;
                 // Ensure fresh encrypted index backup exists (especially after `.meta_backups/` was wiped!)
@@ -1442,7 +1358,8 @@ impl VaultManager {
         });
 
         let mut backup_warnings: Vec<String> = Vec::new();
-        match Self::persist_meta_with_backups(&dir, &meta_clone) {
+        match Self::update_header(&dir, &meta_clone, &meta_clone) {
+            Err(e @ VaultError::Conflict(_)) => return Err(e),
             Ok(Some(w)) => backup_warnings.push(w),
             Err(e) => backup_warnings.push(format!("刷新 vault.meta.json 及其备份失败: {e}")),
             Ok(None) => {}
@@ -1844,11 +1761,7 @@ impl VaultManager {
         // Actually verify meta & index backups on disk (not just `.exists()`!)
         let [meta_bak1, _] = Self::meta_backup_paths(&dir);
         let meta_backup_ok = Self::try_load_meta_file(&meta_bak1)
-            .map(|m| {
-                m.vault_id == meta_clone.vault_id
-                    && m.mk_ciphertext_b64 == meta_clone.mk_ciphertext_b64
-                    && m.salt_b64 == meta_clone.salt_b64
-            })
+            .map(|m| m == *meta_clone)
             .unwrap_or(false);
         if !meta_backup_ok && !backup_warnings.iter().any(|w| w.contains("meta")) {
             backup_warnings
@@ -2158,18 +2071,19 @@ impl VaultManager {
 
         // Cross-instance optimistic concurrency check: reject overwriting newer disk commits!
         let primary = Self::index_path(&dir);
-        if primary.exists() {
-            if let Ok(disk_bytes) = std::fs::read(&primary) {
-                let disk_sha = sha256_bytes(&disk_bytes);
-                if unlocked.disk_index_sha256 != [0u8; 32] && disk_sha != unlocked.disk_index_sha256
-                {
-                    return Err(VaultError::Conflict(
-                        "检测到保险箱索引已被另一个实例修改，为防止覆盖已有数据已拒绝写入，请重新加载保险箱后再试"
-                            .to_string(),
-                    ));
-                }
+        let disk_bytes = std::fs::read(&primary).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                VaultError::Conflict("主索引已丢失，请重新打开保险箱以检查备份".into())
+            } else {
+                VaultError::Io(e)
             }
+        })?;
+        if sha256_bytes(&disk_bytes) != unlocked.disk_index_sha256 {
+            return Err(VaultError::Conflict(
+                "检测到保险箱索引已被另一个实例修改，为防止覆盖已有数据已拒绝写入，请重新加载保险箱后再试".into(),
+            ));
         }
+        drop(disk_bytes);
 
         candidate.revision = candidate.revision.saturating_add(1);
         let json =
@@ -4655,6 +4569,7 @@ impl VaultManager {
                 "导出目标必须是一个已存在的文件夹".to_string(),
             ));
         }
+        let session = ExportSession::capture(self);
         self.reject_export_into_vault(&dest_dir)?;
 
         let ExportPlan {
@@ -4664,7 +4579,7 @@ impl VaultManager {
         } = self.plan_export(file_ids, folder_ids)?;
         let file_wrap_key = self.copy_file_wrap_key()?;
         let summary = tokio::task::spawn_blocking(move || -> VaultResult<ExportSummary> {
-            let mut writer = ExportWriter::new(&file_wrap_key, totals, on_progress);
+            let mut writer = ExportWriter::new(session, &file_wrap_key, totals, on_progress);
             let mut single_created_root: Option<PathBuf> = None;
             let is_single_folder_only = standalone_files.is_empty() && root_folders.len() == 1;
 
@@ -5134,6 +5049,7 @@ impl VaultManager {
         dest_path: PathBuf,
         on_progress: impl FnMut(ExportProgress) + Send + 'static,
     ) -> VaultResult<u64> {
+        let session = ExportSession::capture(self);
         self.reject_export_into_vault(&dest_path)?;
         let entry = self.get_file_entry(file_id)?;
         let file_wrap_key = self.copy_file_wrap_key()?;
@@ -5141,7 +5057,8 @@ impl VaultManager {
         let task = totals.include(&entry, &self.blobs_dir());
 
         let written = tokio::task::spawn_blocking(move || -> VaultResult<u64> {
-            ExportWriter::new(&file_wrap_key, totals, on_progress).write_path(&task, &dest_path)
+            ExportWriter::new(session, &file_wrap_key, totals, on_progress)
+                .write_path(&task, &dest_path)
         })
         .await
         .map_err(|e| VaultError::Internal(e.to_string()))??;
@@ -5706,38 +5623,6 @@ pub(crate) fn sanitize_fs_component(raw: &str, fallback: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-fn unique_file_path(parent: &Path, safe_name: &str) -> PathBuf {
-    let mut candidate = parent.join(safe_name);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let stem = Path::new(safe_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(safe_name);
-    let ext = Path::new(safe_name).extension().and_then(|s| s.to_str());
-    let mut idx = 1usize;
-    while candidate.exists() {
-        let next_name = match ext {
-            Some(e) => format!("{stem} ({idx}).{e}"),
-            None => format!("{stem} ({idx})"),
-        };
-        candidate = parent.join(next_name);
-        idx += 1;
-    }
-    candidate
-}
-
-fn unique_dir_path(parent: &Path, safe_name: &str) -> PathBuf {
-    let mut candidate = parent.join(safe_name);
-    let mut idx = 1usize;
-    while candidate.exists() {
-        candidate = parent.join(format!("{safe_name} ({idx})"));
-        idx += 1;
-    }
-    candidate
 }
 
 pub fn build_clipboard_image_payload(raw_bytes: &[u8]) -> VaultResult<ClipboardImagePayload> {

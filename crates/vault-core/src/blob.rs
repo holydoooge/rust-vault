@@ -259,6 +259,23 @@ pub fn open_blob_header(path: &Path, file_wrap_key: &[u8; 32]) -> VaultResult<Bl
     let mut dek = Zeroizing::new([0u8; 32]);
     dek.copy_from_slice(&dek_vec);
 
+    // A restore may put another intact blob under a live entry's filename.
+    // Vault filenames carry the ID assigned on import. Leave arbitrary paths
+    // usable by the standalone reader for recovery and inspection.
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let name = name.strip_suffix(".staging").unwrap_or(name);
+        if let Some(id) = name
+            .strip_suffix(".vblob")
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            if id.as_bytes() != &file_id {
+                return Err(VaultError::Conflict(
+                    "文件与保险箱记录不匹配，请检查备份或运行健康检查".into(),
+                ));
+            }
+        }
+    }
+
     let expected = expected_encrypted_size(plaintext_len, chunk_size);
     if disk_len != expected {
         return Err(VaultError::Crypto(format!(
@@ -527,14 +544,14 @@ pub fn decrypt_to_writer<W: Write>(
     file_wrap_key: &[u8; 32],
     writer: W,
 ) -> VaultResult<u64> {
-    decrypt_to_writer_with_progress(path, file_wrap_key, writer, |_| {})
+    decrypt_to_writer_with_progress(path, file_wrap_key, writer, |_| Ok(()))
 }
 
 fn decrypt_to_writer_with_progress(
     path: &Path,
     file_wrap_key: &[u8; 32],
     mut writer: impl Write,
-    mut on_written: impl FnMut(u64),
+    mut on_written: impl FnMut(u64) -> VaultResult<()>,
 ) -> VaultResult<u64> {
     let header = open_blob_header(path, file_wrap_key)?;
     if header.plaintext_len == 0 {
@@ -550,7 +567,7 @@ fn decrypt_to_writer_with_progress(
     while let Some(chunk) = reader.next_bytes()? {
         writer.write_all(&chunk)?;
         written += chunk.len() as u64;
-        on_written(written);
+        on_written(written)?;
     }
     Ok(written)
 }
@@ -564,43 +581,35 @@ pub fn decrypt_to_path_atomic(
     dest_path: &Path,
     fsync: bool,
 ) -> VaultResult<u64> {
-    decrypt_to_path_atomic_with_progress(blob_path, file_wrap_key, dest_path, fsync, |_| {})
+    let (staged, n) =
+        decrypt_to_staging_file(blob_path, file_wrap_key, dest_path, fsync, |_| Ok(()))?;
+    staged.persist(dest_path).map_err(|e| e.error)?;
+    Ok(n)
 }
 
-/// Reports cumulative bytes written to the staging file. Only a successful
-/// return means the destination has been replaced.
-pub(crate) fn decrypt_to_path_atomic_with_progress(
+/// Keep the temporary file in the target directory for atomic publication.
+/// Dropping the returned path discards uncommitted plaintext on any failure.
+pub(crate) fn decrypt_to_staging_file(
     blob_path: &Path,
     file_wrap_key: &[u8; 32],
     dest_path: &Path,
     fsync: bool,
-    on_written: impl FnMut(u64),
-) -> VaultResult<u64> {
+    on_written: impl FnMut(u64) -> VaultResult<()>,
+) -> VaultResult<(tempfile::TempPath, u64)> {
     let parent = dest_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let tmp_path = parent.join(format!(".rv_export_{}.tmp", Uuid::new_v4().simple()));
-
-    let res = (|| -> VaultResult<u64> {
-        let mut out = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&tmp_path)?;
-        let n = decrypt_to_writer_with_progress(blob_path, file_wrap_key, &mut out, on_written)?;
-        out.flush()?;
-        if fsync {
-            out.sync_all()?;
-        }
-        drop(out);
-        std::fs::rename(&tmp_path, dest_path)?;
-        Ok(n)
-    })();
-
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+    let mut out = tempfile::Builder::new()
+        .prefix(".rv_export_")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    let n = decrypt_to_writer_with_progress(blob_path, file_wrap_key, &mut out, on_written)?;
+    out.flush()?;
+    if fsync {
+        out.as_file().sync_all()?;
     }
-    res
+    Ok((out.into_temp_path(), n))
 }
 
 /// Verifies BOTH the authenticated blob header AND every encrypted 256 KiB AEAD chunk payload

@@ -77,28 +77,45 @@ pub(super) struct UploadQuery {
     detailed: bool,
 }
 
+// A dropped request also closes the channel. Only the multipart parser can
+// positively confirm EOF, otherwise a disconnect would commit a partial file.
+enum UploadChunk {
+    Data(bytes::Bytes),
+    Complete,
+    Failed(std::io::Error),
+}
+
 /// Backpressured blocking `Read` adapter over a Tokio mpsc channel of `Bytes`.
 struct ChannelReader {
-    rx: mpsc::Receiver<Result<bytes::Bytes, std::io::Error>>,
+    rx: mpsc::Receiver<UploadChunk>,
     cur: bytes::Bytes,
+    complete: bool,
 }
 
 impl ChannelReader {
-    fn new(rx: mpsc::Receiver<Result<bytes::Bytes, std::io::Error>>) -> Self {
+    fn new(rx: mpsc::Receiver<UploadChunk>) -> Self {
         Self {
             rx,
             cur: bytes::Bytes::new(),
+            complete: false,
         }
     }
 }
 
 impl Read for ChannelReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || self.complete {
+            return Ok(0);
+        }
         while self.cur.is_empty() {
             match self.rx.blocking_recv() {
-                Some(Ok(chunk)) => self.cur = chunk,
-                Some(Err(e)) => return Err(e),
-                None => return Ok(0),
+                Some(UploadChunk::Data(chunk)) => self.cur = chunk,
+                Some(UploadChunk::Failed(e)) => return Err(e),
+                Some(UploadChunk::Complete) => {
+                    self.complete = true;
+                    return Ok(0);
+                }
+                None => return Err(std::io::ErrorKind::UnexpectedEof.into()),
             }
         }
         let n = self.cur.len().min(buf.len());
@@ -210,7 +227,7 @@ pub(super) async fn upload_files(
 
         let mime = field.content_type().map(|s| s.to_string());
 
-        let (tx, rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(8);
+        let (tx, rx) = mpsc::channel(8);
         let vault_clone = Arc::clone(&vault);
 
         let import_task = tokio::spawn(async move {
@@ -222,13 +239,18 @@ pub(super) async fn upload_files(
         loop {
             match field.chunk().await {
                 Ok(Some(chunk)) => {
-                    if tx.send(Ok(chunk)).await.is_err() {
+                    if tx.send(UploadChunk::Data(chunk)).await.is_err() {
                         break;
                     }
                 }
-                Ok(None) => break,
+                Ok(None) => {
+                    let _ = tx.send(UploadChunk::Complete).await;
+                    break;
+                }
                 Err(e) => {
-                    let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                    let _ = tx
+                        .send(UploadChunk::Failed(std::io::Error::other(e.to_string())))
+                        .await;
                     break;
                 }
             }
@@ -254,5 +276,65 @@ pub(super) async fn upload_files(
         .into_response())
     } else {
         Ok(Json(imported).into_response())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmed_empty_upload_stays_at_eof() {
+        let (tx, rx) = mpsc::channel(1);
+        tx.try_send(UploadChunk::Complete).unwrap();
+        drop(tx);
+        let mut reader = ChannelReader::new(rx);
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_upload_stream_leaves_no_partial_file_in_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = crate::vault::VaultManager::new(dir.path().to_owned()).unwrap();
+        vault.set_kdf_override(crate::models::KdfParams {
+            m_cost_kib: 8192,
+            t_cost: 1,
+            p_cost: 1,
+            ..Default::default()
+        });
+        vault.init_vault("upload fixture").await.unwrap();
+        let index = dir.path().join("index.enc");
+        let before = std::fs::read(&index).unwrap();
+        // Abort after more than one entire blob chunk has reached disk.
+        let (tx, rx) = mpsc::channel(1);
+        tx.try_send(UploadChunk::Data(vec![1; 600_000].into()))
+            .unwrap();
+        drop(tx);
+        let result = vault
+            .import_from_reader(ChannelReader::new(rx), "interrupted.bin", None, None)
+            .await;
+        assert!(result.is_err());
+        assert!(vault
+            .list_contents(None, None, None)
+            .unwrap()
+            .files
+            .is_empty());
+        assert_eq!(std::fs::read_dir(vault.blobs_dir()).unwrap().count(), 0);
+        assert!(before == std::fs::read(index).unwrap());
+    }
+
+    #[test]
+    fn an_interrupted_producer_is_not_a_clean_upload_end() {
+        let (tx, rx) = mpsc::channel(1);
+        tx.try_send(UploadChunk::Data(bytes::Bytes::from_static(b"partial")))
+            .unwrap();
+        drop(tx);
+        let mut decoded = Vec::new();
+        let err = ChannelReader::new(rx)
+            .read_to_end(&mut decoded)
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(decoded, b"partial");
     }
 }

@@ -266,8 +266,8 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let ctrl = LanServerController::new(vault.clone());
-        let st = ctrl.start(Some(18443)).await.unwrap();
+        let ctrl = LanServerController::loopback(vault.clone());
+        let st = ctrl.start(Some(0)).await.unwrap();
         assert!(st.running);
         assert!(st.cert_fingerprint_sha256.is_some());
 
@@ -283,7 +283,7 @@ mod tests {
             .with_root_certificates(root_store)
             .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(tls_client_cfg));
-        let tcp = tokio::net::TcpStream::connect("127.0.0.1:18443")
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", st.port))
             .await
             .unwrap();
         let server_name = rustls::pki_types::ServerName::try_from("localhost").unwrap();

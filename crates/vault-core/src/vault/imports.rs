@@ -268,7 +268,8 @@ impl VaultManager {
             };
         }
 
-        let blobs_dir = captured_dir.join("blobs");
+        let dir = captured_dir.to_path_buf();
+        let blobs_dir = dir.join("blobs");
         let shared = Arc::clone(&self.shared);
         tokio::task::spawn_blocking(move || {
             let mut report = ShredReport {
@@ -276,13 +277,14 @@ impl VaultManager {
                 ..Default::default()
             };
             let mut revision = None;
+            let mut checked_header = None;
             let mut committed = HashSet::new();
             for item in items {
                 // Index writes may have happened since an earlier batch checkpoint.
                 // Do not keep the vault lock while hashing or overwriting large files.
                 let key = {
                     let state = shared.state.read().unwrap();
-                    let VaultState::Unlocked { unlocked, .. } = &*state else {
+                    let VaultState::Unlocked { unlocked, meta } = &*state else {
                         report.paused_reason = Some("保险箱已锁定，剩余原件已保留".into());
                         break;
                     };
@@ -290,7 +292,14 @@ impl VaultManager {
                         report.paused_reason = Some("会话已变更或备份异常，剩余原件已保留".into());
                         break;
                     }
-                    if revision != Some(unlocked.index.revision) {
+                    if revision != Some(unlocked.index.revision) || checked_header.as_ref() != Some(meta) {
+                        if Self::verify_cleanup_snapshot(&dir, meta, unlocked.disk_index_sha256).is_err() {
+                            report.paused_reason = Some(
+                                "无法核实保险箱头、索引或最新备份，已暂停清理并保留剩余原件。请先检查保险箱健康状态。".into(),
+                            );
+                            break;
+                        }
+                        checked_header = Some(meta.clone());
                         revision = Some(unlocked.index.revision);
                         committed.clear();
                         committed.extend(
@@ -320,13 +329,9 @@ impl VaultManager {
                         .map_err(|_| "无法确认入库副本，原件已保留".to_string())?;
                     // The vault may have changed while reading either large file.
                     let state = shared.state.read().unwrap();
-                    if let VaultState::Unlocked { unlocked, .. } = &*state {
-                        let index = &unlocked.index;
-                        let still_present = revision == Some(index.revision)
-                            || index.files.iter().any(|entry| {
-                                entry.deleted_at.is_none() && entry.blob_id == item.blob_id
-                            });
-                        if still_present
+                    if let VaultState::Unlocked { unlocked, meta } = &*state {
+                        if revision == Some(unlocked.index.revision)
+                            && checked_header.as_ref() == Some(meta)
                             && active()
                             && shared.backup_warning.read().unwrap().is_none()
                         {

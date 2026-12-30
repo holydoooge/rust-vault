@@ -89,6 +89,13 @@ impl VaultManager {
         if !self.has_access() || !matches!(*state, VaultState::Unlocked { .. }) {
             return Err(VaultError::Locked);
         }
+        // A request may have passed HTTP validation before a long upload or
+        // while waiting for the writer. Recheck policy at the commit boundary.
+        if !Arc::ptr_eq(&self.client, &self.shared.desktop)
+            && self.shared.config.read().unwrap().lan_read_only
+        {
+            return Err(VaultError::Forbidden("当前局域网服务为只读模式".into()));
+        }
         Ok(state)
     }
 
@@ -558,7 +565,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logout_revokes_only_the_owners_pending_upload() {
+    async fn pending_upload_checks_owner_and_read_only_policy_at_commit() {
         let dir = tempfile::tempdir().unwrap();
         let pc = VaultManager::new(dir.path().to_owned()).unwrap();
         pc.set_kdf_override(KdfParams {
@@ -585,7 +592,7 @@ mod tests {
                 Ok(1)
             }
         }
-        for (index, revoke) in [false, true].into_iter().enumerate() {
+        for index in 0..3 {
             let (ready, started) = tokio::sync::oneshot::channel();
             let (resume, rx) = std::sync::mpsc::channel();
             let client = web.clone();
@@ -602,15 +609,30 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            if revoke {
-                pc.revoke_lan_session(&token);
-            } else {
-                pc.lock_desktop();
+            match index {
+                0 => pc.lock_desktop(),
+                1 => {
+                    let mut cfg = pc.config();
+                    cfg.lan_read_only = true;
+                    pc.update_config(cfg).unwrap();
+                }
+                _ => pc.revoke_lan_session(&token),
             }
             resume.send(()).unwrap();
-            assert_eq!(task.await.unwrap().is_err(), revoke);
-            if !revoke {
-                pc.unlock("test-session").await.unwrap();
+            let result = task.await.unwrap();
+            match index {
+                0 => {
+                    result.unwrap();
+                    pc.unlock("test-session").await.unwrap();
+                }
+                1 => {
+                    assert!(matches!(result, Err(VaultError::Forbidden(_))));
+                    assert!(web.is_unlocked());
+                    let mut cfg = pc.config();
+                    cfg.lan_read_only = false;
+                    pc.update_config(cfg).unwrap();
+                }
+                _ => assert!(result.is_err()),
             }
         }
         assert!(pc.is_unlocked());

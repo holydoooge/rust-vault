@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KdfParams {
     pub algorithm: String,
     pub m_cost_kib: u32,
@@ -22,7 +22,7 @@ impl Default for KdfParams {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryKeySlot {
     pub key_id: String,
     pub mk_nonce_b64: String,
@@ -39,7 +39,7 @@ pub struct GeneratedRecoveryKey {
     pub keyfile_json: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultMeta {
     pub version: u32,
     pub vault_id: String,
@@ -58,7 +58,7 @@ fn default_theme() -> String {
     "system".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultConfig {
     pub idle_lock_minutes: u64,
     pub lan_port: u16,

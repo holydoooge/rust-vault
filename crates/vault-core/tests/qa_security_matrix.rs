@@ -2286,15 +2286,11 @@ async fn qa_lan_server_auto_redirects_plain_http_to_https_on_same_port() {
     vault.set_kdf_override(fast_kdf());
     vault.init_vault("RedirectHttps#2026").await.unwrap();
 
-    // Pick a free ephemeral high port
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-
-    let lan = LanServerController::new(Arc::clone(&vault));
-    let st = lan.start(Some(port)).await.unwrap();
-    assert!(st.running);
-    assert_eq!(st.port, port);
+    let lan = LanServerController::loopback(Arc::clone(&vault));
+    let st = lan.start(Some(0)).await.unwrap();
+    let port = st.port;
+    assert!(st.running && port > 0);
+    assert_eq!(st.urls, [format!("https://127.0.0.1:{port}")]);
 
     // Helper: send raw plain HTTP over TCP to the HTTPS LAN port
     async fn send_plain_http(port: u16, req: &str) -> String {

@@ -32,24 +32,16 @@ async fn e2e_real_edge_browser_full_stack_qa() {
     vault.set_kdf_override(fast_kdf());
     vault.init_vault("E2eMaster#2026").await.unwrap();
 
-    // Pick a free ephemeral port by briefly binding and releasing
-    let free_port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
-
     vault
         .update_config(VaultConfig {
-            lan_port: free_port,
             lan_read_only: false,
             allow_lan_unlock: false,
             ..Default::default()
         })
         .unwrap();
 
-    let lan = LanServerController::new(vault.clone());
-    let status = lan.start(Some(free_port)).await.unwrap();
-    assert!(status.running);
+    let lan = LanServerController::loopback(vault.clone());
+    let free_port = lan.start(Some(0)).await.unwrap().port;
 
     // Give TLS listener a moment to accept connections
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -128,21 +120,16 @@ async fn e2e_real_edge_live_hls_transcoding_resolution_switch() {
         local_media.port, entry.id, desktop_ticket
     );
 
-    let free_port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
     vault
         .update_config(VaultConfig {
-            lan_port: free_port,
             lan_read_only: true, // Verify live HLS transcoding works even in Read-Only LAN mode!
             allow_lan_unlock: false,
             ..Default::default()
         })
         .unwrap();
 
-    let lan = LanServerController::new(vault.clone());
-    lan.start(Some(free_port)).await.unwrap();
+    let lan = LanServerController::loopback(vault.clone());
+    let free_port = lan.start(Some(0)).await.unwrap().port;
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
     let url = format!("https://127.0.0.1:{free_port}");
@@ -562,20 +549,15 @@ async fn e2e_real_edge_music_player_desktop_and_mobile() {
         .await
         .unwrap();
 
-    let free_port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
     vault
         .update_config(VaultConfig {
-            lan_port: free_port,
             lan_read_only: true,
             allow_lan_unlock: false,
             ..Default::default()
         })
         .unwrap();
-    let lan = LanServerController::new(vault.clone());
-    lan.start(Some(free_port)).await.unwrap();
+    let lan = LanServerController::loopback(vault.clone());
+    let free_port = lan.start(Some(0)).await.unwrap().port;
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
     let url = format!("https://127.0.0.1:{free_port}");
@@ -1206,21 +1188,16 @@ async fn e2e_real_edge_lazy_preview_and_playback_smoke() {
         .await
         .unwrap();
 
-    let free_port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
     vault
         .update_config(VaultConfig {
-            lan_port: free_port,
             lan_read_only: false,
             allow_lan_unlock: false,
             ..Default::default()
         })
         .unwrap();
 
-    let lan = LanServerController::new(vault.clone());
-    lan.start(Some(free_port)).await.unwrap();
+    let lan = LanServerController::loopback(vault.clone());
+    let free_port = lan.start(Some(0)).await.unwrap().port;
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
     let url = format!("https://127.0.0.1:{free_port}");

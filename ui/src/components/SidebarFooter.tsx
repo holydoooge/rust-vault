@@ -14,6 +14,7 @@ interface Props {
   remaining: number | null;
   lan: LanServerStatus | null;
   settingsActive: boolean;
+  updateVersion?: string;
   onSettings: (tab: "general" | "lan") => void;
   onLock: () => void;
   onImportReport?: () => void;
@@ -21,7 +22,7 @@ interface Props {
 
 export function SidebarFooter({
   desktop, theme, onThemeChange, capacity, remaining, lan, settingsActive,
-  onSettings, onLock, onImportReport,
+  onSettings, onLock, onImportReport, updateVersion,
 }: Props) {
   const { t } = useI18n();
   const running = lan?.running;
@@ -87,6 +88,8 @@ export function SidebarFooter({
             onClick={() => onSettings("general")} className="rv-sidebar-action">
             <Settings className="size-4 shrink-0" />
             {t("nav.settings")}
+            {updateVersion && <span className="size-1.5 rounded-full bg-emerald-400 shrink-0"
+              title={t("updates.available", { version: updateVersion })} />}
           </button>
         )}
         <button type="button" title={desktop ? t("nav.lockVaultNow") : undefined}

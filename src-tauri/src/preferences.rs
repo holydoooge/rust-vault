@@ -23,6 +23,8 @@ pub(super) struct AppPrefs {
     pub auto_start_lan: bool,
     #[serde(default)]
     pub close_to_tray: bool,
+    #[serde(default)]
+    pub check_updates: bool,
 }
 
 pub(super) struct Preferences {
@@ -205,6 +207,7 @@ fn normalize(saved: Option<AppPrefs>, default_dir: &Path) -> AppPrefs {
         auto_start: false,
         auto_start_lan: false,
         close_to_tray: false,
+        check_updates: false,
     });
     if prefs.vault_dir.trim().is_empty() {
         prefs.vault_dir = default_dir.to_string_lossy().into_owned();
@@ -275,6 +278,7 @@ mod tests {
         assert!(!prefs.auto_start);
         assert!(!prefs.auto_start_lan);
         assert!(!prefs.close_to_tray);
+        assert!(!prefs.check_updates);
         assert!(prefs.library.file_thumbnails);
         assert!(prefs.library.folder_thumbnails);
         assert!(!prefs.library.continuous);
@@ -320,6 +324,7 @@ mod tests {
             auto_start: true,
             auto_start_lan: true,
             close_to_tray: true,
+            check_updates: true,
         };
 
         // 1. Writing to a directory path fails explicitly instead of silently succeeding
@@ -336,6 +341,7 @@ mod tests {
         assert_eq!(loaded.theme, "dark");
         assert_eq!(loaded.language, "ja");
         assert!(loaded.close_to_tray);
+        assert!(loaded.check_updates);
     }
 
     fn isolated_root() -> (tempfile::TempDir, PathBuf) {

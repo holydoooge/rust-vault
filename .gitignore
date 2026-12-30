@@ -28,6 +28,7 @@ coverage/
 *.keystore
 *.privkey
 *.privkey.pub
+*.dpapi
 *.skey
 *.sig
 

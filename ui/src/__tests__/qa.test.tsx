@@ -126,6 +126,11 @@ const mockVaultApi = vi.hoisted(() => ({
   setAppLanguage: vi.fn(async (language: string) => language),
   getAppBehaviorSettings: vi.fn(),
   updateAppBehaviorSettings: vi.fn(),
+  checkSoftwareUpdate: vi.fn(),
+  downloadSoftwareUpdate: vi.fn(),
+  cancelSoftwareUpdate: vi.fn(),
+  installSoftwareUpdate: vi.fn(),
+  openSoftwareReleases: vi.fn(),
   quitApp: vi.fn(),
 }));
 
@@ -373,7 +378,12 @@ beforeEach(() => {
   mockVaultApi.getAppLanguage.mockResolvedValue("zh-CN");
   mockVaultApi.setAppLanguage.mockImplementation(async (language: string) => language);
   setGlobalLanguage("zh-CN", { persistStorage: false, syncDesktop: false });
-  const behavior = { auto_start: false, auto_start_lan: false, close_to_tray: false };
+  mockVaultApi.checkSoftwareUpdate.mockResolvedValue(null);
+  mockVaultApi.downloadSoftwareUpdate.mockResolvedValue(undefined);
+  mockVaultApi.cancelSoftwareUpdate.mockResolvedValue(undefined);
+  mockVaultApi.installSoftwareUpdate.mockResolvedValue(undefined);
+  mockVaultApi.openSoftwareReleases.mockResolvedValue(undefined);
+  const behavior = { auto_start: false, auto_start_lan: false, close_to_tray: false, check_updates: false };
   mockVaultApi.getAppBehaviorSettings.mockImplementation(async () => ({ ...behavior }));
   mockVaultApi.updateAppBehaviorSettings.mockImplementation(async (change: AppBehaviorChange) => {
     if ("auto_start" in change) behavior.auto_start = change.auto_start !== "disable";
@@ -1118,6 +1128,8 @@ describe("Windows title bar", () => {
     renderWithDialog(<App />);
     await screen.findByTestId("lock-theme-selector");
     expect(screen.queryByLabelText("关闭窗口")).toBeNull();
+    expect(mockVaultApi.checkSoftwareUpdate).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("software-update")).toBeNull();
     expect(snapUpdates).toEqual([]);
   });
 
@@ -4649,6 +4661,88 @@ describe("20. UX Polish (Folder Card Pills, Player Mobile/Order, Detailed LAN Se
     expect(aboutPanel).toHaveTextContent("XChaCha20-Poly1305");
     expect(aboutPanel).toHaveTextContent("Liricle");
     expect(aboutPanel).toHaveTextContent("MIT License");
+  });
+
+  const openUpdates = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole("button", {name: "设置"}));
+    await user.click(await screen.findByRole("tab", {name: /关于/}));
+    return within(await screen.findByTestId("software-update"));
+  };
+
+  it("keeps software updates manual by default and persists the opt-in independently", async () => {
+    const user = userEvent.setup();
+    renderWithDialog(<App />);
+    const card = await openUpdates(user);
+    const auto = card.getByRole("checkbox", { name: "启动时检查更新" });
+    expect(auto).not.toBeChecked();
+    expect(mockVaultApi.checkSoftwareUpdate).not.toHaveBeenCalled();
+    await user.click(auto);
+    expect(mockVaultApi.updateAppBehaviorSettings).toHaveBeenCalledWith({ check_updates: true });
+    await user.click(card.getByRole("button", { name: "检查更新" }));
+    expect(mockVaultApi.checkSoftwareUpdate).toHaveBeenCalledWith(false);
+    expect(await card.findByText("已是最新版本")).toBeVisible();
+    await user.click(card.getByRole("button", { name: /GitHub/ }));
+    expect(mockVaultApi.openSoftwareReleases).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("tab", { name: "常规" }));
+    await user.click(screen.getByRole("tab", { name: "关于" }));
+    expect(screen.getByRole("checkbox", { name: "启动时检查更新" })).toBeChecked();
+    expect(mockVaultApi.checkSoftwareUpdate).toHaveBeenCalledTimes(1);
+    expect(mockVaultApi.downloadSoftwareUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("checks software updates once and requires confirmation after verification (portable=%s)", async portable => {
+    const user = userEvent.setup();
+    mockVaultApi.getDesktopStatus.mockResolvedValue(makeUnlockedStatus({ portable, check_updates: true }));
+    mockVaultApi.checkSoftwareUpdate.mockResolvedValueOnce({ version: "1.2.3", size: 1024 });
+    let finish!: () => void;
+    mockVaultApi.downloadSoftwareUpdate.mockImplementationOnce((_v: string, progress: (n: number) => void) => {
+      progress(512);
+      return new Promise<void>(done => { finish = done; });
+    });
+    renderWithDialog(<App />);
+    const card = await openUpdates(user);
+    expect(mockVaultApi.checkSoftwareUpdate).toHaveBeenCalledWith(true);
+    expect(mockVaultApi.downloadSoftwareUpdate).not.toHaveBeenCalled();
+    await user.click(card.getByRole("button", { name: "下载更新" }));
+    expect(card.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
+    await user.click(screen.getByRole("tab", { name: "常规" }));
+    await act(async () => finish());
+    await user.click(screen.getByRole("tab", { name: /关于/ }));
+    expect(mockVaultApi.checkSoftwareUpdate).toHaveBeenCalledTimes(1);
+    const name = portable ? "更新并重启" : "退出并安装";
+    const action = await screen.findByRole("button", { name });
+    await user.click(action);
+    const dialog = within(await screen.findByRole("dialog", { name: /1\.2\.3/ }));
+    expect(dialog.getByText(portable ? /Data/ : /安装程序/)).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "取消" }));
+    expect(mockVaultApi.installSoftwareUpdate).not.toHaveBeenCalled();
+    await user.click(action);
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name }));
+    expect(mockVaultApi.installSoftwareUpdate).toHaveBeenCalledWith("1.2.3");
+  });
+
+  it("stops software updates on invalid signatures and ignores late progress after cancellation", async () => {
+    const user = userEvent.setup();
+    mockVaultApi.checkSoftwareUpdate.mockResolvedValue({ version: "1.2.3", size: 500 });
+    let finish!: () => void;
+    let progress!: (n: number) => void;
+    mockVaultApi.downloadSoftwareUpdate.mockImplementationOnce((_v: string, report: typeof progress) => {
+      progress = report;
+      return new Promise<void>(done => { finish = done; });
+    }).mockRejectedValueOnce("signature");
+    renderWithDialog(<App />);
+    const card = await openUpdates(user);
+    await user.click(card.getByRole("button", { name: "检查更新" }));
+    await user.click(card.getByRole("button", { name: "下载更新" }));
+    await user.click(card.getByRole("button", { name: "取消" }));
+    expect(mockVaultApi.cancelSoftwareUpdate).toHaveBeenCalledOnce();
+    await act(async () => { progress(500); finish(); });
+    expect(card.queryByRole("progressbar")).toBeNull();
+    await user.click(card.getByRole("button", { name: "检查更新" }));
+    await user.click(card.getByRole("button", { name: "下载更新" }));
+    expect(await card.findByRole("alert")).toHaveTextContent(/签名/);
+    expect(mockVaultApi.installSoftwareUpdate).not.toHaveBeenCalled();
+    expect(card.queryByText("退出并安装")).toBeNull();
   });
 
   it("shows a single stopped WebUI status alongside capacity and lock controls", async () => {

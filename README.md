@@ -98,7 +98,15 @@ The portable app keeps its preferences in `Data/prefs.json`, its default vault i
 
 - **Existing vault** · ZIPs published through v0.1.6 shared the installed app’s settings. On the portable login screen, choose **Switch** to open your existing vault in place. RustVault leaves the original files where they are.
 - **Moving** · Fully exit RustVault from the tray and copy the entire portable folder. Vaults inside it use relative paths. External vaults keep their original locations and need a separate backup.
-- **Updating** · Back up your vault, quit the app, then replace the executable. Keep `Data` and any custom vault folders. Deleting the portable folder also deletes the default vault.
+- **Manual updates** · Back up your vault, quit the app, then replace the executable. Keep `Data` and any custom vault folders. Deleting the portable folder also deletes the default vault.
+
+## Software updates
+
+On Windows x64, unlock the desktop app and open **Settings → About → Check for updates**. RustVault checks the [latest stable GitHub release](https://github.com/holydoooge/rust-vault/releases/latest) and selects the matching edition. Optional startup checks run once on the first desktop unlock after launch. They are off by default. Checking sends no vault contents, paths or credentials. The LAN WebUI cannot update the host.
+
+Choose **Download update** to verify the publisher’s signed checksum list and the package’s SHA-256. Confirm when you are ready to lock the vault and stop WebUI. The installed edition opens the Windows installer. The portable edition replaces its program in place and restarts, keeping `Data` and custom vault folders. Versions up to 0.1.11 need a manual upgrade to get this feature.
+
+Maintainers can follow the [signed release instructions](docs/software-updates.md) to prepare both editions.
 
 ## Start at Windows sign-in
 

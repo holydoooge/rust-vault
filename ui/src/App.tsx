@@ -128,6 +128,7 @@ import { useVaultListing } from "./hooks/useVaultListing";
 import { usePaneMotion, useSlidingIndicator } from "./hooks/useNavigationMotion";
 import { useVaultSelection } from "./hooks/useVaultSelection";
 import { useVaultExport } from "./hooks/useVaultExport";
+import { useSoftwareUpdate } from "./hooks/useSoftwareUpdate";
 import { ExportProgressStrip } from "./components/ExportProgressStrip";
 import { libraryScroller, useLibraryDrag } from "./hooks/useLibraryDrag";
 
@@ -367,6 +368,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
   const isAuthenticated = isDesktop
     ? desktopStatus?.state === "unlocked"
     : Boolean(lanAuth?.unlocked && lanAuth?.authenticated);
+  const softwareUpdate = useSoftwareUpdate(isDesktop && isAuthenticated, desktopStatus?.check_updates === true);
 
   const readOnly = !isDesktop && Boolean(lanAuth?.read_only);
   const canExport = isDesktop || (!readOnly && !trashMode);
@@ -3065,6 +3067,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         desktop={isDesktop} theme={themeMode} onThemeChange={setThemeMode}
         capacity={stats?.total_plaintext_bytes} remaining={idleRemainingSecs} lan={lanServer}
         settingsActive={settingsTab !== null} onSettings={openSettings}
+        updateVersion={softwareUpdate.status.offer?.version}
         onImportReport={importReport ? viewImportReport : undefined}
         onLock={() => { setMobileNavOpen(false); void handleLock(); }}
       />
@@ -3720,6 +3723,8 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
         {settingsTab !== null && desktopStatus && (
           <SettingsPage
             notices={workspaceNotices}
+            update={softwareUpdate}
+            updateBlocked={exporting || batchBusy || toolsBusy || uploadProgress !== null}
             preferences={{ library, updateLibrary }}
             status={desktopStatus}
             themeMode={themeMode}

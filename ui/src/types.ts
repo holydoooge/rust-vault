@@ -27,6 +27,7 @@ export interface VaultStatus {
   state: VaultLockState;
   vault_dir: string;
   portable?: boolean;
+  check_updates?: boolean;
   external_vault?: boolean;
   config: VaultConfig;
   idle_remaining_secs: number | null;
@@ -441,7 +442,13 @@ export interface FileDetailsResponse {
   pdf: PdfMetadataInfo | null;
 }
 
+export interface SoftwareUpdate {
+  version: string;
+  size: number;
+}
+
 export interface AppBehaviorSettings {
+  check_updates?: boolean;
   auto_start: boolean;
   startup_issue?: "legacy" | "other_copy" | "conflict" | "unavailable";
   auto_start_lan: boolean;
@@ -449,6 +456,7 @@ export interface AppBehaviorSettings {
 }
 
 export type AppBehaviorChange =
+  | { check_updates: boolean }
   | { auto_start: "enable" | "disable" | "replace" }
   | { auto_start_lan: boolean }
   | { close_to_tray: boolean };

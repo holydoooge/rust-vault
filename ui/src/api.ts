@@ -7,6 +7,7 @@ import { prepareWebImport, type UploadFiles, type UploadPlan } from "./webImport
 import type {
   AppBehaviorChange,
   AppBehaviorSettings,
+  SoftwareUpdate,
   LibraryPreferences,
   RenameChange,
   RenameIssue,
@@ -1056,6 +1057,27 @@ export const vaultApi = {
 
   async revokeLanSession(sessionId: string): Promise<LanServerStatus> {
     return invoke<LanServerStatus>("revoke_lan_session", { sessionId });
+  },
+
+  // Updates are native commands only. Never pass a URL, local path or LAN credential.
+  checkSoftwareUpdate(automatic: boolean): Promise<SoftwareUpdate | null> {
+    return invoke("check_software_update", { automatic });
+  },
+
+  downloadSoftwareUpdate(version: string, report: (received: number) => void): Promise<void> {
+    return invoke("download_software_update", { version, progress: new Channel(report) });
+  },
+
+  cancelSoftwareUpdate(): Promise<void> {
+    return invoke("cancel_software_update");
+  },
+
+  installSoftwareUpdate(version: string): Promise<void> {
+    return invoke("install_software_update", { version });
+  },
+
+  openSoftwareReleases(): Promise<void> {
+    return invoke("open_software_releases");
   },
 
   // ---------------- Desktop Startup & Tray Behavior ----------------

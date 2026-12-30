@@ -631,6 +631,18 @@ impl VaultManager {
         self.read_state().is_ok()
     }
 
+    /// Refuse an update while the vault is busy, then prevent new commits until shutdown.
+    pub fn try_update_guard(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        let guard = self.shared.io_mutex.try_lock().ok()?;
+        if !self.shared.in_flight_blobs.read().unwrap().is_empty()
+            || self.shared.health_check_cancel.read().unwrap().is_some()
+            || self.shared.duplicate_job.read().unwrap().is_some()
+        {
+            return None;
+        }
+        Some(guard)
+    }
+
     pub async fn init_vault(&self, password: &str) -> VaultResult<VaultStatus> {
         self.init_vault_with_hint(password, None).await
     }
@@ -5725,6 +5737,27 @@ pub fn build_clipboard_image_payload(raw_bytes: &[u8]) -> VaultResult<ClipboardI
 mod audit_internal_tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn update_guard_never_queues_behind_active_work_or_allows_a_concurrent_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = VaultManager::new(dir.path().to_owned()).unwrap();
+        let active = vault.shared.io_mutex.try_lock().unwrap();
+        assert!(vault.try_update_guard().is_none());
+        drop(active);
+        let staged = &vault.shared.in_flight_blobs;
+        staged.write().unwrap().insert("import".into());
+        assert!(vault.try_update_guard().is_none());
+        staged.write().unwrap().clear();
+        let check = &vault.shared.health_check_cancel;
+        *check.write().unwrap() = Some(Arc::new(AtomicBool::new(false)));
+        assert!(vault.try_update_guard().is_none());
+        *check.write().unwrap() = None;
+        let guard = vault.try_update_guard().unwrap();
+        assert!(vault.shared.io_mutex.try_lock().is_err());
+        drop(guard);
+        assert!(vault.shared.io_mutex.try_lock().is_ok());
+    }
 
     #[tokio::test]
     async fn legacy_name_repair_is_previewed_atomic_and_keeps_the_oldest() {

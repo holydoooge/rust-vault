@@ -1,4 +1,6 @@
 import { ImportSettingsPanel } from "./ImportSettingsPanel";
+import { SoftwareUpdateCard } from "./SoftwareUpdateCard";
+import type { UpdateController } from "../hooks/useSoftwareUpdate";
 import { TabbedPage } from "./TabbedPage";
 import type { Tab } from "./TabStrip";
 import { BrowsingPreferences, type PreferenceProps } from "./BrowsingPreferences";
@@ -260,6 +262,8 @@ export function summarizeHealthReport(report: VaultHealthReport): {
 interface SettingsPageProps {
   notices?: React.ReactNode;
   preferences?: PreferenceProps;
+  update?: UpdateController;
+  updateBlocked?: boolean;
   status: VaultStatus;
   themeMode: ThemeMode;
   tab: SettingsTab;
@@ -278,6 +282,8 @@ interface SettingsPageProps {
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   status,
+  update,
+  updateBlocked = false,
   themeMode,
   preferences,
   tab: activeTab,
@@ -837,7 +843,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     { id: "imports", label: t("imports.tab"), icon: FolderInput },
     { id: "lan", label: t("settings.tabLan"), icon: Wifi, badge: Boolean(lanStatus?.running), badgeTitle: t("settings.lanOnlineTitle") },
     { id: "security", label: t("settings.tabSecurity"), icon: ShieldCheck, badge: healthRunning },
-    { id: "about", label: t("settings.tabAbout"), icon: Info },
+    { id: "about", label: t("settings.tabAbout"), icon: Info, badge: !!update?.status.offer,
+      badgeTitle: update?.status.offer && t("updates.available", { version: update.status.offer.version }) },
   ];
 
   const handleSelectLanguage = (nextPref: LanguagePref) => {
@@ -2082,6 +2089,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     )}
                   </button>
                 </div>
+
+                {isDesktopEnv && update && (
+                  <SoftwareUpdateCard
+                    update={update}
+                    portable={status.portable === true}
+                    blocked={updateBlocked || importing || healthRunning}
+                    autoCheck={behavior.check_updates === true}
+                    saving={behaviorBusy}
+                    onAutoCheck={on => void handleUpdateBehavior({ check_updates: on }, t(on ? "updates.enabled" : "updates.disabled"))}
+                  />
+                )}
 
                 {/* Software & Runtime Info */}
                 <div className="rounded-xl bg-zinc-950/60 border border-zinc-800 overflow-hidden">

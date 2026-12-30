@@ -4,6 +4,7 @@ mod preferences;
 mod snap;
 #[cfg(windows)]
 mod startup;
+mod updates;
 
 use clipboard::ClipboardGuard;
 use preferences::Preferences;
@@ -29,6 +30,7 @@ use vault_core::vault::VaultManager;
 
 struct AppState {
     prefs: Preferences,
+    updates: Arc<updates::Updates>,
     vault: Arc<VaultManager>,
     lan: Arc<LanServerController>,
     clipboard: Arc<ClipboardGuard>,
@@ -44,6 +46,7 @@ struct DesktopStatus {
     #[serde(flatten)]
     vault: VaultStatus,
     portable: bool,
+    check_updates: bool,
     external_vault: bool,
 }
 
@@ -51,6 +54,7 @@ impl AppState {
     fn desktop_status(&self, vault: VaultStatus) -> DesktopStatus {
         DesktopStatus {
             portable: self.prefs.portable_mode(),
+            check_updates: self.prefs.read().check_updates,
             external_vault: self.prefs.is_external(Path::new(&vault.vault_dir)),
             vault,
         }
@@ -117,6 +121,7 @@ fn build_tray_menu(app: &tauri::AppHandle, locale: &str) -> tauri::Result<Menu<t
 
 #[derive(Serialize)]
 struct AppBehaviorSettings {
+    check_updates: bool,
     auto_start: bool,
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,6 +143,7 @@ enum StartupAction {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum BehaviorChange {
+    CheckUpdates(bool),
     AutoStart(StartupAction),
     AutoStartLan(bool),
     CloseToTray(bool),
@@ -278,6 +284,7 @@ fn get_app_behavior_settings(state: State<'_, AppState>) -> AppBehaviorSettings 
     #[cfg(windows)]
     let startup = startup::current(state.prefs.portable_mode());
     AppBehaviorSettings {
+        check_updates: prefs.check_updates,
         #[cfg(windows)]
         auto_start: startup.unwrap_or(false),
         #[cfg(windows)]
@@ -296,6 +303,7 @@ fn update_app_behavior_settings(
 ) -> Result<AppBehaviorSettings, String> {
     state.require_desktop()?;
     match settings {
+        BehaviorChange::CheckUpdates(on) => state.prefs.update(|p| p.check_updates = on)?,
         BehaviorChange::AutoStart(action) => {
             #[cfg(windows)]
             startup::change(state.prefs.portable_mode(), action).map_err(err_str)?;
@@ -315,6 +323,9 @@ fn update_app_behavior_settings(
 
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) {
+    if state.updates.installing() {
+        return;
+    }
     state.force_exit.store(true, Ordering::SeqCst);
     state.lan.stop();
     state.vault.lock();
@@ -1221,21 +1232,30 @@ fn open_selected_vault(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    run_desktop(Preferences::installed(), None);
+    run_desktop(Preferences::installed(), None, None);
 }
 
 /// The separate launcher selects portable storage even when the EXE is renamed.
 pub fn run_portable(icon: &'static [u8; 128 * 128 * 4]) {
+    let previous = updates::wait_for_previous();
     match std::env::current_exe()
         .map_err(err_str)
         .and_then(|exe| Preferences::portable(&exe))
     {
-        Ok(store) => run_desktop(store, Some(tauri::image::Image::new(icon, 128, 128))),
+        Ok(store) => run_desktop(
+            store,
+            Some(tauri::image::Image::new(icon, 128, 128)),
+            previous,
+        ),
         Err(message) => startup_error(&message),
     }
 }
 
-fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
+fn run_desktop(
+    store: Preferences,
+    icon: Option<tauri::image::Image<'static>>,
+    previous: Option<String>,
+) {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -1269,8 +1289,11 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
             let webview_dir = store.webview_dir();
             let clipboard = Arc::new(ClipboardGuard::new());
             let clip_on_lock = Arc::clone(&clipboard);
+            let updates = Arc::new(updates::Updates::default());
+            let updates_on_lock = Arc::clone(&updates);
             let on_lock_app = app.handle().clone();
             vault.set_on_lock_hook(move || {
+                updates_on_lock.clear();
                 let _ = on_lock_app.emit("desktop-locked", ());
                 if clip_on_lock.clear_if_owned() {
                     tracing::info!("保险箱锁定：已自动清空受保护的图片剪贴板");
@@ -1294,8 +1317,11 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
             let close_to_tray = Arc::new(AtomicBool::new(prefs.close_to_tray));
             let force_exit = Arc::new(AtomicBool::new(false));
 
+            let updates_on_close = Arc::clone(&updates);
+            let updates_tray = Arc::clone(&updates);
             app.manage(AppState {
                 prefs: store,
+                updates,
                 vault: Arc::clone(&vault),
                 lan: Arc::clone(&lan),
                 clipboard: Arc::clone(&clipboard),
@@ -1327,7 +1353,7 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
                     "tray_lock" => {
                         vault_tray.lock_desktop();
                     }
-                    "tray_quit" => {
+                    "tray_quit" if !updates_tray.installing() => {
                         force_exit_tray.store(true, Ordering::SeqCst);
                         lan_tray.stop();
                         vault_tray.lock();
@@ -1394,6 +1420,9 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
                 window_builder = window_builder.icon(icon)?;
             }
             let window = window_builder.build()?;
+            if let Some(previous) = previous {
+                updates::finish_restart(&previous);
+            }
 
             let vault_on_close = Arc::clone(&vault);
             let lan_on_close = Arc::clone(&lan);
@@ -1402,6 +1431,12 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
             let window_on_close = window.clone();
             window.on_window_event(move |event| match event {
                 WindowEvent::CloseRequested { api, .. } => {
+                    // Let the verified replacement finish its transaction before exiting.
+                    if updates_on_close.installing() && !force_exit_on_close.load(Ordering::SeqCst)
+                    {
+                        api.prevent_close();
+                        return;
+                    }
                     // Pause active video immediately before hiding to tray or exiting.
                     let _ = window_on_close.emit("window-pause-media", "close");
                     if !force_exit_on_close.load(Ordering::SeqCst)
@@ -1446,6 +1481,11 @@ fn run_desktop(store: Preferences, icon: Option<tauri::image::Image<'static>>) {
             set_app_language,
             get_app_behavior_settings,
             update_app_behavior_settings,
+            updates::check_software_update,
+            updates::download_software_update,
+            updates::cancel_software_update,
+            updates::install_software_update,
+            updates::open_software_releases,
             quit_app,
             get_vault_status,
             switch_vault_dir,

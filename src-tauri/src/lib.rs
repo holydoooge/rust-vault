@@ -378,13 +378,15 @@ async fn init_vault(
 async fn unlock_vault(
     state: State<'_, AppState>,
     password: String,
-) -> Result<DesktopStatus, String> {
+) -> Result<DesktopStatus, vault_core::error::LoginFailure> {
     state
         .vault
         .unlock(&password)
         .await
         .map(|vault| state.desktop_status(vault))
-        .map_err(err_str)
+        .map_err(|err| {
+            vault_core::error::LoginFailure::new(&err, state.vault.desktop_login_limit())
+        })
 }
 
 #[tauri::command]

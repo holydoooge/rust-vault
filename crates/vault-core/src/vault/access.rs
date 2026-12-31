@@ -1,6 +1,6 @@
 //! The decrypted store has one writer. Desktop and LAN callers get distinct,
 //! revocable handles to it. Only the last client releases the store's keys.
-use super::{parse_user_agent_device, LanSession, VaultManager, VaultState};
+use super::{parse_user_agent_device, LanSession, Origin, VaultManager, VaultState};
 use crate::crypto::random_token_hex;
 use crate::error::{VaultError, VaultResult};
 use crate::models::VaultStatus;
@@ -142,10 +142,11 @@ impl VaultManager {
     async fn with_password<T>(
         &self,
         password: &str,
-        lan: bool,
+        origin: Origin,
         grant: impl FnOnce() -> T,
     ) -> VaultResult<T> {
         self.check_and_enforce_idle_lock();
+        let lan = origin != Origin::Desktop;
         let generation = if lan {
             &self.shared.lan_epoch
         } else {
@@ -159,26 +160,41 @@ impl VaultManager {
                     || self.config().allow_lan_unlock
                     || self.shared.desktop.active(self.idle_timeout()))
         };
-        let cold = {
+        let (dir, meta, cold, attempt) = {
             let st = self.shared.state.read().unwrap();
             if !allowed() {
                 return Err(VaultError::Locked);
             }
-            match &*st {
+            let (meta, cold) = match &*st {
                 VaultState::Uninitialized => return Err(VaultError::Uninitialized),
                 VaultState::HeaderMissing => {
                     return Err(VaultError::Crypto(
                         "vault.meta.json 已缺失，请使用离线 .rvkey 应急恢复文件重建保险箱头".into(),
                     ))
                 }
-                VaultState::Locked(meta) => Some((self.vault_dir(), meta.as_ref().clone())),
-                VaultState::Unlocked { .. } => None,
+                VaultState::Locked(meta) => (meta, true),
+                VaultState::Unlocked { meta, .. } => (meta, false),
+            };
+            let limits = self.shared.login_limits.read().unwrap();
+            if lan {
+                super::LoginLimits::check(limits.status(origin))?;
             }
+            (
+                self.vault_dir(),
+                meta.as_ref().clone(),
+                cold,
+                limits.attempt(origin),
+            )
         };
-        let (dir, meta) = if let Some(target) = cold {
-            target
-        } else {
-            if !self.verify_password(password).await? {
+        if !cold {
+            if !Self::verify_password_for(
+                password,
+                dir.clone(),
+                meta.clone(),
+                Some(attempt.clone()),
+            )
+            .await?
+            {
                 return Err(VaultError::InvalidPassword);
             }
             // Hold a read lock through the grant. Client revocation and store
@@ -191,12 +207,12 @@ impl VaultManager {
                 VaultState::Unlocked { .. } => return Ok(grant()),
                 // The other client signed out during verification. The index
                 // was released, so reopen it for this independent login.
-                VaultState::Locked(meta) => (self.vault_dir(), meta.as_ref().clone()),
+                VaultState::Locked(_) => {}
                 _ => return Err(VaultError::Locked),
             }
-        };
+        }
 
-        let (opened, notice, warning) = Self::load_vault(password, dir, meta).await?;
+        let (opened, notice, warning) = Self::load_vault(password, dir, meta, attempt).await?;
         let mut st = self.shared.state.write().unwrap();
         if !allowed() || !matches!(*st, VaultState::Locked(_)) {
             return Err(VaultError::Locked);
@@ -210,7 +226,7 @@ impl VaultManager {
     }
 
     pub async fn unlock(&self, password: &str) -> VaultResult<VaultStatus> {
-        self.with_password(password, false, || self.shared.desktop.start())
+        self.with_password(password, Origin::Desktop, || self.shared.desktop.start())
             .await?;
         Ok(self.status())
     }
@@ -219,11 +235,13 @@ impl VaultManager {
     pub(crate) async fn login_lan(
         &self,
         password: &str,
-        ip: String,
+        ip: std::net::IpAddr,
         user_agent: String,
     ) -> VaultResult<String> {
-        self.with_password(password, true, || self.insert_lan_session(ip, user_agent))
-            .await
+        self.with_password(password, Origin::Lan(ip), || {
+            self.insert_lan_session(ip.to_string(), user_agent)
+        })
+        .await
     }
 
     /// Keep the existing trusted embedding API only for the unlocked desktop.

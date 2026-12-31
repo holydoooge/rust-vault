@@ -42,6 +42,27 @@ pub enum VaultError {
 
 pub type VaultResult<T> = Result<T, VaultError>;
 
+/// Both clients consume structured feedback only for master-password login.
+#[derive(Debug, serde::Serialize)]
+pub struct LoginFailure {
+    error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_limit: Option<crate::models::LoginLimit>,
+}
+
+impl LoginFailure {
+    pub fn new(error: &VaultError, limit: Option<crate::models::LoginLimit>) -> Self {
+        let login_limit = match error {
+            VaultError::InvalidPassword | VaultError::TooManyAttempts(_) => limit,
+            _ => None,
+        };
+        Self {
+            error: error.to_string(),
+            login_limit,
+        }
+    }
+}
+
 #[cfg(feature = "http-server")]
 impl IntoResponse for VaultError {
     fn into_response(self) -> Response {

@@ -23,8 +23,14 @@ export interface VaultStats {
   trash_bytes: number;
 }
 
+export interface LoginLimit {
+  attempts_left: number;
+  retry_after_ms: number;
+}
+
 export interface VaultStatus {
   state: VaultLockState;
+  login_limit?: LoginLimit;
   vault_dir: string;
   portable?: boolean;
   check_updates?: boolean;
@@ -74,6 +80,7 @@ export interface GeneratedRecoveryKey {
 
 export interface LanAuthStatus {
   can_login?: boolean;
+  login_limit?: LoginLimit;
   unlocked: boolean;
   authenticated: boolean;
   cookie_authenticated?: boolean;

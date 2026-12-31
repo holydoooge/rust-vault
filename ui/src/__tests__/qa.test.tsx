@@ -2090,6 +2090,67 @@ describe("10. Responsive Narrow Header & Collapsible Search Magnifying Glass", (
 // =========================================================================
 // 11. LOCKSCREEN APPEARANCE & STARTUP / LAN AUTO-START / TRAY CLOSE BEHAVIOR
 // =========================================================================
+describe("Login cooldown", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([true, false])("uses backend feedback, blocks resubmission and resumes without replaying the password (desktop=%s)", async (desktop) => {
+    vi.useFakeTimers();
+    const login = desktop ? mockVaultApi.unlockDesktop : mockVaultApi.loginLan;
+    const unlocked = vi.fn(async () => true);
+    login.mockRejectedValueOnce({ login_limit: { attempts_left: 4, retry_after_ms: 0 } })
+      .mockRejectedValueOnce({ login_limit: { attempts_left: 0, retry_after_ms: 9500 } })
+      .mockResolvedValueOnce(undefined);
+    renderWithDialog(<LockScreen isDesktop={desktop}
+      desktopStatus={desktop ? makeUnlockedStatus({ state: "locked" }) : null}
+      lanStatus={desktop ? null : { state: "locked", can_login: true, unlocked: false,
+        authenticated: false, read_only: false, allow_lan_unlock: true, idle_remaining_secs: null }}
+      themeMode="system" onThemeChange={vi.fn()} onUnlocked={unlocked} onStatusRefresh={vi.fn()} />);
+    const input = screen.getByPlaceholderText("输入保险箱主密码...");
+    const form = input.closest("form")!;
+    const submit = async (value: string) => {
+      fireEvent.change(input, { target: { value } });
+      await act(async () => { fireEvent.submit(form); });
+    };
+    await submit("");
+    expect(login).not.toHaveBeenCalled();
+    await submit("first");
+    expect(screen.getByRole("alert")).toHaveTextContent("主密码错误，还可尝试 4 次");
+    expect(input).toHaveValue("");
+    await submit("last");
+    expect(screen.getByRole("button", { name: "00:10 后可重试" })).toBeDisabled();
+    expect(input).toBeDisabled();
+    fireEvent.submit(form);
+    expect(login).toHaveBeenCalledTimes(2);
+    act(() => { vi.advanceTimersByTime(9499); });
+    expect(screen.getByRole("button", { name: "00:01 后可重试" })).toBeDisabled();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(input).toBeEnabled();
+    expect(login).toHaveBeenCalledTimes(2);
+    expect(unlocked).not.toHaveBeenCalled();
+    await submit("retry");
+    expect(unlocked).toHaveBeenCalledOnce();
+  });
+
+  it("restores the server timer on refresh, keeps recovery usable and corrects elapsed background time", () => {
+    vi.useFakeTimers();
+    renderWithDialog(<LockScreen isDesktop desktopStatus={makeUnlockedStatus({
+      state: "locked", login_limit: { attempts_left: 0, retry_after_ms: 300_000 },
+    })} lanStatus={null} themeMode="system" onThemeChange={vi.fn()}
+      onUnlocked={vi.fn()} onStatusRefresh={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "05:00 后可重试" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /忘记主密码/ }));
+    expect(screen.getByRole("button", { name: "返回密码解锁" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "返回密码解锁" }));
+    expect(screen.getByRole("button", { name: "05:00 后可重试" })).toBeDisabled();
+    act(() => {
+      vi.setSystemTime(Date.now() + 301_000);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(screen.getByRole("button", { name: "解锁保险箱" })).toBeEnabled();
+    expect(mockVaultApi.unlockDesktop).not.toHaveBeenCalled();
+  });
+});
+
 describe("11. LockScreen appearance & Startup / LAN Auto-Start / Tray Close Settings", () => {
   it("switches the desktop theme before unlock and keeps the selection and password across a late preference read", async () => {
     const user = userEvent.setup();

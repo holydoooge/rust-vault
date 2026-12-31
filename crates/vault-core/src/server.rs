@@ -1,7 +1,7 @@
 mod downloads;
 mod uploads;
 use crate::blob::BlobRangeReader;
-use crate::error::{VaultError, VaultResult};
+use crate::error::{LoginFailure, VaultError, VaultResult};
 use crate::models::{
     DuplicateCleanup, DuplicateProgress, DuplicateReport, DuplicateReview, DuplicateReviewRequest,
     FileKind, LanServerStatus, RenameChange, RenameIssue, SpaceUsage,
@@ -581,6 +581,8 @@ fn require_lan_writable(vault: &VaultManager) -> VaultResult<()> {
 #[derive(Serialize)]
 struct LanAuthStatus {
     can_login: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login_limit: Option<crate::models::LoginLimit>,
     unlocked: bool,
     authenticated: bool,
     cookie_authenticated: bool,
@@ -592,6 +594,7 @@ struct LanAuthStatus {
 
 async fn api_auth_status(
     State(vault): State<Arc<VaultManager>>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Json<LanAuthStatus> {
     // Idle polls never extend a session. The UI may report recent input or
@@ -602,8 +605,16 @@ async fn api_auth_status(
         .is_some_and(|v| v == "1");
     let auth = authenticate_lan_headers(&vault, &headers, activity);
     let authenticated = auth.is_some();
+    let can_login = vault.is_unlocked() || cfg.allow_lan_unlock;
     Json(LanAuthStatus {
-        can_login: vault.is_unlocked() || cfg.allow_lan_unlock,
+        can_login,
+        login_limit: if !authenticated && can_login {
+            peer.and_then(|axum::Extension(ConnectInfo(addr))| {
+                vault.lan_login_limit(addr.ip().to_canonical())
+            })
+        } else {
+            None
+        },
         unlocked: authenticated,
         authenticated,
         cookie_authenticated: auth.as_ref().is_some_and(|a| a.via_cookie),
@@ -629,19 +640,25 @@ async fn api_auth_login(
     headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> VaultResult<Response> {
-    let ip = addr.ip().to_string();
+    let ip = addr.ip().to_canonical();
     let user_agent = extract_user_agent(&headers).unwrap_or("").to_string();
-    vault.check_login_throttle(&ip)?;
 
-    let session_token = match vault.login_lan(&req.password, ip.clone(), user_agent).await {
+    let session_token = match vault.login_lan(&req.password, ip, user_agent).await {
         Ok(token) => token,
-        Err(VaultError::InvalidPassword) => {
-            vault.record_login_failure(&ip);
-            return Err(VaultError::InvalidPassword);
+        Err(e @ (VaultError::InvalidPassword | VaultError::TooManyAttempts(_))) => {
+            let body = Json(LoginFailure::new(&e, vault.lan_login_limit(ip)));
+            if let VaultError::TooManyAttempts(seconds) = e {
+                return Ok((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(axum::http::header::RETRY_AFTER, seconds.to_string())],
+                    body,
+                )
+                    .into_response());
+            }
+            return Ok((StatusCode::UNAUTHORIZED, body).into_response());
         }
         Err(e) => return Err(e),
     };
-    vault.record_login_success(&ip);
 
     let cookie =
         format!("{SESSION_COOKIE_NAME}={session_token}; HttpOnly; Secure; SameSite=Lax; Path=/");

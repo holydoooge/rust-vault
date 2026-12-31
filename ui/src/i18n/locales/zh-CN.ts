@@ -149,6 +149,10 @@ export const zhCN = {
 
   // === LockScreen ===
   "lock.errPasswordRequired": "请输入主密码",
+  "lock.wrongPassword": "主密码错误，还可尝试 {count} 次。",
+  "lock.attemptsLeft": "再输错 {count} 次将进入冷却。",
+  "lock.cooldown": "主密码错误次数过多，请稍后再试。",
+  "lock.retryAfter": "{time} 后可重试",
   "lock.errPasswordMinLen": "主密码长度至少为 6 个字符",
   "lock.errPasswordMismatch": "两次输入的密码不一致",
   "lock.errVerifyDesktop": "解锁后未能确认保险箱状态，请重试",

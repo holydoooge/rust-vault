@@ -442,9 +442,18 @@ pub struct TrashListingResponse {
     pub total_trashed_bytes: u64,
 }
 
+/// Relative time from the server, independent of the browser's wall clock.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoginLimit {
+    pub attempts_left: u8,
+    pub retry_after_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultStatus {
     pub state: VaultLockState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_limit: Option<LoginLimit>,
     pub vault_dir: String,
     pub config: VaultConfig,
     pub idle_remaining_secs: Option<u64>,

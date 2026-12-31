@@ -13,11 +13,13 @@ import {
   FileKey2,
   ArrowLeft,
   Monitor,
+  Timer,
   Sun,
   Moon,
 } from "lucide-react";
-import type { LanAuthStatus, VaultStatus } from "../types";
+import type { LanAuthStatus, LoginLimit, VaultStatus } from "../types";
 import { vaultApi } from "../api";
+import { useLoginCooldown } from "../hooks/useLoginCooldown";
 import { useI18n } from "../i18n";
 import { nextThemeMode, themeModeLabel, type ThemeMode } from "../theme";
 import { LanguageSelector } from "./LanguageSelector";
@@ -64,16 +66,26 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wrongPassword, setWrongPassword] = useState(false);
 
   const isInitMode = isDesktop && desktopStatus?.state === "uninitialized";
   const isHeaderMissing = isDesktop && desktopStatus?.state === "headermissing";
   const showRecoveryForm = recoveryMode || isHeaderMissing;
+  const { setLimit, attemptsLeft, countdown } = useLoginCooldown(isDesktop ? desktopStatus : lanStatus);
+  const cooling = !isInitMode && countdown !== null;
+  const feedback = cooling ? t("lock.cooldown") : error ?? (
+    !isInitMode && attemptsLeft !== null
+      ? t(wrongPassword ? "lock.wrongPassword" : "lock.attemptsLeft", { count: attemptsLeft })
+      : null
+  );
   const lanLockedNoRemote =
     !isDesktop && lanStatus && !(lanStatus.can_login ?? (lanStatus.unlocked || lanStatus.allow_lan_unlock));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy || cooling || logoutPending || lanLockedNoRemote) return;
     setError(null);
+    setWrongPassword(false);
     if (!password) {
       setError(t("lock.errPasswordRequired"));
       return;
@@ -110,7 +122,15 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       setConfirmPassword("");
       setPasswordHint("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const failure = err as { login_limit?: LoginLimit; error?: string } | null;
+      if (!isInitMode && failure?.login_limit) {
+        setPassword("");
+        setShowPwd(false);
+        setWrongPassword(failure.login_limit.retry_after_ms === 0);
+        setLimit(failure.login_limit);
+      } else {
+        setError(err instanceof Error ? err.message : failure?.error ?? String(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -267,6 +287,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               <button
                 type="button"
                 onClick={handleSwitchDir}
+                disabled={busy}
                 className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
@@ -459,7 +480,13 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   <input
                     type={showPwd ? "text" : "password"}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    disabled={cooling}
+                    aria-describedby={feedback ? "login-feedback" : undefined}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setError(null);
+                      setWrongPassword(false);
+                    }}
                     placeholder={
                       isInitMode ? t("lock.initPasswordPlaceholder") : t("lock.masterPasswordPlaceholder")
                     }
@@ -469,6 +496,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   />
                   <button
                     type="button"
+                    disabled={cooling}
                     onClick={() => setShowPwd((v) => !v)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 cursor-pointer"
                   >
@@ -508,25 +536,27 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 </>
               )}
 
-              {error && (
-                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span className="select-text">{error}</span>
+              {feedback && (
+                <div id="login-feedback" role="alert"
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+                    !cooling && (error || wrongPassword)
+                      ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                      : "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                  }`}>
+                  {cooling ? <Timer className="size-4 shrink-0" /> : <AlertCircle className="size-4 shrink-0" />}
+                  <span className="select-text">{feedback}</span>
                 </div>
               )}
 
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-sm transition shadow-lg shadow-emerald-950/60 cursor-pointer"
+                disabled={busy || cooling}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-zinc-800 disabled:text-zinc-300 disabled:shadow-none disabled:cursor-not-allowed tabular-nums text-white font-medium text-sm transition shadow-lg shadow-emerald-950/60 cursor-pointer"
               >
-                {busy
-                  ? t("lock.derivingKey")
-                  : isInitMode
-                    ? t("lock.submitInit")
-                    : isDesktop
-                      ? t("lock.submitDesktop")
-                      : t("lock.submitWeb")}
+                {cooling ? t("lock.retryAfter", { time: countdown })
+                  : busy ? t("lock.derivingKey")
+                  : isInitMode ? t("lock.submitInit")
+                  : t(isDesktop ? "lock.submitDesktop" : "lock.submitWeb")}
               </button>
 
               {/* Password Hint & Recovery Entry on Desktop Lock Screen */}
@@ -556,9 +586,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     <div className="text-center">
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => {
                           setRecoveryMode(true);
                           setError(null);
+                          setShowPwd(false);
+                          setWrongPassword(false);
                           setPassword("");
                           setConfirmPassword("");
                           setPasswordHint("");

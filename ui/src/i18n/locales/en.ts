@@ -151,6 +151,10 @@ export const en: Record<TranslationKey, string> = {
 
   // === LockScreen ===
   "lock.errPasswordRequired": "Please enter the master password",
+  "lock.wrongPassword": "Incorrect master password. Attempts remaining · {count}",
+  "lock.attemptsLeft": "Attempts left before cooldown · {count}",
+  "lock.cooldown": "Too many incorrect passwords. Sign-in is temporarily paused.",
+  "lock.retryAfter": "Try again in {time}",
   "lock.errPasswordMinLen": "Master password must be at least 6 characters",
   "lock.errPasswordMismatch": "Passwords do not match",
   "lock.errVerifyDesktop": "Could not verify vault status after unlock; please try again",

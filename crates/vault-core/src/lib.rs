@@ -317,7 +317,7 @@ mod tests {
         let peer: SocketAddr = "192.168.1.99:40000".parse().unwrap();
 
         // 5 failed password attempts trigger 429 rate-limit
-        for _ in 0..5 {
+        for remaining in (0..5).rev() {
             let mut req = Request::builder()
                 .method("POST")
                 .uri("/api/auth/login")
@@ -327,7 +327,27 @@ mod tests {
             req.extensions_mut().insert(ConnectInfo(peer));
             let resp = app.clone().oneshot(req).await.unwrap();
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+            let body = axum::body::to_bytes(resp.into_body(), 2048).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["login_limit"]["attempts_left"], remaining);
+            assert_eq!(
+                body["login_limit"]["retry_after_ms"].as_u64().unwrap() > 0,
+                remaining == 0
+            );
         }
+        let mut status = Request::builder()
+            .uri("/api/auth/status")
+            .body(Body::empty())
+            .unwrap();
+        status.extensions_mut().insert(ConnectInfo(peer));
+        let status = app.clone().oneshot(status).await.unwrap();
+        let body = axum::body::to_bytes(status.into_body(), 2048)
+            .await
+            .unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(status["login_limit"]["retry_after_ms"].as_u64().unwrap() > 0);
+        assert_eq!(vault.desktop_login_limit(), None);
+        assert!(!dir.path().join(".rustvault-login.json").exists());
         let mut req_throttled = Request::builder()
             .method("POST")
             .uri("/api/auth/login")
@@ -337,6 +357,13 @@ mod tests {
         req_throttled.extensions_mut().insert(ConnectInfo(peer));
         let resp_throttled = app.clone().oneshot(req_throttled).await.unwrap();
         assert_eq!(resp_throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry = resp_throttled.headers()["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!((1..=10).contains(&retry));
+        assert!(resp_throttled.headers().get("set-cookie").is_none());
 
         // Login from clean IP
         let peer2: SocketAddr = "192.168.1.100:40001".parse().unwrap();

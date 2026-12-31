@@ -44,6 +44,7 @@ vault.meta*.json
 index.enc
 index.enc.*
 .vault.lock
+.rustvault-login.json
 .meta_backups/
 blobs/
 tls/

@@ -16,6 +16,14 @@ describe("LAN WebUI In-Memory Bearer & File Ticket Fallback", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([401, 429])("preserves structured login cooldown feedback on HTTP %i", async status => {
+    const login_limit = { attempts_left: 0, retry_after_ms: 9342 };
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({ error: "login failed", login_limit }, { status }));
+    await expect(vaultApi.loginLan("sample")).rejects.toMatchObject({ status, login_limit });
+    expect(vaultApi.getLanAuthorizationHeader()).toBeNull();
+  });
+
   it("keeps credentials and selections out of download URLs and discards tickets after logout", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       Response.json({ ticket: "temporary", name: "旅行.zip" }));

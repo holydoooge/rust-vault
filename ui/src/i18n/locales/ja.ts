@@ -151,6 +151,10 @@ export const ja: Record<TranslationKey, string> = {
 
   // === LockScreen ===
   "lock.errPasswordRequired": "マスターパスワードを入力してください",
+  "lock.wrongPassword": "マスターパスワードが違います。あと {count} 回試せます。",
+  "lock.attemptsLeft": "あと {count} 回間違えると、一時的にログインできなくなります。",
+  "lock.cooldown": "パスワードを複数回間違えたため、ログインを一時停止しました。",
+  "lock.retryAfter": "{time} 後に再試行できます",
   "lock.errPasswordMinLen": "マスターパスワードは 6 文字以上で入力してください",
   "lock.errPasswordMismatch": "入力されたパスワードが一致しません",
   "lock.errVerifyDesktop": "ロック解除後の状態確認に失敗しました。もう一度お試しください",

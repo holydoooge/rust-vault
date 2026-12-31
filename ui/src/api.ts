@@ -32,6 +32,7 @@ import type {
   ImportSettings,
   WebImportSummary,
   LanAuthStatus,
+  LoginLimit,
   LanServerStatus,
   SearchFilters,
   TagUpdate,
@@ -129,15 +130,15 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!resp.ok) {
     let msg = tGlobal("api.requestFailed", { status: resp.status });
+    let loginLimit: LoginLimit | undefined;
     try {
       const data = await resp.json();
       if (data?.error) msg = data.error;
+      if (url === "/api/auth/login") loginLimit = data?.login_limit;
     } catch {
       // ignore parse failure
     }
-    const err = new Error(msg) as Error & { status?: number };
-    err.status = resp.status;
-    throw err;
+    throw Object.assign(new Error(msg), { status: resp.status, login_limit: loginLimit });
   }
   return resp.json();
 }

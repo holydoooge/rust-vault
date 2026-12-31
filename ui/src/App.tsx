@@ -2751,6 +2751,7 @@ function VaultContent({ isDesktop, previewDirtyRef }: {
     return (
       <>
         <LockScreen
+          key={isDesktop ? desktopStatus?.vault_dir : "lan"}
           isDesktop={isDesktop}
           desktopStatus={desktopStatus}
           lanStatus={lanAuth}

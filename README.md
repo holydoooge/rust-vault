@@ -163,6 +163,12 @@ If the toolchain check reports missing FFmpeg headers, verify the vcpkg installa
 > [!IMPORTANT]
 > A recovery key can reset your master password. You still need a separate backup of your files. Quit RustVault completely, then back up the entire vault folder to another location. If you lose both the master password and a valid recovery key, there is no online recovery service.
 
+### Login cooldown
+
+After five incorrect master passwords, wait 10 seconds before trying again. Each further mistake doubles the wait, up to five minutes. A successful login or 15 minutes without another failure resets that counter. A valid recovery key still works during the wait.
+
+The desktop app keeps a separate counter for each vault, including across normal restarts. The LAN WebUI counts failures in memory by client IP address. Refreshing the page keeps the countdown. The limit applies to sign-in through RustVault. Keep using a strong master password to protect copies of your vault.
+
 ### Inside the vault folder
 
 RustVault uses Argon2id to derive a key from your master password and XChaCha20-Poly1305 to encrypt data. Files are stored in chunks so the player can read just the sections it needs.
@@ -174,6 +180,7 @@ RustVault uses Argon2id to derive a key from your master password and XChaCha20-
 | `blobs/` | Encrypted file contents and thumbnails |
 | `.meta_backups/` | Rolling backups of the vault header and index |
 | `vault.config.json`, `tls/` | Local settings, the HTTPS certificate, and its private key |
+| `.rustvault-login.json` | Desktop failure count and last failure time, removed on successful desktop login |
 
 Exported files are unencrypted. Manage them separately, along with any originals you keep, clipboard contents, and copies saved on other devices.
 

@@ -2,10 +2,12 @@ mod access;
 mod duplicates;
 mod exports;
 mod imports;
+mod login;
 mod persistence;
 use crate::import_rules::{ImportFilter, ImportSkip, SkipReason};
 use access::ClientSession;
 use exports::{ExportFolderNode, ExportPlan, ExportSession, ExportTotals, ExportWriter};
+use login::{LoginLimits, Origin};
 #[cfg(test)]
 mod search_benchmark;
 mod space;
@@ -201,12 +203,6 @@ pub struct StreamTicket {
     pub lan_session_token: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-struct LoginThrottle {
-    failures: u32,
-    locked_until: Option<Instant>,
-}
-
 /// A handle to one authenticated principal. The desktop and each LAN session
 /// share one transactional index, but never share a grant or inactivity timer.
 pub struct VaultManager {
@@ -225,7 +221,7 @@ struct SharedVault {
     config: RwLock<VaultConfig>,
     sessions: RwLock<HashMap<String, LanSession>>,
     stream_tickets: RwLock<HashMap<String, StreamTicket>>,
-    login_throttles: RwLock<HashMap<String, LoginThrottle>>,
+    login_limits: RwLock<Arc<LoginLimits>>,
     /// Per-launch secret token used exclusively by the local Tauri desktop WebView to talk to the local loopback server.
     local_token: String,
     /// Custom KDF override (mainly for fast unit tests).
@@ -272,7 +268,7 @@ impl VaultManager {
             config: RwLock::new(VaultConfig::default()),
             sessions: RwLock::new(HashMap::new()),
             stream_tickets: RwLock::new(HashMap::new()),
-            login_throttles: RwLock::new(HashMap::new()),
+            login_limits: RwLock::default(),
             local_token: random_token_hex(32),
             kdf_override: RwLock::new(None),
             recovery_notice: RwLock::new(None),
@@ -512,6 +508,7 @@ impl VaultManager {
 
         let mut st = self.shared.state.write().unwrap();
         self.close_all_locked(&mut st);
+        *self.shared.login_limits.write().unwrap() = Arc::default();
         *self.shared.vault_dir.write().unwrap() = dir;
         *self.shared.config.write().unwrap() = config;
         *self.shared.recovery_notice.write().unwrap() = match (notice, config_notice) {
@@ -612,6 +609,13 @@ impl VaultManager {
         let recovery_notice = self.shared.recovery_notice.read().unwrap().clone();
 
         VaultStatus {
+            login_limit: if state == VaultLockState::Locked
+                && Arc::ptr_eq(&self.client, &self.shared.desktop)
+            {
+                self.desktop_login_limit()
+            } else {
+                None
+            },
             state,
             vault_dir: dir.to_string_lossy().to_string(),
             config,
@@ -720,6 +724,7 @@ impl VaultManager {
         if !matches!(*st, VaultState::Uninitialized) || self.vault_dir() != init_dir {
             return Err(VaultError::Locked);
         }
+        self.shared.login_limits.read().unwrap().reset(&init_dir);
         *self.shared.backup_warning.write().unwrap() = backup_warn;
         if self.current_session_epoch() != init_epoch {
             *st = VaultState::Locked(Box::new(meta));
@@ -739,35 +744,36 @@ impl VaultManager {
         Ok(self.status())
     }
 
+    fn password_key(meta: &VaultMeta, password: &str) -> VaultResult<Zeroizing<[u8; 32]>> {
+        let salt = B64
+            .decode(&meta.salt_b64)
+            .map_err(|_| VaultError::Crypto("盐值编码损坏".to_string()))?;
+        let nonce: [u8; 24] = B64
+            .decode(&meta.mk_nonce_b64)
+            .map_err(|_| VaultError::Crypto("nonce 编码损坏".to_string()))?
+            .try_into()
+            .map_err(|_| VaultError::Crypto("nonce 长度无效".to_string()))?;
+        let mk_ct = B64
+            .decode(&meta.mk_ciphertext_b64)
+            .map_err(|_| VaultError::Crypto("主密钥密文编码损坏".to_string()))?;
+        let kek = derive_kek(password, &salt, &meta.kdf)?;
+        unwrap_master_key(&kek, &nonce, &mk_ct)
+    }
+
     async fn load_vault(
         password: &str,
         dir: PathBuf,
         meta: VaultMeta,
+        attempt: login::Attempt,
     ) -> VaultResult<(VaultState, Option<String>, Option<String>)> {
-        let pwd = password.to_string();
+        let pwd = Zeroizing::new(password.to_string());
         let meta_clone = meta.clone();
 
         let (keys, index, disk_sha, index_notice, backup_warn) =
             tokio::task::spawn_blocking(move || -> VaultResult<_> {
                 let _dir_lock = VaultDirLock::acquire(&dir)?;
                 Self::require_current_header(&dir, Some(&meta_clone))?;
-                let salt = B64
-                    .decode(&meta_clone.salt_b64)
-                    .map_err(|_| VaultError::Crypto("盐值编码损坏".to_string()))?;
-                let nonce_vec = B64
-                    .decode(&meta_clone.mk_nonce_b64)
-                    .map_err(|_| VaultError::Crypto("nonce 编码损坏".to_string()))?;
-                if nonce_vec.len() != 24 {
-                    return Err(VaultError::Crypto("nonce 长度无效".to_string()));
-                }
-                let mut mk_nonce = [0u8; 24];
-                mk_nonce.copy_from_slice(&nonce_vec);
-                let mk_ct = B64
-                    .decode(&meta_clone.mk_ciphertext_b64)
-                    .map_err(|_| VaultError::Crypto("主密钥密文编码损坏".to_string()))?;
-
-                let kek = derive_kek(&pwd, &salt, &meta_clone.kdf)?;
-                let master_key = unwrap_master_key(&kek, &mk_nonce, &mk_ct)?;
+                let master_key = attempt.verify(&dir, || Self::password_key(&meta_clone, &pwd))?;
                 let keys = MasterKeys::from_master_key(master_key)?;
 
                 let (mut index, mut disk_sha, notice) =
@@ -840,36 +846,38 @@ impl VaultManager {
     }
 
     pub async fn verify_password(&self, password: &str) -> VaultResult<bool> {
-        let meta = {
+        let (dir, meta) = {
             let st = self.shared.state.read().unwrap();
             match &*st {
                 VaultState::Uninitialized => return Err(VaultError::Uninitialized),
                 VaultState::HeaderMissing => return Err(VaultError::Locked),
-                VaultState::Locked(m) | VaultState::Unlocked { meta: m, .. } => m.as_ref().clone(),
+                VaultState::Locked(m) | VaultState::Unlocked { meta: m, .. } => {
+                    (self.vault_dir(), m.as_ref().clone())
+                }
             }
         };
+        Self::verify_password_for(password, dir, meta, None).await
+    }
 
-        let pwd = password.to_string();
-        let dir = self.vault_dir();
+    async fn verify_password_for(
+        password: &str,
+        dir: PathBuf,
+        meta: VaultMeta,
+        attempt: Option<login::Attempt>,
+    ) -> VaultResult<bool> {
+        let pwd = Zeroizing::new(password.to_string());
         tokio::task::spawn_blocking(move || -> VaultResult<bool> {
+            let _dir_lock = attempt
+                .as_ref()
+                .map(|_| VaultDirLock::acquire(&dir))
+                .transpose()?;
             Self::require_current_header(&dir, Some(&meta))?;
-            let salt = B64
-                .decode(&meta.salt_b64)
-                .map_err(|_| VaultError::Crypto("盐值编码损坏".to_string()))?;
-            let nonce_vec = B64
-                .decode(&meta.mk_nonce_b64)
-                .map_err(|_| VaultError::Crypto("nonce 编码损坏".to_string()))?;
-            if nonce_vec.len() != 24 {
-                return Err(VaultError::Crypto("nonce 长度无效".to_string()));
-            }
-            let mut mk_nonce = [0u8; 24];
-            mk_nonce.copy_from_slice(&nonce_vec);
-            let mk_ct = B64
-                .decode(&meta.mk_ciphertext_b64)
-                .map_err(|_| VaultError::Crypto("主密钥密文编码损坏".to_string()))?;
-
-            let kek = derive_kek(&pwd, &salt, &meta.kdf)?;
-            match unwrap_master_key(&kek, &mk_nonce, &mk_ct) {
+            let check = || Self::password_key(&meta, &pwd);
+            let verified = match attempt {
+                Some(attempt) => attempt.verify(&dir, check),
+                None => check(),
+            };
+            match verified {
                 Ok(_) => Ok(true),
                 Err(VaultError::InvalidPassword) => Ok(false),
                 Err(e) => Err(e),
@@ -938,6 +946,11 @@ impl VaultManager {
         if let Some(warning) = backup_warning {
             *self.shared.backup_warning.write().unwrap() = Some(warning);
         }
+        self.shared
+            .login_limits
+            .read()
+            .unwrap()
+            .reset(&original_dir);
         self.invalidate_lan_locked();
         self.release_if_unused(&mut st);
         drop(st);
@@ -1216,6 +1229,11 @@ impl VaultManager {
             return Err(VaultError::Locked);
         }
         self.close_all_locked(&mut st);
+        self.shared
+            .login_limits
+            .read()
+            .unwrap()
+            .reset(&original_dir);
         *self.shared.recovery_notice.write().unwrap() = final_notice;
         *self.shared.backup_warning.write().unwrap() = backup_warn;
 
@@ -1841,40 +1859,24 @@ impl VaultManager {
 
     // ---------------- Session / Ticket / Rate-limit Helpers ----------------
 
-    pub fn check_login_throttle(&self, client_ip: &str) -> VaultResult<()> {
-        let map = self.shared.login_throttles.read().unwrap();
-        if let Some(entry) = map.get(client_ip) {
-            if let Some(until) = entry.locked_until {
-                let now = Instant::now();
-                if until > now {
-                    let secs = (until - now).as_secs().max(1);
-                    return Err(VaultError::TooManyAttempts(secs));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn record_login_failure(&self, client_ip: &str) {
-        let mut map = self.shared.login_throttles.write().unwrap();
-        let entry = map.entry(client_ip.to_string()).or_insert(LoginThrottle {
-            failures: 0,
-            locked_until: None,
-        });
-        entry.failures += 1;
-        if entry.failures >= 5 {
-            let shift = (entry.failures - 5).min(5);
-            let cooldown = (10u64 << shift).min(300);
-            entry.locked_until = Some(Instant::now() + Duration::from_secs(cooldown));
-        }
-    }
-
-    pub fn record_login_success(&self, client_ip: &str) {
+    pub fn desktop_login_limit(&self) -> Option<crate::models::LoginLimit> {
         self.shared
-            .login_throttles
-            .write()
+            .login_limits
+            .read()
             .unwrap()
-            .remove(client_ip);
+            .desktop_status(&self.vault_dir())
+    }
+
+    #[cfg(feature = "http-server")]
+    pub(crate) fn lan_login_limit(
+        &self,
+        ip: std::net::IpAddr,
+    ) -> Option<crate::models::LoginLimit> {
+        self.shared
+            .login_limits
+            .read()
+            .unwrap()
+            .status(Origin::Lan(ip))
     }
 
     pub fn list_lan_sessions(&self) -> Vec<LanSessionInfo> {
